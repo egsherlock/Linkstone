@@ -1,0 +1,11 @@
+bin/
+obj/
+dist/
+.vs/
+*.user
+*.suo
+.dev/tmp/
+.dev/fake-installs/
+TestResults/
+Thumbs.db
+desktop.ini
