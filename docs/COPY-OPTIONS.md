@@ -265,6 +265,51 @@ Shown per version only when the main has the file (or at least one setting of th
 "Copied settings take effect the next time you log in on that account; log out normally
 so the game keeps them."
 
+## 7. Independent check (2026-12-09)
+
+The owner asked for a second look, by someone who did not trust this document, at whether
+each thing Linkstone links or copies really works on another account. It used this
+project's docs and public sources only (no game folder was read). Its result stands over
+the sections above wherever they say more.
+
+**Nothing tied to the account a file came from was found inside the files** (no account
+name, licence or character identifier in keybinds, macros or the layout structure, as far
+as sources and this project's own measurements show). What is not established is the
+other half: **whether the game keeps a file Linkstone has put there**, because each of
+these also has a copy on Blizzard's servers per licence and nothing official says which
+side wins at login.
+
+| Thing | Works on another account? | What is not known |
+|---|---|---|
+| Addon settings (the link) | Yes, with a caveat | Each client loads at login and writes at logout or `/reload`. With two clients open the last save wins and the other's changes are lost (one forum report of exactly that). Per-character addon data and which addons are switched on stay per account. How particular addons behave when two accounts use one file (gold and alt trackers above all) is unknown |
+| Keybinds | Content yes; whether it sticks is unknown | One player report of success, one guide saying edited files were kept. Neither covers a licence whose server copy is newer (an account not played on this PC for a while) |
+| Macros | Unknown | The only reports found on the point are of the server's older copy overwriting a changed file at the loading screen (2019, and 2025 with every sync setting off). Action-bar buttons find a macro by the number stored in the file, so after a copy a button on the other account can point at a different macro or go blank |
+| HUD layout | Unknown | Blizzard's interface code lists account layouts before character layouts and numbers them together, so a different number of account layouts can move a character onto another layout. That characters keep the layout they chose is therefore not established |
+| Camera, nameplates, chat, gameplay | Unknown | Nothing shows the game accepts an edited account settings file over the server copy. They stay off by default |
+
+**Where this document and the app said more than the evidence supports:**
+
+- "Accepted at next login" for keybinds and macros was tagged as tested; it is the owner's
+  experience on his own accounts (`RESEARCH.md` is corrected; CP-06 already said unverified).
+- Macros "same experience as keybinds", whole-file copy "Yes", no warning (sections 1 and 6).
+- "A character on a character-only layout or a preset sees no change" (section 4).
+- "Same sync family as keybinds, so the same behaviour is likely" for the game options:
+  the keybind behaviour is itself not established.
+- "Keeping one `.bak`" and "whole file at a time" for addon settings are not in the page
+  cited for them.
+- App text that states these flatly: `hudLayout`, `tipLogIn`, the playing-two-at-once tip
+  and `gameOptionsHint` in `src/text/en.ts`. Rewording waits for the owner and the in-game
+  tests.
+
+**Missed here before:** `cache.md5` (the game's own record of a synced file, which
+Linkstone does not change; what the client does on a mismatch is undocumented); a public,
+reverse-engineered list of every synced file type, which includes the account Edit Mode
+cache and `chat-frontend-cache.txt`; macro numbers on action bars; the stale-licence case;
+what happens when two clients write the same addon file at the same moment.
+
+Only the game can settle these. The tests are in `HANDOFF.md` ("In-game tests for what is
+copied").
+
 ## Sources
 
 Primary:

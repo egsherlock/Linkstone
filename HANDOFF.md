@@ -62,8 +62,50 @@ never showed the fault).
   Finder's `.DS_Store` counted as a file in two places); all are fixed and pass there.
   The app has never been opened on a Mac or run against the game there.
 
-Nothing is in flight. The evening's interface changes are committed locally and not
-pushed (pushing needs the owner's word).
+**Where the night of 2026-12-09 left things.** The owner said to build the three designs
+in `docs/DECISIONS.md` (top section), then asked for a different shape for them, shown as
+pictures in `.dev/screenshots/proposals/` (not in git). He said "all looks awesome" to the
+flow and Settings pictures, and chose the flat class icons.
+
+Committed locally, not pushed, **not yet seen by an independent reviewer**:
+- The interface checkpoint: "What's copied" always showing on the review as buttons, and a
+  "Link all versions" screen reached from the rail (one card per version, the versions run
+  one after another, a finished screen for all of them). The overseer ran the four
+  interface gates (484 tests) and looked at the screens on sample data. This is a
+  checkpoint, not the finished flow: it is to be reshaped (next paragraph), and the
+  independent review comes after that. `target/release/linkstone.exe` has not been rebuilt.
+
+To build next, in this order (the owner has agreed the shape; each needs its own brief):
+1. **The step flow** (`new-flow.png`): one decision per page. Choose your main, choose
+   accounts (every version on one page, the "Link all versions" screen without the
+   buttons), "Choose what to copy" as its own page ("Select all", one list for every
+   version, what is chosen is remembered and is what Settings shows), then the run.
+   Interface only.
+2. **Settings without the version card** (`new-settings.png`), and "1 old install hidden"
+   moved under the version list with a button that shows it (today it only opens Settings,
+   and does nothing when Settings is already open). Interface only.
+3. **Needs Rust as well:** a different choice for one version; an Appearance section
+   (theme System, Dark or Light; accent colour; class icons on or off; `appearance.png`),
+   not yet agreed; class icons beside character names (Blizzard's flat class emblems,
+   13 files; downloading and bundling them needs the owner's yes).
+4. **Backups** (`backups-page.png`, drawn, not agreed): a Backups page beside History and
+   Settings; a full backup made as part of every run; scheduled backups, which only run
+   while Linkstone is running, so they need an opt-in "keep running in the background";
+   keeping the first backup and the newest few. Removing an old backup is new for
+   Linkstone and needs a rule (only a backup it made, by its own record, never the first)
+   and its own review.
+5. **The per-account keybinds and macros choice** (engine): "keep its own" and "use this
+   account's for everyone". The engine plan is summarised in `DECISIONS.md` (top section,
+   items 4 to 8). Needs a fifth independent engine review before any real run, and the
+   in-game macro test first (below).
+6. **A motion pass at the end**, asked for by the owner: every animation and transition
+   checked, in the real window as well as the dev browser.
+
+In the working tree, not committed, **unreviewed**: the engine builder's first two steps
+(counts on the "changed more recently" note; a file made read-only between the review and
+the run is noticed) in `crates/`, `src-tauri/`, `src/bindings/PlanNote.ts`,
+`src/api/CONTRACT.md` and `docs/FAILURE-MODES.md`. The builder had not reported when this
+was written. Do not commit it before running the Rust gates and reading the code.
 
 ## What the owner can do today
 
@@ -144,18 +186,33 @@ remove one nameplate setting from seven accounts, because the main does not have
 line. That is the "missing means default" rule at work, and the third row above is the
 check for it.
 
+## In-game tests for what is copied
+
+From the independent check (`docs/COPY-OPTIONS.md` section 7). Only the owner can run
+these; the game is closed whenever Linkstone runs. A is the main, B another account.
+
+| # | Test | What it settles |
+|---|---|---|
+| 1 | Set an obvious keybind on A, update B, log in on B and check. Log out, restart the game, check again | Keybinds stick on an account played recently |
+| 2 | The same on an account not played on this PC for weeks | Whether a newer server copy wins |
+| 3 | Before copying, note a general macro on one of B's action bars. After copying: are B's general macros A's, and what does that button do now? Relog and check again | Macros stick; what happens to action-bar buttons |
+| 4 | Give A a different number of account layouts from B. Try B characters on an account layout, a character-only layout and a preset; after copying, which layout is each on? Relog | Whether characters keep their layout |
+| 5 | The game-options table above | Edited settings are accepted and kept |
+| 6 | Change one addon setting on A, log out, log in on B | The link works for that addon |
+| 7 | With both open: change X on A and Y on B, log out A then B, restart: which survived? Then exit both at the same moment and look for an addon reset or errors | Two clients at once |
+| 8 | For each big addon in use (gold, auction and alt trackers), log in on B and look for sync warnings or duplicated characters | Addons that assume one account |
+| 9 | After B has logged out with copied keybinds, Undo in Linkstone, log in on B: its old keybinds, or A's? | Whether an undo of a copy sticks |
+| 10 | After the next game update, check Linkstone still shows the links | Whether updates remove links |
+| 11 | After a "use this account's for everyone" run (not built yet): log in and out on the main, then check its file is still the new set and what its action-bar macro buttons do | Whether the game keeps a replaced file on the main |
+
 ## Decisions waiting for the owner
 
-- **Four things he asked for on 2026-12-09 that are designed, not built** (`docs/DECISIONS.md`,
-  top section, items 2 to 6). He was shown mockups and has not answered:
-  1. "Use this account's keybinds (or macros) for everyone" when the review says an
-     account's are newer than the main's. Needs his yes because it is the first time a
-     link would write one file into the main's folder, and undoing it means narrowing the
-     rule that an undo never touches the main (H-1). Engine work plus a fifth review.
-  2. Linking every version in one go: one review with a part per version. Interface only.
-  3. Emails on Battle.net login groups: advised against (no reliable source, personal data).
-  4. Choosing what is copied while linking: the per-run switches shown openly on the
-     review (interface only), and a per-account choice (engine work, goes with 1).
+- **Asked on 2026-12-09, not yet answered:** is the folded version of the per-account
+  choice the one to build (the drawing above); may the overseer do a read-only line count
+  of one keybinds file on an account that never changed a keybind (his Forever alt), to
+  learn whether the game's defaults can be told apart; and the overseer's defaults in
+  `docs/DECISIONS.md` (top section, item 7).
+- Emails on Battle.net login groups: advised against (no reliable source, personal data).
 - The rebuilt interface as a whole, and every string marked for review in `src/text/en.ts`.
 - "WoW2" as an account's title; "Linked" as the status word; Classic named by expansion.
 - The Linkstone mark, and the pace of the linking sequence.

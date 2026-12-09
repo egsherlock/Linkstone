@@ -118,7 +118,7 @@ export function UndoConfirmBody({
   return (
     <div className="fade-in flex flex-col gap-3">
       <p className="text-ink">
-        {when ? (comes.length === 1 ? t.undoComesBackOne(comes[0], when) : t.undoComesBack(joinList(comes), when)) : t.undoComesBack(joinList(comes), 'this change')}
+        {comes.length === 1 ? t.undoComesBackOne(comes[0], when || 'this change') : t.undoComesBack(joinList(comes), when || 'this change')}
       </p>
       {staying.length > 0 && <p className="text-small text-ink-2">{t.undoStaysLinked(t.undoNames(staying, comes.length), staying.length > 1)}</p>}
       {preview.perAccountNow.length > 0 && (

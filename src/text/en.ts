@@ -39,6 +39,8 @@ export function plural(n: number, one: string, many: string): string {
   return `${n} ${n === 1 ? one : many}`;
 }
 const accounts = (n: number) => plural(n, 'account', 'accounts');
+/** "7 accounts on 2 versions", "3 accounts on Retail". */
+const onVersions = (n: number, where: number | string) => `${accounts(n)} on ${typeof where === 'string' ? where : plural(where, 'version', 'versions')}`;
 /** "Both" for two, "All 5" for more. */
 const allOf = (n: number) => (n === 2 ? 'Both' : `All ${n}`);
 
@@ -270,6 +272,41 @@ export const t = {
   cantLinkHere: "Can't link here. See above.",
   linkNow: 'Link now',
 
+  // One review for every version (the owner's decision 3). All new wording, owner has not reviewed.
+  linkAllVersions: 'Link all versions', // the entry under the version list in the rail
+  // `main` is the main's name when every version has the same one; otherwise each version's own main.
+  allSummary: (n: number, where: number | string, main: string | null, preview = false) =>
+    `${onVersions(n, where)} ${preview ? 'would' : 'will'} use ${main ? `${main}'s` : "their main's"} setup.`,
+  // Every account switched on is already linked: what the run still copies (`things` null: nothing more).
+  allSummaryLinked: (n: number, where: number | string, main: string | null, things: string | null, preview = false) =>
+    `${onVersions(n, where)} ${n === 1 ? 'is' : 'are'} already linked to ${main ?? 'their main'}. ${
+      things
+        ? `This ${preview ? 'would copy' : 'copies'} ${main ? 'its' : "the main's"} ${things} to ${n === 1 ? 'it' : 'them'}.`
+        : `Nothing more ${preview ? 'would' : 'will'} be copied.`
+    }`,
+  allCardAlready: (n: number) => `${n === 1 ? '1 account is' : `${n} accounts are`} already linked.`,
+  allCardToLink: (n: number, preview = false) => `${n === 1 ? '1 account' : `${n} accounts`} ${preview ? 'would' : 'will'} be linked.`,
+  showAccounts: (n: number) => (n === 1 ? 'Show the account' : `Show the ${n} accounts`),
+  versionLeftOut: (version: string) => `${version} is left out this time.`,
+  allPickFirst: (version: string) => `Pick a main for ${version} first.`,
+  pickAMain: 'Pick a main',
+  allNeedsAnswer: (version: string) => `Something on ${version} needs your answer first.`,
+  reviewVersion: (version: string) => `Review ${version}`,
+  allGameOpen: (version: string) => `World of Warcraft (${version}) is open. Close it first to include ${version}.`,
+  /** The eyebrow while one of several versions runs: "Retail · 1 of 2". */
+  versionOfMany: (version: string, at: number, of: number) => `${version} · ${at} of ${of}`,
+  theirMain: 'their main',
+  allPartTitle: (done: number, total: number) => `${done} of ${total} versions done.`,
+  allStoppedAt: (version: string, notStarted: number) =>
+    `Linkstone stopped at ${version}${
+      notStarted === 0 ? '.' : `, so ${notStarted === 1 ? 'the version after it was' : `the ${notStarted} versions after it were`} not started.`
+    }`,
+  allUndoEach: 'Each version is its own change in History, with its own Undo.',
+  allUpdatedN: (n: number) => `${accounts(n)} updated`,
+  allPlanChanged: 'Something in the WoW folder changed since the review, so nothing was done here.',
+  allNowNeedsAnswer: 'Something here now needs your answer first, so nothing was done.',
+  allCancelled: 'Cancelled while it waited for the game. Nothing was changed here.',
+
   // ---------------------------------------------------------------- linking
   linkingTitle: (n: number) => `Linking ${accounts(n)}`,
   updatingTitle: (n: number) => `Updating ${accounts(n)}`, // new wording, owner has not reviewed
@@ -412,8 +449,13 @@ export const t = {
   mainFolderChangedTitle: "Stopped: your main's settings changed",
   mainFolderChangedBody: (main: string, puttingBack: string | null) =>
     `${main}'s addon settings folder changed while Linkstone was working, so it stopped. ${
-      puttingBack ? `${puttingBack} was put back as it was, and ` : ''
-    }the other accounts weren't touched. Check again to see where things stand.`,
+      puttingBack ? `${puttingBack} was put back as it was, and the` : 'The'
+    } other accounts weren't touched. Check again to see where things stand.`,
+  // The same on the finished screen for all versions, where there is no Check again button.
+  allMainFolderChanged: (main: string, puttingBack: string | null) =>
+    `${main}'s addon settings folder changed while Linkstone was working, so it stopped. ${
+      puttingBack ? `${puttingBack} was put back as it was, and the` : 'The'
+    } other accounts weren't touched.`, // new wording, owner has not reviewed
   notStarted: 'Not started',
   yourMain: 'Your main',
   putBackStep: 'Put back',
@@ -504,6 +546,7 @@ export const t = {
   thisAccounts: "this account's",
   settingsFileRefusedMain: "Your main's game options file couldn't be read as settings, so game options aren't copied.", // new wording, owner has not reviewed
   whatsCopied: "What's copied", // POLISH 8.4; new wording, owner has not reviewed
+  addonSettingsAlways: 'Always copied: this is what linking is.', // the addon settings chip's tooltip; new wording, owner has not reviewed
   mainLooksResetTitle: (thing: string) => `Copy ${thing} anyway?`, // new wording, owner has not reviewed
   mainLooksReset: (thing: string, before: number, now: number) =>
     `Your main's ${thing} look reset (${before} before, ${now === 0 ? 'none' : now} now). Copy them to your other accounts anyway?`, // coordinator's wording; owner has not reviewed

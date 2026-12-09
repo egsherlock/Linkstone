@@ -21,31 +21,20 @@ import { groupedOrder } from '../logic/groups';
 import { errorText, needsReport } from '../logic/errors';
 import { actionOutcome, errorReport, toUiError } from '../logic/failure';
 import { labelOf } from '../logic/versions';
-import { reasonText, t, thingName } from '../text/en';
+import { reasonText, t } from '../text/en';
 import { dayMonth } from '../logic/time';
 import { Modal } from '../components/Dialog';
 import { UndoConfirmBody } from './UndoConfirm';
 import { refusedOnMain, settingsReason, settingsRefusedText } from '../logic/settingsRefused';
-import { jobAccounts, reopenFrom, type Job, type UndoReopen } from './jobs';
+import { noteText } from '../logic/finishNotes';
+import { jobAccounts, reopenFrom, type Job, type RunOutcome, type UndoReopen } from './jobs';
 import { ease } from '../ui/motion';
 
 const clock = () => performance.now();
+/** How long one version's finished rows stay before the next version starts, or the finished screen for all of them comes. */
+const SEQUENCE_HOLD = 1200;
+const SEQUENCE_HOLD_STOPPED = 900;
 
-function noteText(note: FinishNote, nameOf: (id: string) => string): string {
-  switch (note.kind) {
-    case 'mainHasNoMacros':
-      return t.mainHasNoMacros;
-    case 'mainFileEmpty':
-      return t.mainFileEmpty(thingName[note.thing]);
-    case 'characterKeybinds':
-      return t.characterKeybinds(note.count);
-    case 'keybindsBroughtBack':
-      return t.keybindsBroughtBack(nameOf(note.accountId));
-    case 'linkNotRecreated':
-      // An old link inside a settings folder had no destination: one quiet line.
-      return t.linkNotRecreated(nameOf(note.accountId));
-  }
-}
 
 /** Words for a row's presented phase, by kind of run (FLOW 2.3 progress steps). */
 function stepWord(phase: Phase, kind: Job['kind']): string {
@@ -79,7 +68,14 @@ export function Working({
   onHistory,
   onUndoQuestions,
   onCheckAgain,
+  sequence,
 }: {
+  /**
+   * One version of several, run one after another from the all-versions review: the eyebrow says
+   * which ("Retail · 1 of 2"), and when the run ends, or is refused, it reports how it went instead
+   * of offering its own buttons. The finished screen for all versions says the rest.
+   */
+  sequence?: { at: number; of: number; onSettled: (outcome: RunOutcome) => void };
   /** After a run that stopped because the main's folder changed: look again and show where things stand. */
   onCheckAgain: () => void;
   /** Something on disk changed since the plan was built: nothing was done; back to the review (or Home) with a calm line. */
@@ -129,6 +125,10 @@ export function Working({
   const planIdRef = useRef(job.kind === 'undo' ? job.historyId : job.plan.planId);
   const rowRefs = useRef<Record<string, HTMLLIElement | null>>({});
   const lastUserScroll = useRef(0);
+  const sequenceRef = useRef(sequence);
+  useLayoutEffect(() => {
+    sequenceRef.current = sequence;
+  });
 
   const onProgress = useCallback((event: ProgressEvent) => {
     const at = clock();
@@ -170,6 +170,8 @@ export function Working({
           if (job.kind === 'undo') onUndoQuestions(reopenFrom(job, error));
           else onPlanChanged();
         }
+        // One of several versions: the finished screen for all of them says what happened.
+        else if (sequenceRef.current) sequenceRef.current.onSettled({ kind: 'refused', error, nothingChanged: actionOutcome(error) !== 'stopped' });
         else {
           setRefusedBefore(false);
           setRefused(error);
@@ -188,6 +190,7 @@ export function Working({
           if (job.kind === 'undo') onUndoQuestions(reopenFrom(job, res.refused));
           else onPlanChanged();
         }
+        else if (sequenceRef.current) sequenceRef.current.onSettled({ kind: 'refused', error: res.refused, nothingChanged: true });
         else {
           setRefusedBefore(true);
           setRefused(res.refused);
@@ -294,7 +297,35 @@ export function Working({
   });
   const waiting = !finished && !refused && progress.blocked !== null;
   const canCancel = waiting && nothingStarted(progress);
-  const celebrate = finished && !anyFailed && !stoppedEarly && job.kind !== 'undo' && job.kind !== 'unlinkAll' && job.kind !== 'unlink';
+  // One of several versions: the mark closes once, on the finished screen for all of them.
+  const celebrate = !sequence && finished && !anyFailed && !stoppedEarly && job.kind !== 'undo' && job.kind !== 'unlinkAll' && job.kind !== 'unlink';
+
+  // One of several versions: how it went, for the finished screen for all of them.
+  const outcomeNow = (): RunOutcome => ({
+    kind: 'finished',
+    historyId,
+    doneIds: progress.order.filter((id) => progress.rows[id].step === 'done'),
+    failed: result?.failed ?? [],
+    mainFolderChanged: stoppedEarly,
+    putBack: stoppedEarly ? (failedRows[0] ?? null) : null,
+    notes,
+    refusedLines,
+    attention: result?.attention,
+  });
+  // Once the rows have settled, after a moment to see the ticks. An account that failed keeps this
+  // screen, with its reason and Try again; Done there stops the run.
+  const reported = useRef(false);
+  const reportTimer = useRef<number | undefined>(undefined);
+  useEffect(() => {
+    if (!sequence || reported.current || !finished || !result || anyFailed) return;
+    reported.current = true;
+    const outcome = outcomeNow();
+    // Due once: a later render does not take it back; leaving the screen does.
+    reportTimer.current = window.setTimeout(() => sequenceRef.current?.onSettled(outcome), stoppedEarly ? SEQUENCE_HOLD_STOPPED : SEQUENCE_HOLD);
+  });
+  useEffect(() => () => window.clearTimeout(reportTimer.current), []);
+  // Done after a failure: one of several versions stops the run there; on its own, back to Home.
+  const doneAfterFailure = sequence ? () => sequenceRef.current?.onSettled(outcomeNow()) : onDone;
 
   // Keep the active row in view, unless the user scrolled in the last 3 s.
   useEffect(() => {
@@ -418,6 +449,9 @@ export function Working({
         }
       />
     );
+  } else if (finished && sequence && !anyFailed) {
+    // One of several versions: in a moment the next one starts, or the finished screen for all of them comes.
+    footer = <Footer left={<FooterNote tone="hint">{t.keepGameClosed}</FooterNote>} />;
   } else if (finished && stoppedEarly) {
     footer = (
       <Footer
@@ -432,8 +466,9 @@ export function Working({
       />
     );
   } else if (finished) {
+    // One of several versions: its Undo is on the finished screen for all of them.
     const undoBtn =
-      historyId && doneCount > 0 && job.kind !== 'undo' ? (
+      !sequence && historyId && doneCount > 0 && job.kind !== 'undo' ? (
         <Button variant="quiet" className="-ml-3" onClick={() => setConfirmUndo(true)}>
           {t.undo}
         </Button>
@@ -441,10 +476,10 @@ export function Working({
     footer = anyFailed ? (
       <Footer
         left={undoBtn}
-        companion={reportOnly ? <CopyReportButton size="md" /> : <Button onClick={onDone}>{t.done}</Button>}
+        companion={reportOnly ? <CopyReportButton size="md" /> : <Button onClick={doneAfterFailure}>{t.done}</Button>}
         main={
           reportOnly ? (
-            <Button variant="primary" main onClick={onDone}>
+            <Button variant="primary" main onClick={doneAfterFailure}>
               {t.done}
             </Button>
           ) : (
@@ -489,7 +524,7 @@ export function Working({
   return (
     <FocusedLayout footer={footer}>
       <div onWheel={() => (lastUserScroll.current = Date.now())}>
-        <div className="h-9">{code && <VersionEyebrow code={code} label={version} />}</div>
+        <div className="h-9">{code && <VersionEyebrow code={code} label={sequence ? t.versionOfMany(version, sequence.at, sequence.of) : version} />}</div>
 
         {refused && stopped ? (
           <div className="rise-in">
@@ -650,10 +685,11 @@ export function Working({
             </ul>
 
             {/* What the run found: below the list, the follow-up after the result (POLISH 5.4.3). */}
-            {finished && result?.attention && result.attention.length > 0 && (
+            {/* One of several versions: what follows the result is said on the finished screen for all of them. */}
+            {!sequence && finished && result?.attention && result.attention.length > 0 && (
               <AttentionNotice afterRun versionId={job.versionId} className="mt-5" items={result.attention} nameOf={(id) => names.get(id) ?? ''} />
             )}
-            {finished && !anyFailed && !stoppedEarly && tips.length > 0 && (
+            {!sequence && finished && !anyFailed && !stoppedEarly && tips.length > 0 && (
               <ul className="mt-5 flex flex-col gap-1.5 text-small leading-5 text-ink-2">
                 {tips.map((tip, i) => (
                   <li key={i} className="rise-in flex gap-3" style={{ animationDelay: `calc(var(--tips-at) + ${i} * var(--stagger-tips))` }}>
@@ -665,7 +701,7 @@ export function Working({
                 ))}
               </ul>
             )}
-            {finished && notes.length + refusedLines.length > 0 && (
+            {!sequence && finished && notes.length + refusedLines.length > 0 && (
               <Expander className="rise-in mt-3" label={t.leftAlone(notes.length + refusedLines.length)} labelClass="text-small text-ink-2">
                 <ul className="flex flex-col gap-1.5 pt-1 pl-6 text-small text-ink-2">
                   {notes.map((n, i) => (
@@ -677,7 +713,7 @@ export function Working({
                 </ul>
               </Expander>
             )}
-            {finished && !anyFailed && !stoppedEarly && offer !== 'hidden' && doneCount > 0 && (
+            {!sequence && finished && !anyFailed && !stoppedEarly && offer !== 'hidden' && doneCount > 0 && (
               <div className="rise-in mt-5 flex items-center gap-3 border-t border-line pt-4" style={{ animationDelay: 'calc(var(--tips-at) + 3 * var(--stagger-tips))' }}>
                 <BellRing size={16} className="shrink-0 text-ink-3" aria-hidden="true" />
                 <p className="min-w-0 flex-1 text-small leading-5 text-ink-2">

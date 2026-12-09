@@ -7,7 +7,7 @@ import { Switch } from './Switch';
  * What Linkstone copies (COPY-OPTIONS 6, POLISH 5.10.1, 8.4): one switch per row, the three
  * always-useful files first, then the four game options under a quiet caption with the line
  * that says when they take effect. Addon settings are what linking is, so they have no switch.
- * The same list in Settings and behind the review's "What's copied".
+ * The list in Settings; the review shows the same things as chips (`CopyChips`).
  */
 export function CopySwitches({ link, onChange, disabled }: { link: LinkSet; onChange: (thing: LinkThing, on: boolean) => void; disabled?: boolean }) {
   const row = (thing: LinkThing, i: number) => (

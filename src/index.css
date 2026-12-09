@@ -512,7 +512,8 @@ html[data-hidden='true'] .skeleton {
   .radio-dot {
     background: Highlight !important;
   }
-  .card-selected {
+  .card-selected,
+  .chip[aria-pressed='true'] {
     outline: 2px solid Highlight;
   }
   :focus-visible {

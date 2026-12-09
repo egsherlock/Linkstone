@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { motion } from 'motion/react';
-import { Check, ChevronRight, CircleAlert, CircleDashed, History as HistoryIcon, Info, OctagonAlert, Settings as SettingsIcon } from 'lucide-react';
+import { Check, ChevronRight, Layers, CircleAlert, CircleDashed, History as HistoryIcon, Info, OctagonAlert, Settings as SettingsIcon } from 'lucide-react';
 import type { AccountView, Attention, UiError, VersionDetail, VersionSummary } from '../api/types';
 import { AttentionNotice } from '../components/AttentionNotice';
 import { ActionNotice, ReadFailed } from '../components/Failure';
@@ -49,12 +49,15 @@ export function Shell({
   onSection,
   banners,
   onDismissBanner,
+  onLinkAll,
   children,
 }: {
   versionId: string;
   section: Section;
   onSelectVersion: (id: string) => void;
   onSection: (s: Section) => void;
+  /** "Link all versions" under the version list, when two or more versions have something to link. */
+  onLinkAll?: () => void;
   banners: Banner[];
   onDismissBanner: (id: string) => void;
   children: ReactNode;
@@ -64,7 +67,7 @@ export function Shell({
   return (
     <div className="flex h-full bg-canvas">
       {showRail && (
-        <Rail versions={scan.versions} hidden={scan.hiddenOldInstalls} current={versionId} section={section} onSelect={onSelectVersion} onSection={onSection} />
+        <Rail versions={scan.versions} hidden={scan.hiddenOldInstalls} current={versionId} section={section} onSelect={onSelectVersion} onSection={onSection} onLinkAll={onLinkAll} />
       )}
       <main className="flex min-w-0 flex-1 flex-col">
         {!showRail && (
@@ -128,6 +131,7 @@ function Rail({
   section,
   onSelect,
   onSection,
+  onLinkAll,
 }: {
   versions: VersionSummary[];
   hidden: number;
@@ -135,6 +139,7 @@ function Rail({
   section: Section;
   onSelect: (id: string) => void;
   onSection: (s: Section) => void;
+  onLinkAll?: () => void;
 }) {
   const items = railItems(versions);
   const pill = <motion.span layoutId="rail-selection" transition={tr.move} className="absolute inset-0 -z-10 rounded-control bg-raised" />;
@@ -173,6 +178,15 @@ function Rail({
             </li>
           );
         })}
+        {/* One quiet way to the review for every version, under the list it covers (the owner's decision 3). */}
+        {onLinkAll && (
+          <li className="mt-1.5">
+            <button type="button" onClick={onLinkAll} title={t.linkAllVersions} className={`${item(false)} min-h-9 py-1.5 text-small`}>
+              <Layers size={16} strokeWidth={1.75} className="shrink-0" aria-hidden="true" />
+              <span className="max-[700px]:sr-only">{t.linkAllVersions}</span>
+            </button>
+          </li>
+        )}
       </ul>
       <div className="flex shrink-0 flex-col gap-0.5 border-t border-line px-2.5 py-2.5">
         {(['history', 'settings'] as const).map((s) => (

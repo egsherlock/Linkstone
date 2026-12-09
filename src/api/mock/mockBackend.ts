@@ -599,6 +599,12 @@ export class MockBackend implements Backend {
       await this.delay(500);
       return { historyId: null, done: 0, failed: [], refused, notes: [], nextVersion: null };
     }
+    const refuseHere = this.w.refuseOnceFor?.[plan.versionId];
+    if (refuseHere) {
+      delete this.w.refuseOnceFor![plan.versionId];
+      await this.delay(500);
+      return { historyId: null, done: 0, failed: [], refused: refuseHere, notes: [], nextVersion: null };
+    }
     // Like the core: `started`, then `waiting` for every account straight away.
     this.accountStarted = false;
     onProgress({ kind: 'started', totalAccounts: ids.length });

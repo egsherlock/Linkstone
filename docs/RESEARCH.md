@@ -88,7 +88,10 @@ Battle.net login (MA-01).
   Blizzard's servers when it logs out (the owner's long experience; forum threads
   disagree and there is no official statement). `synchronizeMacros` and
   `synchronizeSettings` were removed in 10.2.5; `synchronizeBindings`,
-  `synchronizeConfig` and `synchronizeChatFrames` remain. (source, tested)
+  `synchronizeConfig` and `synchronizeChatFrames` remain. (That the settings exist:
+  source. That a copied file wins over that licence's server copy: the owner's experience
+  only, not tested by this project and not confirmed by any source; see `COPY-OPTIONS.md`
+  section 7 and FAILURE-MODES CP-06.)
 - **Addon settings are written** at logout, quit, disconnect and `/reload`, whole file at
   a time, keeping one `.bak`. A folder link survives this; a link on a single file would
   not, so sharing only some addons is not possible by linking. (source, inference)

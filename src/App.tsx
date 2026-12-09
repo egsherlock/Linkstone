@@ -24,6 +24,8 @@ import { Shell, VersionPage, type Banner, type Section } from './screens/Home';
 import { HistoryPage } from './screens/History';
 import { SettingsPage } from './screens/Settings';
 import { ChangeMain } from './screens/ChangeMain';
+import { LinkAll, LinkAllRun, type LinkAllItem, type LinkAllMemo } from './screens/LinkAll';
+import { offersLinkAll } from './logic/linkAll';
 import type { Job } from './screens/jobs';
 import { summaryCard, type CardAction } from './logic/card';
 import { firstRunVersion, playable } from './logic/firstRun';
@@ -56,7 +58,13 @@ type View =
       planChanged?: boolean;
       /** The rebuilt plan a plan-changed refusal carried: the review shows it instead of building one. */
       rebuilt?: Plan;
+      /** The pick alone, for the review of every version (`back`): Continue goes back there with the pick. */
+      pickOnly?: boolean;
     }
+  /** One review for every version with something to link (the owner's decision 3). */
+  | { name: 'linkAll'; memo?: LinkAllMemo; back: View }
+  /** Its run: the versions one after another, then one finished screen for all of them. */
+  | { name: 'linkAllRun'; items: LinkAllItem[]; back: View }
   | { name: 'working'; job: Job; back: View }
   | { name: 'changeMain'; versionId: string; preselect?: string; step?: 'pick' | 'confirm' }
   | {
@@ -246,7 +254,11 @@ export function App({ backend, now = () => new Date() }: { backend: Backend; now
     if (s.notFound) return false;
     const first = firstRunVersion(s);
     const v = s.versions.find((x) => x.id === version) ?? first ?? s.versions[0];
-    if (screen === 'pick' || screen === 'review' || screen === 'change') {
+    if (screen === 'linkAll') {
+      setView({ name: 'linkAll', back: { name: 'shell', versionId: v.id, section: 'version' } });
+      return true;
+    }
+    if (screen === 'pick' || screen === 'review') {
       setView({ name: 'firstRun', versionId: v.id, step: screen });
       return true;
     }
@@ -474,6 +486,36 @@ export function App({ backend, now = () => new Date() }: { backend: Backend; now
             onStart={(job) => start(job, view)}
             onLater={async () => goHome(await refreshScan(), view.versionId)}
             onCancel={back ? () => setView(back) : undefined}
+            onPicked={
+              view.pickOnly && back?.name === 'linkAll'
+                ? (main) => setView({ ...back, memo: back.memo && { ...back.memo, mains: { ...back.memo.mains, [view.versionId]: main } } })
+                : undefined
+            }
+          />
+        );
+      }
+      case 'linkAll':
+        return (
+          <LinkAll
+            memo={view.memo}
+            onBack={() => setView(view.back)}
+            onPickMain={(versionId, current, memo) =>
+              setView({ name: 'firstRun', versionId, step: 'pick', main: current ?? undefined, pickOnly: true, back: { ...view, memo } })
+            }
+            onReview={(versionId, main, memo) => setView({ name: 'firstRun', versionId, step: 'review', main, back: { ...view, memo } })}
+            onStart={(items, memo) => setView({ name: 'linkAllRun', items, back: { ...view, memo } })}
+          />
+        );
+      case 'linkAllRun': {
+        const first = view.items[0]?.versionId;
+        const home: View = { name: 'shell', versionId: first ?? s.versions[0].id, section: 'version' };
+        return (
+          <LinkAllRun
+            items={view.items}
+            onDone={async () => goHome(await refreshScan().catch(() => s), first)}
+            onUndo={(job) => start(job, { name: 'shell', versionId: job.versionId, section: 'version' })}
+            onHistory={() => setView({ name: 'shell', versionId: home.versionId, section: 'history' })}
+            onReview={(versionId, main) => setView({ name: 'firstRun', versionId, step: 'review', main, back: { name: 'shell', versionId, section: 'version' } })}
           />
         );
       }
@@ -560,6 +602,8 @@ export function App({ backend, now = () => new Date() }: { backend: Backend; now
             onDismissBanner={(id) => setBanners((b) => b.filter((x) => x.id !== id))}
             onSelectVersion={(id) => setView({ name: 'shell', versionId: id, section: 'version' })}
             onSection={(section) => setView({ name: 'shell', versionId: current.id, section })}
+            // Only when two or more versions have something to link (the owner's decision 3).
+            onLinkAll={offersLinkAll(s.versions, ctx!.settings.link) ? () => setView({ name: 'linkAll', back: view }) : undefined}
           >
             {/* History is one combined list: it does not change with the version selected in the rail. */}
             <div key={view.section === 'history' ? `history-${view.historyFilter ?? ''}` : `${view.section}-${current.id}`} className="section-in">

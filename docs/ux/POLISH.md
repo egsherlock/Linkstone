@@ -860,6 +860,75 @@ labelled "For every game version", and Details lists two stale names. Proposal:
 - Details lists only what is copied for that version (5.6.2).
 - Settings keeps the switches in the version card.
 
+*As built, 2026-12-09 late (the owner's decision 1, from a picture): the expander is gone; the
+review shows "What's copied" always, as a row of chips (`CopyChips.tsx`).*
+- A `small` `ink-2` label "What's copied", 8 below it the first row: Addon settings,
+  Keybinds, Macros, HUD layout. 8 below, the second row, led by the `caption` `ink-3` label
+  "Game options": Camera, Nameplates, Chat options, Gameplay options. Rows wrap; at 573 CSS
+  px (860 at 150 percent text) the first row fits on one line.
+- A chip is a real button (`aria-pressed`, one tab stop each, the global focus ring), 32 px
+  high, `rounded-full`, 12 px padding, `small` 13 at 500. On: 1 px `accent` border, `accent`
+  at 10 percent as the fill, `ink` label, a 14 px check in `accent` before the label. Off:
+  1 px `line-hover` border, no fill, `ink-3` label; hover `line-active` and `ink-2`. Colour
+  changes over `--dur-fast`, no movement, so reduced motion needs nothing more. In forced
+  colours a pressed chip gets a 2 px `Highlight` outline. Never `bg-accent`: the one main
+  button stays the only filled accent on the screen.
+- Addon settings is always on and disabled (linking is what it is; there has never been a
+  switch for it), with the native tooltip "Always copied: this is what linking is."; each
+  other chip's tooltip is its Settings hint.
+- When a game option is on, the one line under the chips says when they take effect
+  (`gameOptionsHint`, `caption` `ink-3`), as it did under the switches.
+- The chips edit the review's own copy of the switches for that run, as the folded switches
+  did; Settings is unchanged. "Back up everything first" sits right-aligned, 8 below the
+  chips; its running and finished line stays where it was.
+
+### 8.5 One review for every version (the owner's decision 3, as built 2026-12-09 late)
+
+Built from the owner's approved picture. `src/screens/LinkAll.tsx`.
+
+- **Entry.** One place: a quiet item under the version list in the rail, "Link all
+  versions", with a 16 px `Layers` icon (not the linked glyph, which means a status), styled
+  as the History and Settings items (`small`, 36 px high). Shown only when two or more
+  versions have something to link (`logic/linkAll.ts`). In the rail because it is about the
+  versions the rail lists, it is visible from every section, and it folds to its icon with
+  the rail; a version page would have made it look like that version's action.
+- **Screen.** The focused layout. Title "Here's what will change", one `lead` sentence over
+  every version that is on ("7 accounts on 2 versions will use WoW1's setup."; "their
+  main's" when the mains differ; worded as already linked when every account on is), the
+  chips (8.4) once, then one card per version, 12 apart, in the rail's order.
+- **Card.** A list-group card. Header row (56 px min, wraps at narrow widths): 24 px version
+  icon, the name in `body` 600, "Main: WoW1" in `small` `ink-3` with a text button
+  "Change", and the version's switch at the right (`Link Retail`, or `Update Retail` when
+  every account on is already linked). A 1 px line, then the body in `small`:
+  - accounts already linked: one `ink-2` line ("6 accounts are already linked." and, when it
+    is the same for every row, "On each account, only macros are replaced, and kept in a
+    backup."), then a folded "Show the 6 accounts" with the review's own rows;
+  - accounts about to be linked: one line ("1 account will be linked.") and the rows, open;
+  - the rest folded behind "Not linking (n)", grouped by Battle.net login as everywhere.
+  Rows inside a card run edge to edge, divided by `line`, with the review's switch, tag and
+  notes.
+- **A card that cannot run from here** is off with its switch disabled, and the body is one
+  `InlineNote` line with at most one `sm` secondary button at its right: "Something on Retail
+  needs your answer first." with "Review Retail"; "Pick a main for X first." (info tone) with
+  "Pick a main"; the game open ("Close it first to include Forever.") with no button, since
+  it turns on by itself when the game closes; a hard blocker in the single review's words.
+- **Footer** as the single review: the backup reassurance (or why the button is off), Back,
+  and "Link now" or "Update N accounts". The look-only build: a preview title and note, no
+  main button.
+- **Running.** Each version is its own run on the working screen; the eyebrow reads
+  "Retail · 1 of 2". Its finished rows stay 1.2 s, then the next version starts; the mark,
+  tips and notes wait for the end. An account that fails keeps the working screen with its
+  reason and Try again; Done there stops the run.
+- **Finished.** The headline as a single run's when every version finished ("Linked. 7
+  accounts now use WoW1's setup.", with the mark and the tips), or "1 of 3 versions done."
+  and "Linkstone stopped at Classic Era, so the version after it was not started.". One list
+  group, a row per version: 24 px icon, name, a line of what is true now, the status word and
+  row glyph at the right (Linked / Updated in `ok-ink`, Not changed in `bad-ink`, Not started
+  in `ink-3`), and its own quiet "Undo" when it changed something. Under the list, "Each
+  version is its own change in History, with its own Undo.". Footer: Done; when the stop was
+  a refusal before anything changed, or a cancel while waiting, Done and "Try again", which
+  runs that version again and then the ones not started.
+
 ---
 
 ## 9. Accessibility
@@ -949,7 +1018,8 @@ The first ten give the biggest visible difference for the least risk.
 18. **S** Hit areas for text buttons and switches (4.2, 4.3); input border `#64728a` (4.7).
 19. **S** Small window density below 640 px tall; footer note scrolls to the question
     (2.12).
-20. **M** Review "What's copied" expander reusing the Settings switches (8.4).
+20. **M** Review "What's copied" expander reusing the Settings switches (8.4). *Replaced
+    by the always-showing chips (8.4, as built).*
 
 Owner decisions raised here (not in the list): cropping the Classic icons' wordmark under
 32 px (4.18); the optional less-blue neutrals (2.6); every wording item marked

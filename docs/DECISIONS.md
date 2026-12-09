@@ -8,6 +8,77 @@ fills in the detail. Everything here stands until the owner overturns it. Entrie
 From 2026-12-09 evening the newest sections are placed first, newest at the top; the
 sections after them run oldest first, as they were written.
 
+## 2026-12-09, night: the owner approves the three designs
+
+Shown as pictures (today beside proposed), the owner said to build all three designs left
+waiting in the section below (its items 2, 4 and 6). What is built is said in `HANDOFF.md`;
+this records what was decided.
+
+1. **What's copied is always showing on the review**, as a row of buttons, not a folded
+   line. Interface only.
+2. **One review that links every version**, one "Link now", the versions run one after
+   another, each its own History entry with its own Undo. Reached from Home; the first-run
+   flow is unchanged. A version that needs an answer the compact card cannot ask safely
+   (a blocking question, the game running) is not run from that screen: it points to that
+   version's own review. Interface only. Overrides DIRECTION ruling 16's "out for now".
+3. **A choice per account, for keybinds and for macros: your main's (default), keep its
+   own, or use this account's for everyone.** The owner found the first drawing too heavy,
+   so the choice is folded behind the "changed more recently" notice (one link, "Choose
+   which to use"), opens under it, and folds back to one line once picked. He has seen
+   that drawing and not yet answered. HUD layout stays out: its measure is bytes, and
+   replacing the main's layouts could move the main's own characters onto another layout.
+4. **"Use this account's for everyone" lets a run write the main's keybinds or macros
+   file.** This is the owner's decision and it narrows two written rules, which change in
+   `FAILURE-MODES.md` in the same commit as the code that does it, not before:
+   - CP-05 ("the main's file is unchanged at the end"): the source is the main's file,
+     except in the one unit that gives the main another account's file; that unit runs
+     first, nothing else in the run starts unless it finishes, and every later copy checks
+     against the hash the main's file must then hold. So the main is never behind another
+     account at any crash point.
+   - H-1 (an undo never brings back the main's own account): the main's addon settings
+     folder is still never brought back. Whole keybinds and macros files that a run
+     replaced in the main's folder are brought back like any account's files. An operation
+     older than a later change of main stays refused as a whole.
+   The two files are never merged; one whole file wins and the other is kept in a restore
+   point. It is never automatic: newest-wins would let an account with the game's default
+   keybinds replace the main's. No real run of it before a fifth independent engine review.
+5. **"Keep its own"** leaves that account's file as it is for this run, and records that
+   it was kept so Home does not keep offering an update for it. The choice is for one run;
+   it is not remembered.
+6. **The note carries counts** (how many keybinds or macros each side holds, which the
+   engine already measures for its guards), and there is no note when the account's own
+   file is missing or holds none. Whether a file holding only the game's defaults can be
+   told apart is still unknown (item 3 of the section below); the owner has been asked for
+   a read-only line count of one such file.
+7. **The overseer's defaults, for the owner to overturn:** an account on another Battle.net
+   login is not offered as the set for everyone; the one-press update on Home opens the
+   review instead of running when an account carries a "changed more recently" note; the
+   finished screen of a for-everyone run says to log in on the main first, until a real
+   check shows whether the game keeps a replaced file on the main at its next login
+   (known only from the owner's experience with copied files on other accounts).
+
+8. **The independent check the owner asked for** (`docs/COPY-OPTIONS.md` section 7) found
+   nothing account-specific inside the files, but that whether the game keeps a copied
+   file rests on the owner's experience alone, and for macros the only public reports are
+   of the server's copy winning. Two consequences: the docs that said more are corrected
+   or marked; and "use this account's for everyone" for macros carries one more risk on
+   the main itself, since action-bar buttons find macros by number, so the main's buttons
+   can point at different macros afterwards. That goes in front of the owner before that
+   part is built, and into the in-game tests in `HANDOFF.md`.
+9. **Asked the same night, drawn, not yet answered** (`.dev/screenshots/proposals/`):
+   a link flow of one decision per page with "Choose what to copy" as its own step and
+   every version at once (`new-flow.png`); Settings without the version card, one list of
+   what is copied with a place to make one version different (`new-settings.png`); a full
+   backup made as part of every run, keeping the first ever made and the newest (the
+   overseer's change to his "replace itself": one kept backup could be overwritten by a
+   bad state); class icons beside character names, where he chose Blizzard's flat class
+   emblems over the in-game squares (`class-icons.png`; neither set has a licence that
+   covers bundling in an app, the same footing as the version icons); and an Appearance
+   section in Settings with theme (System, Dark, Light), accent colour and a class icons
+   switch (`appearance.png`). If he says yes to the flow, items 1 and 2 above are reshaped
+   into its steps 2 and 3, and the per-account choice of item 3 sits on the "Choose what
+   to copy" page under the thing it is about.
+
 ## 2026-12-09, late: after the owner's first real run (the interface)
 
 The owner ran the real app: Retail (eight accounts the old script had already linked;

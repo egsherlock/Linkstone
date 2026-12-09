@@ -8,7 +8,7 @@ import { scenarioFromUrl, scenarioGroups } from '../api/mock/scenarios';
 const failCommands = ['', 'scan', 'versionDetail', 'listCharacters', 'history', 'buildPlan', 'applyPlan', 'undo', 'backupEverything', 'setSettings', 'setAccountPrefs', 'previewUndo'];
 const failCodes = ['notAvailableYet', 'unknown', 'fileInUse', 'accessDenied', 'ransomwareProtection', 'notEnoughSpace', 'gameRunning', 'otherWindow', 'busy'];
 
-const screens = ['', 'pick', 'review', 'change', 'working', 'details', 'history', 'undo', 'settings', 'unlinkAll', 'unlink', 'safe', 'changeMain', 'changeMainConfirm', 'icons'];
+const screens = ['', 'pick', 'review', 'linkAll', 'working', 'details', 'history', 'undo', 'settings', 'unlinkAll', 'unlink', 'safe', 'changeMain', 'changeMainConfirm', 'icons'];
 
 export function DevPanel() {
   const params = new URLSearchParams(window.location.search);

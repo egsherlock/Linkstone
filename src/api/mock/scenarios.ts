@@ -108,6 +108,8 @@ export interface ScenarioData {
   failOnce: Record<string, UiError>;
   /** The first run is refused before anything changes, then works. */
   refuseOnce: UiError | null;
+  /** The first run of this version (by id) is refused before anything changes, then works. */
+  refuseOnceFor?: Record<string, UiError>;
   finishNotes: FinishNote[];
   history: MockHistorySeed[];
   olderBackups: number;
@@ -763,6 +765,52 @@ export const scenarios = {
       })),
     }),
 
+  // ---- One review for every version (the owner's decision 3)
+  // Retail found already linked (as the owner's), Forever with no main yet: its suggestion, WoW1, is safe.
+  linkAllTwo: () =>
+    base({
+      history: [],
+      versions: [
+        retail(
+          [
+            main(R1),
+            linked(macrosOnly(R2), { planNotes: [{ kind: 'changedMoreRecently', thing: 'macros' }] }),
+            linked(macrosOnly(R3)),
+            linked(macrosOnly(R5)),
+            linked(macrosOnly(R8)),
+            linked(macrosOnly(B1)),
+            linked(EMBERWICK),
+          ],
+          { foundLinkedNote: true },
+        ),
+        version('wowf', 'wowf', [fresh(F1), fresh(F2, { planNotes: [{ kind: 'changedMoreRecently', thing: 'keybinds' }, { kind: 'changedMoreRecently', thing: 'macros' }] })]),
+      ],
+    }),
+  // Each card that cannot run from there: a read-only file to answer on Retail, two mains on the
+  // Anniversary realm, the game open on Forever; Classic Era is ready.
+  linkAllLook: () =>
+    base({
+      history: [],
+      versions: [
+        retail([main(R1), linked(R2), fresh(R3), fresh(R5, { planNotes: [{ kind: 'readOnly', thing: 'keybinds' }] })]),
+        version('wow_classic_era', 'wow_classic_era', [main(C1), fresh(C2)], { mainId: id(C1) }),
+        version('wow_anniversary', 'wow_anniversary', [fresh(C1), fresh(C2)], { twoMains: [id(C1), id(C2)] }),
+        version('wowf', 'wowf', [main(F1), fresh(F2), linked(F3)], { mainId: id(F1) }),
+      ],
+      gameRunningFor: { wowf: 600 },
+    }),
+  // Three versions; the second is refused (the game was started meanwhile), so the third never starts.
+  linkAllFails: () =>
+    base({
+      history: [],
+      versions: [
+        retail([main(R1), linked(R2), fresh(R3), fresh(R5)]),
+        version('wow_classic_era', 'wow_classic_era', [main(C1), fresh(C2)], { mainId: id(C1) }),
+        version('wowf', 'wowf', [main(F1), fresh(F2), linked(F3)], { mainId: id(F1) }),
+      ],
+      refuseOnceFor: { wow_classic_era: { code: 'gameRunning' } },
+    }),
+
   // ---- Waiting and failures
   gameRunning: () =>
     base({
@@ -1015,6 +1063,7 @@ export const scenarioGroups: { title: string; names: ScenarioName[] }[] = [
       'manyAccountsRun', 'planChanged', 'busyRefused', 'refusedUnknown', 'mainFolderChanged', 'runAttention', 'recoveryAttention', 'reviewMoreNotes',
     ],
   },
+  { title: 'All versions', names: ['linkAllTwo', 'linkAllLook', 'linkAllFails'] },
   { title: 'Change main and History', names: ['changeMain', 'changeMainMissing', 'backupMissing', 'undoAcrossMain', 'historyThree', 'unlinkAdopted', 'allUnlinked'] },
   { title: 'App notices', names: ['interrupted', 'interruptedFirstRun', 'interruptedGameOpen', 'preferencesReadOnly', 'runFromZip', 'macPreview'] },
   {

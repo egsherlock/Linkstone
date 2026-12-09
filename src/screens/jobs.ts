@@ -1,5 +1,5 @@
 import type { BuildPlanRequest } from '../api/backend';
-import type { AccountId, Plan, PlanKind, VersionDetail } from '../api/types';
+import type { AccountId, Plan, PlanKind, UiError, VersionDetail } from '../api/types';
 
 /** Something the working screen runs: a plan, or an undo from History. */
 export type Job =
@@ -39,6 +39,33 @@ export type Job =
       /** The accounts the user said "Undo anyway" for (`changedLinks`). */
       acceptChangedLinks?: string[];
     };
+
+/**
+ * How one version's run ended, when it runs as one of several (the all-versions review). The
+ * working screen reports it instead of offering its own buttons; the finished screen for all
+ * versions says it.
+ */
+export type RunOutcome =
+  | {
+      kind: 'finished';
+      historyId: string | null;
+      /** The accounts the run finished, for that version's own Undo. */
+      doneIds: string[];
+      failed: import('../api/types').ApplyResult['failed'];
+      /** The main's settings folder changed during the run: it stopped (`ApplyResult.mainFolderChanged`). */
+      mainFolderChanged: boolean;
+      /** The account put back when it stopped that way. */
+      putBack: string | null;
+      notes: import('../api/types').FinishNote[];
+      /** The "left alone" lines for game options files the run did not touch. */
+      refusedLines: string[];
+      attention?: import('../api/types').Attention[];
+    }
+  /** Refused as a whole. `nothingChanged`: it said so; otherwise some changes may have been made. */
+  | { kind: 'refused'; error: UiError; nothingChanged: boolean }
+  | { kind: 'planChanged' }
+  | { kind: 'cancelled' }
+  | { kind: 'preview' };
 
 export const jobAccounts = (job: Job): string[] =>
   job.kind === 'undo' ? job.accountIds : job.plan.accounts.filter((a) => a.include).map((a) => a.accountId);

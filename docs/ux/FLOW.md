@@ -660,7 +660,9 @@ First run handles one version at a time. Linkstone starts with the version that:
 
 If only test versions qualify, the newest-played test version. Other qualifying versions
 are offered one by one from the finished screen (6.7). Versions with fewer than two
-accounts are never part of first run; they appear on Home.
+accounts are never part of first run; they appear on Home. Once Home is reached, "Link all
+versions" in the rail reviews every version with something to link on one screen and runs
+them one after another (`POLISH.md` 8.5); first run itself is unchanged.
 
 ### 6.3 Screen 1: Looking for WoW
 

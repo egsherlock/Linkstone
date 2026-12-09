@@ -25,7 +25,10 @@ const SIZES = [
   { w: 860, h: 600, scale: 1.5, dir: `${OUT}/860-150`, key: '150' },
 ].filter((s) => !process.env.SHOT_SIZES || process.env.SHOT_SIZES.split(',').includes(s.key ?? String(s.w)));
 
-/** [file name, query, milliseconds to let the page run before capturing, buttons to press by their text?] */
+/**
+ * [file name, query, milliseconds to let the page run before capturing, buttons to press by their
+ * text?]. A number among the presses waits that many milliseconds more (a run to finish).
+ */
 const shots = [
   // First open
   ['01-starting', 'scenario=firstRun', 700],
@@ -36,7 +39,7 @@ const shots = [
   ['06-pick-eight-licences', 'scenario=eightLicences&screen=pick', 1500],
   ['07-pick-forever', 'scenario=firstRun&screen=pick&version=wowf', 2400],
   ['08-review', 'scenario=firstRun&screen=review', 2400],
-  ['09-review-change', 'scenario=firstRun&screen=change', 2400],
+  ['09-review-copied-camera', 'scenario=firstRun&screen=review', 2400, ['Camera']],
   ['10-review-notes', 'scenario=reviewNotes&screen=review', 1500],
   ['11-review-game-open', 'scenario=gameOpenReview&screen=review', 2400],
   ['12-linking', 'scenario=firstRun&screen=working', 3000],
@@ -151,7 +154,7 @@ const shots = [
   ['94-close-held', 'scenario=patchUnlinked&screen=working&closeHeld=900', 1600],
   // The polish pass: copy switches, the reset question, backup, unlink one
   ['98-reset-question', 'scenario=mainLooksReset', 1500, ['Update 3 accounts']],
-  ['98-whats-copied', 'scenario=firstRun&screen=review', 2000, ["What's copied"]],
+  ['98-whats-copied-update', 'scenario=foundLinkedMixed&screen=review', 2400],
   ['98-unlink-pick', 'scenario=linked', 1500, ['Unlink one account']],
   ['98-details-linked', 'scenario=linked&screen=details&account=314159265%232', 1800],
   ['98-backup-running', 'scenario=backupSlow&screen=history', 1500, ['Back up everything now']],
@@ -172,6 +175,15 @@ const shots = [
   ['99-temp-item', 'scenario=tempItemLeft&screen=working', 6000],
   ['99-link-not-recreated', 'scenario=linkNotRecreated', 1500],
   ['98-roster-era', 'scenario=allVersions&version=wow_classic_era', 1500],
+  // One review for every version (the owner's decision 3)
+  ['99-all-entry', 'scenario=linkAllTwo', 1500],
+  ['99-all-review', 'scenario=linkAllTwo&screen=linkAll', 2000],
+  ['99-all-review-open', 'scenario=linkAllTwo&screen=linkAll', 2000, ['Show the 5 accounts', 'Not linking']],
+  ['99-all-closer-look', 'scenario=linkAllLook&screen=linkAll', 2000],
+  ['99-all-preview', 'scenario=linkAllTwo&screen=linkAll&lookOnly=1', 2000],
+  ['99-all-running', 'scenario=linkAllTwo&screen=linkAll', 2000, ['Link now', 2500]],
+  ['99-all-done', 'scenario=linkAllTwo&screen=linkAll', 2000, ['Link now', 15000]],
+  ['99-all-stopped', 'scenario=linkAllFails&screen=linkAll', 2000, ['Link now', 17000]],
   ...[
     'safeMode', 'otherWindowsUser', 'movedByAnotherTool', 'restorePointsMoved', 'otherWindow', 'historyDamaged', 'newerHistory',
     'programFiles', 'mainKeptOutside', 'mainFolderMissing', 'twoMains', 'unsupportedDrive', 'cloudFolder', 'waitingToTidy',
@@ -271,6 +283,10 @@ for (const size of SIZES) {
     await send('Page.navigate', { url: `${BASE}?${query}&shots=1` });
     await sleep(budget);
     for (const label of press ?? []) {
+      if (typeof label === 'number') {
+        await sleep(label);
+        continue;
+      }
       await send('Runtime.evaluate', {
         expression: `[...document.querySelectorAll('button')].find((b) => b.textContent.trim().startsWith(${JSON.stringify(label)}))?.click()`,
       });

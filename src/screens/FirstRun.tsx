@@ -13,7 +13,7 @@ import { useApp } from '../state/app';
 import { Footer, FooterNote, FocusedLayout, ScreenTitle, StepFooter, VersionEyebrow } from '../components/Layout';
 import { Button, TextButton } from '../components/Button';
 import { Switch } from '../components/Switch';
-import { CopySwitches } from '../components/CopySwitches';
+import { CopyChips } from '../components/CopyChips';
 import { BackupLink, BackupStatus } from '../components/Backup';
 import { useBackup } from '../logic/useBackup';
 import { BACKUP_BUILT } from '../logic/features';
@@ -27,11 +27,13 @@ import { beyondAddons, losesLine, sharedLosesLine, summaryLine, thingOrder, thin
 import { groupByLogin, loginKey } from '../logic/groups';
 import { LinkedTag } from '../components/Status';
 import { labelOf } from '../logic/versions';
+import { blockerLine } from '../logic/blockers';
+import { pickNote } from '../logic/pickNote';
 import { joinList, reasonText, t, thingName } from '../text/en';
 import { tr } from '../ui/motion';
 import type { Job } from './jobs';
 
-export type FirstRunStep = 'pick' | 'review' | 'change';
+export type FirstRunStep = 'pick' | 'review';
 
 /**
  * First open: "Which account is your main?", then "Here's what will change",
@@ -52,7 +54,10 @@ export function FirstRun({
   previewOnly,
   planChanged,
   rebuilt,
+  onPicked,
 }: {
+  /** The pick alone, for another screen (the all-versions review's "Change"): Continue hands the pick back. */
+  onPicked?: (main: string) => void;
   /** Back from a run whose plan went stale: say so calmly above the rebuilt review. */
   planChanged?: boolean;
   /** The rebuilt plan a plan-changed refusal carried. */
@@ -138,7 +143,7 @@ export function FirstRun({
           picked={mainId}
           onPick={setMainId}
           notice={notice ?? null}
-          onContinue={() => go('review')}
+          onContinue={() => (onPicked ? onPicked(mainId) : go('review'))}
           // Opened from Home: the way out is plainly Back, and nothing is put off.
           onBack={onCancel}
           onLater={async () => {
@@ -153,7 +158,6 @@ export function FirstRun({
           mainId={mainId}
           scope={scope}
           takeOver={takeOver}
-          openChange={initialStep === 'change'}
           // Opened straight on the review from Home (scoped, or "Review what's linked"): back is Cancel.
           onBack={scope || (initialStep === 'review' && onCancel) ? (onCancel ?? onLater) : () => go('pick')}
           backLabel={t.back}
@@ -209,25 +213,8 @@ function Pick({
   const firstKey = suggestionGroup ? loginKey(suggestionGroup) : undefined;
 
   // The one note under the list, which follows the pick (FLOW 6.4).
-  const richest = detail.accounts.filter((a) => a.addonDataSize === 'normal').sort((a, b) => b.characterCount - a.characterCount)[0];
-  let note: { tone: 'info' | 'warn'; text: string } | null = null;
-  let anyway = false;
-  if (pick.characterCount === 0 && pick.addonDataSize !== 'normal') {
-    note = { tone: 'warn', text: t.noteNoCharacters(nameOf(pick.id)) };
-    anyway = true;
-  } else if (pick.addonDataSize !== 'normal' && richest && richest.id !== pick.id) {
-    note = { tone: 'warn', text: t.noteFewerSettings(nameOf(pick.id), nameOf(richest.id)) };
-    anyway = true;
-  } else if (pick.loginGroup.kind !== 'yours') {
-    note = { tone: 'warn', text: t.noteOtherLogin(nameOf(pick.id)) };
-  } else if (proposal.twoMains) {
-    note = { tone: 'info', text: t.noteTwoMains(nameOf(proposal.twoMains[0]), nameOf(proposal.twoMains[1])) };
-  } else if (proposal.linkedTo) {
-    note = {
-      tone: 'info',
-      text: pick.id === proposal.linkedTo ? t.noteAlreadyLinked(nameOf(proposal.linkedTo)) : t.noteAlreadyLinkedPickOther(nameOf(proposal.linkedTo), nameOf(pick.id)),
-    };
-  }
+  const note = pickNote(detail, proposal, pick.id, nameOf);
+  const anyway = !!note?.anyway;
 
   const radios = (list: AccountView[]) => {
     const groups = groupByLogin(list, (a) => a.loginGroup, firstKey);
@@ -314,32 +301,11 @@ function PickCard({ account, name, selected, onSelect }: { account: AccountView;
 
 // ------------------------------------------------------------------ review
 
-const blockerLine = (b: Blocker, version: string): string | null => {
-  switch (b.kind) {
-    case 'gameRunning':
-      return t.gameOpenLine(version);
-    case 'battleNetUpdating':
-      return t.battleNetLine(version);
-    case 'unsupportedDrive':
-      return t.lookOnly('unsupportedDrive', version, [], {});
-    case 'cloudFolder':
-      return t.lookOnly('cloudFolder', version, [], {});
-    case 'movedByAnotherTool':
-    case 'restorePointsMoved':
-    case 'otherWindowsUser':
-    case 'otherWindow':
-      return t.lookOnly(b.kind, version, [], {});
-    case 'notEnoughSpace':
-      return null;
-  }
-};
-
 function Review({
   detail,
   mainId,
   scope,
   takeOver,
-  openChange,
   onBack,
   backLabel,
   onStart,
@@ -357,7 +323,6 @@ function Review({
   mainId: string;
   scope?: string[];
   takeOver?: string[];
-  openChange: boolean;
   onBack: () => void;
   backLabel: string;
   onStart: (job: Job) => void;
@@ -663,21 +628,14 @@ function Review({
       <p className="mt-2 max-w-[60ch] text-lead text-ink-2">
         <span className="text-ink">{summaryLine(on.length, nameOf(mainId), link, lookOnly, alreadyOn)}</span>
       </p>
-      {/* What's copied, as words above and as the same switches as Settings here (POLISH 8.4). */}
-      {/* What's copied (the same switches as Settings, POLISH 8.4), and on the same line, once and quietly,
-          the extra copy of everything for people who want one before they start. */}
-      <div className="relative mt-3">
-        <Expander label={t.whatsCopied} labelClass="text-small text-ink-2" defaultOpen={openChange}>
-          <div className="pt-3">
-            <CopySwitches link={link} onChange={(thing, v) => setLink((s) => ({ ...s, [thing]: v }))} />
-          </div>
-        </Expander>
-        {BACKUP_BUILT && !backup.result && !backup.error && !backup.running && (
-          <span className="absolute top-0.5 right-0 text-small">
-            <BackupLink b={backup} />
-          </span>
-        )}
-      </div>
+      {/* What's copied, always showing (POLISH 8.4): this run's own switches, as chips. */}
+      <CopyChips className="mt-5" link={link} onChange={(thing, v) => setLink((s) => ({ ...s, [thing]: v }))} />
+      {/* Close by, once and quietly: the extra copy of everything for people who want one before they start. */}
+      {BACKUP_BUILT && !backup.result && !backup.error && !backup.running && (
+        <p className="mt-2 flex justify-end text-small">
+          <BackupLink b={backup} />
+        </p>
+      )}
       <BackupStatus b={backup} version={version} className="mt-3" />
 
       {[...hard, ...soft].map((b) => {
@@ -768,7 +726,7 @@ function Review({
   );
 }
 
-function ReviewRow({
+export function ReviewRow({
   account,
   name,
   plan,
@@ -888,7 +846,7 @@ function ReviewRow({
 }
 
 /** Above another login's accounts on the review: says once what each row would otherwise warn. */
-function OtherLoginHeading({ count, className = '' }: { count: number; className?: string }) {
+export function OtherLoginHeading({ count, className = '' }: { count: number; className?: string }) {
   return (
     <div className={className}>
       <h2 className="text-small font-medium text-ink-2">{t.groupOther}</h2>

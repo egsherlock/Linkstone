@@ -61,9 +61,10 @@ name is used in every row, card, message and History line. The folder name
 ## What a linked account uses
 
 Inside one version, from the main account to each other account (`COPY-OPTIONS.md`
-section 6). The switches are one app-wide set, in Settings ("What Linkstone copies") and
-behind the review's "What's copied"; they apply to every version and are used the next time
-the user links or updates.
+section 6). The switches are one app-wide set, in Settings ("What Linkstone copies"); they
+apply to every version and are used the next time the user links or updates. The review
+shows the same things as a row of buttons under "What's copied", always showing; pressing one
+there changes that run only, never the saved switches.
 
 | Thing | How | Default |
 |---|---|---|
@@ -156,7 +157,8 @@ states are plain lines, not cards.
    right instead. "Is it safe?"
    one click away.
 3. **"Here's what will change."** One sentence naming the main and what the accounts will
-   use, "What's copied" (the switches above), then only the accounts that will change, each
+   use, "What's copied" (one button per thing, always showing, for this run only; addon
+   settings are always on), then only the accounts that will change, each
    with what it loses ("Replaced, and kept in a backup: ..."; game options show a count,
    "7 settings change"). Accounts left out are a quiet group, folded behind "Not linking
    (n)" when there are more than three. A quiet link "Back up everything first". Main
@@ -211,6 +213,17 @@ on disk after the review, the new plan is shown again and needs a fresh press.
   how-to when the way out is outside Linkstone.
 - **At large text** the left rail folds to its icons, and dialog footers never clip: with
   three buttons, Cancel moves to the left or the buttons stack with the main one first.
+- **Link all versions:** a quiet entry under the version list in the rail, shown only when
+  two or more versions have something to link (accounts not linked, no main yet, or accounts
+  found already linked that the copy switches can still bring into line). It opens one
+  "Here's what will change" for all of them: "What's copied" once, then a card per version
+  with its main ("Main: WoW1", "Change" opens that version's pick screen and comes back), its
+  own switch, and its accounts as the single review shows them. A version that needs an
+  answer (a question its own review asks), has no safe main yet, or is blocked (the game
+  open) is off there and says why in one line, with "Review Retail" or "Pick a main" where
+  that helps. "Link now" runs the versions one after another, each its own change in History
+  with its own Undo; the first that is refused or fails stops the rest, and the finished
+  screen says which were done, where it stopped and why, and which were not started.
 - **Take over another tool's setup:** where an account's addon settings point somewhere
   other than the main, the card offers "Let Linkstone manage this", through the review.
   Accounts another tool already linked correctly are "Linked"; when that tool linked only
@@ -457,7 +470,8 @@ later, labelled "Mac: preview, not tested with the game" until a Mac tester has 
 `MAC.md` checklist and a link has survived one game patch. A Mac release needs Apple
 signing, which is not decided.
 
-**Out for now** (`DIRECTION.md` 16): an "All versions" overview page and "Fix all".
+**Out for now** (`DIRECTION.md` 16): an "All versions" overview page and "Fix all". (One
+review that links every version is built: "Link all versions" on Home, above.)
 
 **Later:** launcher shortcuts with a low-graphics preset; copy one character's setup to
 another; per-account exceptions for copies; use Retail's addons on its test realm; an update
