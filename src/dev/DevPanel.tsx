@@ -24,12 +24,12 @@ export function DevPanel() {
     window.location.search = p.toString();
   };
   return (
-    <div className="fixed right-3 bottom-3 z-50 text-[12px]">
+    <div className="fixed right-3 bottom-3 z-50 text-caption">
       {open ? (
         <div className="fade-in flex max-h-[80vh] w-[300px] flex-col rounded-xl border border-line-strong bg-raised shadow-[0_12px_32px_rgb(0_0_0/0.45)]">
           <div className="flex items-center justify-between border-b border-line px-3 py-2">
             <span className="font-semibold text-ink">Mock scenarios</span>
-            <button type="button" aria-label="Close" onClick={() => setOpen(false)} className="rounded p-1 text-ink-2 hover:bg-hover hover:text-ink">
+            <button type="button" aria-label="Close" onClick={() => setOpen(false)} className="rounded-sm p-1 text-ink-2 hover:bg-hover hover:text-ink">
               <X size={14} />
             </button>
           </div>
@@ -37,7 +37,7 @@ export function DevPanel() {
             <label className="mb-2 flex items-center gap-2 text-ink-2">
               Screen
               <select
-                className="h-7 flex-1 rounded border border-line-strong bg-canvas px-1 text-ink"
+                className="h-7 flex-1 rounded-sm border border-line-strong bg-canvas px-1 text-ink"
                 value={params.get('screen') ?? ''}
                 onChange={(e) => (window.location.search = href(current, e.target.value))}
               >
@@ -50,14 +50,14 @@ export function DevPanel() {
             </label>
             <label className="mb-2 flex items-center gap-2 text-ink-2">
               Fail
-              <select className="h-7 min-w-0 flex-1 rounded border border-line-strong bg-canvas px-1 text-ink" value={failCmd} onChange={(e) => withFail(e.target.value, failCode)}>
+              <select className="h-7 min-w-0 flex-1 rounded-sm border border-line-strong bg-canvas px-1 text-ink" value={failCmd} onChange={(e) => withFail(e.target.value, failCode)}>
                 {failCommands.map((c) => (
                   <option key={c} value={c}>
                     {c || 'nothing'}
                   </option>
                 ))}
               </select>
-              <select className="h-7 min-w-0 flex-1 rounded border border-line-strong bg-canvas px-1 text-ink" value={failCode} disabled={!failCmd} onChange={(e) => withFail(failCmd, e.target.value)}>
+              <select className="h-7 min-w-0 flex-1 rounded-sm border border-line-strong bg-canvas px-1 text-ink" value={failCode} disabled={!failCmd} onChange={(e) => withFail(failCmd, e.target.value)}>
                 {failCodes.map((c) => (
                   <option key={c} value={c}>
                     {c}
@@ -67,7 +67,7 @@ export function DevPanel() {
             </label>
             <button
               type="button"
-              className="mb-2 rounded border border-line-strong px-2 py-0.5 text-ink-2 hover:text-ink"
+              className="mb-2 rounded-sm border border-line-strong px-2 py-0.5 text-ink-2 hover:text-ink"
               onClick={() => (window as unknown as { __linkstoneMock?: { fireCloseHeld: () => void } }).__linkstoneMock?.fireCloseHeld()}
             >
               Close while running
@@ -80,7 +80,7 @@ export function DevPanel() {
                     <li key={n}>
                       <a
                         href={href(n)}
-                        className={`inline-block rounded border px-1.5 py-0.5 ${n === current ? 'border-accent text-ink' : 'border-line text-ink-2 hover:border-line-strong hover:text-ink'}`}
+                        className={`inline-block rounded-sm border px-1.5 py-0.5 ${n === current ? 'border-accent text-ink' : 'border-line text-ink-2 hover:border-line-strong hover:text-ink'}`}
                       >
                         {n}
                       </a>

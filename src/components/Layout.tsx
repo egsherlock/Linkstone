@@ -33,10 +33,13 @@ export function FocusedLayout({
   dir?: number;
 }) {
   const [slot, setSlot] = useState<HTMLDivElement | null>(null);
-  const column = <div className={`${COLUMN} ${center ? 'flex min-h-full flex-col justify-center pb-16' : 'pt-4 pb-8'}`}>{children}</div>;
+  // One top-aligned layout for every screen, blocked and empty ones included (POLISH 5.12). `center` is kept
+  // for callers but no longer centres: a calm screen starts where every other one does.
+  void center;
+  const column = <div className={`${COLUMN} pt-4 pb-8 [@media(max-height:640px)]:pt-2`}>{children}</div>;
   return (
     <div className="flex h-full flex-col bg-canvas">
-      <header className="flex h-14 shrink-0 items-center px-6">
+      <header className="flex h-14 shrink-0 items-center px-6 [@media(max-height:640px)]:h-12">
         <AppMark />
       </header>
       <main className="relative min-h-0 flex-1 overflow-x-hidden overflow-y-auto" data-scroll-body>
@@ -108,7 +111,8 @@ export function Footer({
   }, [onEscape]);
   return (
     <footer className="shrink-0 border-t border-line bg-canvas">
-      <div ref={ref} className={`${COLUMN} flex h-[72px] items-center gap-2`}>
+      {/* Grows with larger text rather than clipping it (POLISH 2.13). */}
+      <div ref={ref} className={`${COLUMN} flex min-h-[72px] items-center gap-2 py-4`}>
         <div className="mr-auto flex min-w-0 items-center">{left}</div>
         {companion}
         {main}
@@ -128,7 +132,7 @@ const noteIcon = {
 /** The far-left line of a footer: reassurance (shield), waiting (clock), or "answer first" (amber). Never in a box. */
 export function FooterNote({ tone, children, onClick }: { tone: keyof typeof noteIcon; children: ReactNode; onClick?: () => void }) {
   const body = (
-    <span className={`flex items-center gap-2.5 text-[13px] leading-snug ${tone === 'hint' ? 'text-ink-2' : 'text-ink'}`}>
+    <span className={`flex items-center gap-2.5 text-small leading-snug ${tone === 'hint' ? 'text-ink-2' : 'text-ink'}`}>
       {noteIcon[tone]}
       <span className="min-w-0 max-w-[360px]">{children}</span>
     </span>
@@ -147,7 +151,7 @@ export function ScreenTitle({ children, className = '' }: { children: ReactNode;
     ref.current?.focus({ preventScroll: true });
   }, []);
   return (
-    <h1 ref={ref} tabIndex={-1} className={`text-[24px] leading-[1.2] font-semibold tracking-[-0.012em] text-ink outline-none ${className}`}>
+    <h1 ref={ref} tabIndex={-1} className={`text-display leading-[1.2] font-semibold tracking-[-0.012em] text-ink outline-none ${className}`}>
       {children}
     </h1>
   );
@@ -156,7 +160,7 @@ export function ScreenTitle({ children, className = '' }: { children: ReactNode;
 /** The version's icon (24 px) and name above a first-run screen's title (FLOW 3.3). */
 export function VersionEyebrow({ code, label }: { code: VersionCode; label: string }) {
   return (
-    <div className="mb-3 flex h-6 items-center gap-2.5 text-[14px] text-ink-2">
+    <div className="mb-3 flex min-h-6 items-center gap-2.5 text-body text-ink-2 [@media(max-height:640px)]:mb-2">
       <VersionIcon code={code} size={24} />
       <span>{label}</span>
     </div>

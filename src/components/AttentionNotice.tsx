@@ -1,4 +1,4 @@
-import { Info } from 'lucide-react';
+import { CircleAlert } from 'lucide-react';
 import type { Attention } from '../api/types';
 import { t } from '../text/en';
 import { fileWhat } from '../logic/attention';
@@ -32,12 +32,12 @@ export function AttentionNotice({
 }) {
   if (!items.length) return null;
   return (
-    <section role="status" className={`rise-in rounded-[var(--radius-card)] border border-line-strong bg-raised px-4 py-3.5 ${className}`}>
+    <section role="status" className={`rise-in rounded-card border border-warn/35 bg-surface px-5 py-4 ${className}`}>
       <ul className="flex flex-col gap-3">
         {items.map((a, i) => (
           <li key={i} className="flex items-start gap-3">
-            <Info size={16} className="mt-[3px] shrink-0 text-ink-2" aria-hidden="true" />
-            <div className="min-w-0 flex-1 text-[14px] leading-[21px]">
+            <CircleAlert size={18} strokeWidth={1.75} className="mt-[2px] shrink-0 text-warn" aria-hidden="true" />
+            <div className="min-w-0 flex-1 text-body leading-[21px]">
               <p className="font-medium text-ink">{t.attentionTitle(a.kind.kind, a.accountId ? nameOf(a.accountId) : '', a.kind.kind === 'copiedFile' ? fileWhat(a.kind.file) : undefined)}</p>
               <p className="text-ink-2">
                 {a.nothingLost && <span className="text-ink">{t.nothingLost} </span>}
@@ -47,8 +47,8 @@ export function AttentionNotice({
           </li>
         ))}
       </ul>
-      {afterRun && <p className="mt-2.5 pl-7 text-[13px] text-ink-3">{t.attentionIntro}</p>}
-      <div className="mt-3 flex justify-end gap-2">
+      {afterRun && <p className="mt-2.5 pl-7 text-small text-ink-3">{t.attentionIntro}</p>}
+      <div className="mt-4 flex justify-end gap-2">
         <CopyReportButton extra={report(items)} />
         {onDismiss && (
           <Button size="sm" variant="quiet" onClick={onDismiss}>

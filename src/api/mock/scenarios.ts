@@ -116,18 +116,20 @@ export interface ScenarioData {
   fail?: MockFailure[];
   /** `AppInfo.lookOnly`: the build that cannot change game files. */
   lookOnlyBuild: boolean;
-  /** `backup_everything` works (false like the core today: it answers `notBuiltYet`). */
-  backupBuilt?: boolean;
+  /** How Back up everything now goes: the picker cancelled, a refusal, files it could not copy, a stop part way, or slow. */
+  backup?: { pickerCancelled?: boolean; refuse?: UiError; notCopied?: number; stopAt?: number; slow?: boolean };
   /** The main's settings folder changes while this account is being changed. */
   mainFolderChangesAt?: string;
   /** What a run met that matched nothing (`ApplyResult.attention`). */
   runAttention?: Attention[];
+  /** The main's file looks reset (`PlanQuestion` mainLooksReset): how many entries it had before. */
+  mainLooksReset?: { thing: LinkThing; before: number };
   /** `HistoryResult.storedBytes`. */
   storedBytes?: number;
 }
 
 const MB = 1024 ** 2;
-const ALL: LinkThing[] = ['addonSettings', 'keybinds', 'macros', 'hudLayout', 'gameSettings', 'chatWindows'];
+const ALL: LinkThing[] = ['addonSettings', 'keybinds', 'macros', 'hudLayout', 'camera', 'nameplates', 'chatOptions', 'gameplayOptions'];
 const LINKED: LinkThing[] = ['addonSettings', 'keybinds', 'macros', 'hudLayout'];
 const LOGIN = '314159265';
 const OTHER_LOGIN = '271828182';
@@ -310,26 +312,26 @@ const MB2: Seed = { n: 2, login: OTHER_LOGIN, group: other1, chars: null, data: 
 const F1: Seed = {
   n: 1,
   own: ALL,
-  chars: { seed: 201, names: ['Ashwin Thorne', 'Mara Vell', 'Tobin Ashgrove'], places: [style('pvp'), style('rp'), style('pvp')], realms: null, recent: [3, 5], notHere: 1 },
+  chars: { seed: 201, classes: 'classic', names: ['Ashwin Thorne', 'Mara Vell', 'Tobin Ashgrove'], places: [style('pvp'), style('rp'), style('pvp')], realms: null, recent: [3, 5], notHere: 1 },
 };
 const F2: Seed = {
   n: 2,
   own: ['addonSettings', 'macros'],
-  chars: { seed: 202, names: ['Corin Ashdown', 'Tamsin Reed'], places: [style('pvp'), style('pvp')], realms: null, recent: [9], notHere: 1 },
+  chars: { seed: 202, classes: 'classic', names: ['Corin Ashdown', 'Tamsin Reed'], places: [style('pvp'), style('pvp')], realms: null, recent: [9], notHere: 1 },
 };
 const F3: Seed = {
   n: 3,
   own: ['macros'],
-  chars: { seed: 203, names: ['Orrin Vale', 'Elsbeth Moor'], places: [null, null], realms: null, recent: [12, 30] },
+  chars: { seed: 203, classes: 'classic', names: ['Orrin Vale', 'Elsbeth Moor'], places: [null, null], realms: null, recent: [12, 30] },
 };
 
 // Classic family.
 const C1: Seed = {
   n: 1,
   own: ALL,
-  chars: { seed: 301, names: ['Wildmane', 'Juniperra', 'Hestorn'], realms: ['Gehennas', 'Firemaw', 'Gehennas'], recent: [4, 8], earlier: 1 },
+  chars: { seed: 301, classes: 'classic', names: ['Wildmane', 'Juniperra', 'Hestorn'], realms: ['Gehennas', 'Firemaw', 'Gehennas'], recent: [4, 8], earlier: 1 },
 };
-const C2: Seed = { n: 2, own: ['addonSettings'], chars: { seed: 302, names: ['Stonebrook'], realms: ['Gehennas'], recent: [20] } };
+const C2: Seed = { n: 2, own: ['addonSettings'], chars: { seed: 302, classes: 'classic', names: ['Stonebrook'], realms: ['Gehennas'], recent: [20] } };
 
 const main = (s: Seed) => account(s, { conditions: [] });
 const linked = (s: Seed, extra: State = {}) => account(s, { linked: true, ...extra });
@@ -525,6 +527,13 @@ export const scenarios = {
         ),
       ],
     }),
+  backupNotCopied: () => base({ versions: [retail(retail5()), forever()], backup: { notCopied: 4 } }),
+  backupStopped: () => base({ versions: [retail(retail5()), forever()], backup: { stopAt: 0.4 } }),
+  backupSlow: () => base({ versions: [retail(retail5()), forever()], backup: { slow: true } }),
+  backupPickerCancelled: () => base({ versions: [retail(retail5()), forever()], backup: { pickerCancelled: true } }),
+  backupInsideGame: () => base({ versions: [retail(retail5()), forever()], backup: { refuse: { code: 'destinationInsideGame' } } }),
+  backupNothing: () => base({ versions: [retail(retail5()), forever()], backup: { refuse: { code: 'nothingToBackUp', detail: 'noSettingsFolder' } } }),
+  mainLooksReset: (): ScenarioData => ({ ...scenarios.mainChanged(), mainLooksReset: { thing: 'macros', before: 53 } }),
   newAccount: () =>
     base({
       versions: [retail([main(R1), linked(R2), linked(R3), linked(R5), fresh(R4, { isNew: true }), off(R6, 'notPlayedForAYear')]), forever()],
@@ -625,7 +634,7 @@ export const scenarios = {
       ],
       // The look-only build (CONTRACT "Two builds"): these commands say "not yet".
       lookOnlyBuild: true,
-      fail: (['buildPlan', 'applyPlan', 'cancelWaiting', 'previewUndo', 'undo', 'backupEverything', 'setUpdateNotice'] as const).map((command) => ({
+      fail: (['buildPlan', 'applyPlan', 'cancelWaiting', 'previewUndo', 'undo', 'setUpdateNotice'] as const).map((command) => ({
         command,
         code: 'notAvailableYet' as const,
       })),
@@ -830,6 +839,7 @@ export const scenarios = {
     }),
   preferencesReadOnly: () => base({ versions: [retail(retail5()), forever()], preferencesReadOnly: true }),
   runFromZip: () => base({ runFromZip: true }),
+  runFromZipMac: () => base({ runFromZip: true, platform: 'macos' }),
   macPreview: () => base({ platform: 'macos', versions: [retail(retail5()), forever()] }),
 
   // ---- Look only, one per reason

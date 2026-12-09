@@ -61,6 +61,8 @@ export type { AccountStep } from '../bindings/AccountStep';
 export type { ProgressEvent } from '../bindings/ProgressEvent';
 export type { FinishNote } from '../bindings/FinishNote';
 export type { ApplyResult } from '../bindings/ApplyResult';
+export type { BackupResult } from '../bindings/BackupResult';
+export type { SettingChange } from '../bindings/SettingChange';
 
 // ---------------------------------------------------------------- history
 export type { HistoryKind } from '../bindings/HistoryKind';

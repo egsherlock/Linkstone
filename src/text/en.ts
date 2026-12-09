@@ -45,23 +45,33 @@ export const thingName: Record<LinkThing, string> = {
   keybinds: 'keybinds',
   macros: 'macros',
   hudLayout: 'HUD layout',
-  gameSettings: 'game settings',
-  chatWindows: 'chat windows',
+  camera: 'camera', // COPY-OPTIONS 6; new wording, owner has not reviewed
+  nameplates: 'nameplates', // COPY-OPTIONS 6; new wording, owner has not reviewed
+  chatOptions: 'chat options', // COPY-OPTIONS 6; new wording, owner has not reviewed
+  gameplayOptions: 'gameplay options', // COPY-OPTIONS 6; new wording, owner has not reviewed
 };
 
-/** Toggle labels on the review screen and in Settings. */
+/** Switch labels on the review screen and in Settings (COPY-OPTIONS 6). */
 export const thingLabel: Record<LinkThing, string> = {
   addonSettings: 'Addon settings',
   keybinds: 'Keybinds',
   macros: 'Macros',
   hudLayout: 'HUD layout',
-  gameSettings: 'Game settings',
-  chatWindows: 'Chat windows',
+  camera: 'Camera', // new wording, owner has not reviewed
+  nameplates: 'Nameplates', // new wording, owner has not reviewed
+  chatOptions: 'Chat options', // new wording, owner has not reviewed
+  gameplayOptions: 'Gameplay options', // new wording, owner has not reviewed
 };
 
+/** Each switch's hint, then its warning where COPY-OPTIONS 6 gives one. All new wording, owner has not reviewed. */
 export const thingHint: Partial<Record<LinkThing, string>> = {
-  gameSettings: 'Camera, nameplates and other game options', // new wording, owner has not reviewed
-  hudLayout: "The game's Edit Mode layout", // new wording, owner has not reviewed
+  keybinds: "Your main's keybinds. Characters set to use their own keybinds keep them.",
+  macros: 'General macros, not character macros',
+  hudLayout: "Your main's Edit Mode layouts. Characters keep the layout they chose.",
+  camera: 'Zoom distance, camera follow, turn speed',
+  nameplates: 'Which nameplates show, size, stacking, names',
+  chatOptions: "Chat style, timestamps, class colours, whisper tabs. Chat windows and tabs are set per character and aren't copied.",
+  gameplayOptions: 'Combat, targeting, interface and accessibility choices',
 };
 
 /** FLOW 3.1. Classic takes its expansion's name when known (DIRECTION ruling 12). */
@@ -253,6 +263,7 @@ export const t = {
   waitBattleNet: (version: string) => `Battle.net is updating ${version}. This carries on when it finishes.`,
   waitResumed: 'World of Warcraft closed. Carrying on.', // MOTION.md 3, proposal
   nothingChangedYet: 'Nothing has changed yet.',
+  keepGameClosed: 'Keep World of Warcraft closed until this finishes.', // POLISH 5.3 suggestion; new wording, owner has not reviewed
   closingMidRun: (name: string) => `Linkstone is finishing ${name}. It will close when that's done.`,
 
   // ---------------------------------------------------------------- linked
@@ -297,13 +308,26 @@ export const t = {
   fileInUseUnknown: (name: string, verb = 'link') =>
     `Couldn't ${verb} ${name}: something is using its files or its folder. Close your addon manager and any ${fileManager()} windows in the WoW folder, then press Try again.`,
   accessDenied: (name: string) =>
-    `Windows won't let Linkstone change ${name}'s settings. They may belong to another Windows user on this PC. Sign in as the person who installed WoW, or copy the report.`,
+    platform === 'macos'
+      ? `macOS won't let Linkstone change ${name}'s settings. They may belong to another user on this Mac. Sign in as the person who installed WoW, or copy the report.` // macOS: new wording, owner has not reviewed
+      : `Windows won't let Linkstone change ${name}'s settings. They may belong to another Windows user on this PC. Sign in as the person who installed WoW, or copy the report.`,
   programFilesNoPermission:
     "Windows won't let Linkstone change files in this WoW folder, usually because WoW is set to run as administrator. Copy the report and send it to whoever helps you.",
-  ransomware: 'Windows security blocked Linkstone from changing your WoW folder.',
-  ransomwareHow:
-    'Open Windows Security > Virus & threat protection > Ransomware protection > Allow an app, add Linkstone, then press Try again.',
-  openWindowsSecurity: 'Open Windows Security', // CLARITY fix 8
+  // macOS counterparts: coordinator's wording, owner has not reviewed.
+  get ransomware() {
+    return platform === 'macos'
+      ? 'macOS privacy protection blocked Linkstone from changing your WoW folder.'
+      : 'Windows security blocked Linkstone from changing your WoW folder.';
+  },
+  get ransomwareHow() {
+    return platform === 'macos'
+      ? 'Open System Settings > Privacy & Security > Files and Folders, allow Linkstone, then press Try again.'
+      : 'Open Windows Security > Virus & threat protection > Ransomware protection > Allow an app, add Linkstone, then press Try again.';
+  },
+  get openWindowsSecurity() {
+    // CLARITY fix 8; the macOS label is new wording, owner has not reviewed.
+    return platform === 'macos' ? 'Open System Settings' : 'Open Windows Security';
+  },
   notEnoughSpace: (d: string, need: string, free: string) =>
     `Linkstone needs ${need} free on ${driveWord()} ${d} and there is ${free}. Free up some space, then press Try again.`, // CLARITY fix 8
   notEnoughSpaceUnlink: (n: number, need: string, d: string, free: string) =>
@@ -317,7 +341,8 @@ export const t = {
 
   // A command that was rejected (new wording, owner has not reviewed).
   readFailed: (what: string) => `Linkstone couldn't read ${what}`,
-  readFailedBody: 'Nothing was changed. Try again, or copy the report for whoever helps you.',
+  // A read never changes anything, so it does not say so (POLISH 5.6.6).
+  readFailedBody: 'Try again, or copy the report for whoever helps you.', // new wording, owner has not reviewed
   readWhat: {
     scan: 'your World of Warcraft folders',
     version: 'this version',
@@ -403,7 +428,23 @@ export const t = {
   noneLinkedTo: (main?: string) => (main ? `No accounts are linked to ${main}` : 'No accounts are linked'), // new wording, owner has not reviewed
   updateDoes: (things: string, n: number) => `Copies your main's ${things} to ${accounts(n)}. Backed up first.`, // new wording, owner has not reviewed
   fixDoes: (n: number) => `Links ${n === 1 ? 'it' : `the ${n} accounts`} to your main again. Backed up first.`, // new wording, owner has not reviewed
-  reviewLinked: "Review what's linked", // new wording, owner has not reviewed
+  reviewLinked: "Review what's linked",
+  foundLinkedShort: 'Linkstone found these accounts already linked.', // POLISH 5.5.3; new wording, owner has not reviewed
+  unlinkOne: 'Unlink one account', // new wording, owner has not reviewed
+  unlinkOneHint: 'Choose an account, then keep a copy or put back what it had.', // new wording, owner has not reviewed
+  changeShort: 'Change', // beside the "Main" label (POLISH 8.3)
+  gameOptions: 'Game options', // COPY-OPTIONS 6; new wording, owner has not reviewed
+  gameOptionsHint: 'Copied settings take effect the next time you log in on that account; log out normally so the game keeps them.', // COPY-OPTIONS 6 wording; owner has not reviewed
+  gameSettingsFile: 'game settings', // a copied Config.wtf named by what it holds
+  settingsFileRefused: "Its game options file couldn't be read as settings, so its game options are left as they are.", // new wording, owner has not reviewed
+  settingsFileRefusedMain: "Your main's game options file couldn't be read as settings, so game options aren't copied.", // new wording, owner has not reviewed
+  whatsCopied: "What's copied", // POLISH 8.4; new wording, owner has not reviewed
+  mainLooksResetTitle: (thing: string) => `Copy ${thing} anyway?`, // new wording, owner has not reviewed
+  mainLooksReset: (thing: string, before: number, now: number) =>
+    `Your main's ${thing} look reset (${before} before, ${now === 0 ? 'none' : now} now). Copy them to your other accounts anyway?`, // coordinator's wording; owner has not reviewed
+  skipThisTime: (thing: string) => `Skip ${thing} this time`, // coordinator's wording; owner has not reviewed
+  copyAnyway: 'Copy anyway', // coordinator's wording; owner has not reviewed
+  settingChangesLine: (changed: number) => `${changed} ${changed === 1 ? 'setting changes' : 'settings change'}`, // new wording, owner has not reviewed // new wording, owner has not reviewed
   historyFor: (version: string) => `History for ${version}`, // new wording, owner has not reviewed
   unlinkAction: 'Unlink', // new wording, owner has not reviewed
   unlinkHeading: 'Unlink', // new wording, owner has not reviewed
@@ -617,8 +658,15 @@ export const t = {
   interruptedGameOpen: (version: string) =>
     `Linkstone was interrupted last time. Close World of Warcraft (${version}) so it can tidy up.`,
   preferencesReadOnly: () => `Linkstone can't save its preferences on this ${pc()}. Everything else still works.`,
-  runFromZip: 'Unzip Linkstone first, then open it from there.',
-  runFromZipHow: 'In File Explorer, right-click the zip, choose Extract All, then open Linkstone from the new folder.',
+  // macOS: coordinator's wording, owner has not reviewed.
+  get runFromZip() {
+    return platform === 'macos' ? 'Move Linkstone to your Applications folder, then open it again.' : 'Unzip Linkstone first, then open it from there.';
+  },
+  get runFromZipHow() {
+    return platform === 'macos'
+      ? 'In Finder, drag Linkstone into Applications, quit this copy, then open Linkstone from Applications.'
+      : 'In File Explorer, right-click the zip, choose Extract All, then open Linkstone from the new folder.';
+  },
   macPreview: 'Mac: preview, not tested with the game',
   /** The system notification from the sign-in check (sent by the Rust side). */
   updateNotice: (version: string) => `A game update unlinked your ${version} accounts. Open Linkstone to fix it.`,
@@ -626,6 +674,7 @@ export const t = {
   // ---------------------------------------------------------------- accounts
   andMore: (n: number) => `and ${n} more`,
   noCharactersYet: 'No characters yet',
+  classSource: "Class is read from the game's Adventure Guide setting.", // CHARACTERS.md 8.6 wording; owner has not reviewed
   charactersCount: (n: number) => plural(n, 'character', 'characters'), // new wording, owner has not reviewed
   // The game's list counts them, but none has a folder on this PC, so no names can be shown.
   charactersNotHere: (n: number) => `${plural(n, 'character', 'characters')}, none on this ${pc()}`, // new wording, owner has not reviewed
@@ -667,6 +716,9 @@ export const t = {
   loginAnother: 'another one',
   loginOlder: 'an older WoW login',
   linkThisAccount: 'Link this account',
+  unlinkName: (name: string) => `Unlink ${name}`, // new wording, owner has not reviewed
+  linkName: (name: string) => `Link ${name}`, // new wording, owner has not reviewed
+  notCopied: (labels: string[]) => `Not copied: ${labels.join(', ')}`, // new wording, owner has not reviewed
   // For an account that is not linked: the switch is only a wish for the next link (IMPROVEMENTS 1.1).
   linkOnHint: 'On: Linkstone will offer to link it.', // new wording, owner has not reviewed
   linkOffHint: 'Off: Linkstone leaves it alone.', // new wording, owner has not reviewed
@@ -724,18 +776,43 @@ export const t = {
     `Found ${plural(n, 'older backup', 'older backups')} of addon settings made by another tool. Linkstone leaves them where they are.`,
   show: 'Show',
   storage: (size: string, d: string) => `Backups use ${size} on ${driveWord()} ${d}`, // CLARITY
-  storageHow:
-    'They stay until you delete them. Uninstalling WoW deletes them too, so use Back up everything now to keep a copy elsewhere.', // CLARITY
+  storageHow: 'They stay until you delete them. Uninstalling WoW deletes them too, so keep a copy elsewhere if you want one.', // CLARITY, adjusted: the button now sits under it; new wording, owner has not reviewed
   backUpEverything: 'Back up everything now',
   backingUp: 'Backing up…',
-  backedUpTo: (size: string, where: string) => `Backed up ${size} to ${where}.`, // new wording, owner has not reviewed
+  // Back up everything now: all new wording, owner has not reviewed.
+  backUpFirst: 'Back up everything first',
+  backupFolderGone: "This backup's folder isn't there any more. It may have been moved or deleted.",
+  backupUnfinishedLine: (have: number, total: number) => `Unfinished: ${have.toLocaleString('en-GB')} of ${total.toLocaleString('en-GB')} files were copied.`,
+  backupCounting: 'Counting files…',
+  backupProgress: (filesDone: number, filesTotal: number, bytesDone: string, bytesTotal: string) =>
+    `${filesDone.toLocaleString('en-GB')} of ${filesTotal.toLocaleString('en-GB')} files · ${bytesDone} of ${bytesTotal}`,
+  backupDone: (files: number, size: string, where: string) => `Backed up ${files.toLocaleString('en-GB')} ${files === 1 ? 'file' : 'files'} (${size}) to ${where}.`,
+  backupNotCopied: (n: number) => `${n.toLocaleString('en-GB')} ${n === 1 ? "file couldn't" : "files couldn't"} be copied: ${n === 1 ? 'it' : 'they'} changed or couldn't be read while copying.`,
+  backupUnfinished: (files: number, where: string) =>
+    `Stopped before the end. ${files.toLocaleString('en-GB')} ${files === 1 ? 'file was' : 'files were'} copied to ${where}, kept and listed in History as unfinished.`,
+  backupInsideGame: "Linkstone won't save a backup inside a World of Warcraft folder. Choose a folder somewhere else.",
+  backupDestination: (detail?: string) =>
+    detail === 'missing'
+      ? "That folder isn't there any more. Choose another."
+      : detail === 'readOnly'
+        ? "That folder can't be written to. Choose another."
+        : detail === 'unreadable'
+          ? "Linkstone couldn't open that folder. Choose another."
+          : "Linkstone can't save into that folder. Choose an ordinary folder.",
+  nothingToBackUp: (version: string, detail?: string) =>
+    detail === 'sourceIsLink'
+      ? `${version}'s settings folder is a link to somewhere else, so there's nothing here to back up.`
+      : detail === 'noSettingsFolder'
+        ? `${version} has no settings yet, so there's nothing to back up.`
+        : `${version}'s settings folder isn't there, so there's nothing to back up.`,
+  backupWhich: (version: string) => `Copies ${version}'s settings and backups to a folder you choose.`,
   nothingYet: 'No changes yet. Every change Linkstone makes will be listed here.',
 
   // ---------------------------------------------------------------- settings (FLOW 7.5)
   alsoUse: "Also use your main's",
   alwaysLinked: "Linked accounts use your main's addon settings. Keybinds, macros and HUD layout are copied when you link or update.", // new wording, owner has not reviewed
-  copiesHeading: "For every game version, also copy your main's", // new wording, owner has not reviewed
-  copiesHint: 'Used the next time you link or update.', // new wording, owner has not reviewed
+  copiesHeading: 'What Linkstone copies', // new wording, owner has not reviewed
+  copiesHint: 'For every game version, alongside addon settings. Used the next time you link or update.', // new wording, owner has not reviewed
   groupHelp: 'Help', // new wording, owner has not reviewed
   mainIs: (name: string) => `Main: ${name}`, // new wording, owner has not reviewed
   changeMain: 'Change main',
@@ -772,6 +849,8 @@ export const t = {
   changeMainWhich: (name: string) => `${name} has its own addon settings. Which should everyone use?`,
   winnerCurrent: (main: string) => `The ones your accounts use now (from ${main})`, // CLARITY
   winnerOwn: (name: string) => `${name}'s own`,
+  winnerCurrentHint: (name: string) => `Nothing changes for the linked accounts. ${name}'s own set is kept and can be brought back.`, // new wording, owner has not reviewed
+  winnerOwnHint: 'Every account switches to it. The set they use now is kept and can be brought back.', // new wording, owner has not reviewed
   otherSetKept: 'The other set is kept and can be brought back.',
   changeMainRefused: (name: string) => `${name}'s addon settings folder needs fixing before it can be your main.`,
   fixFirst: (name: string) => `Fix ${name} first`, // CLARITY

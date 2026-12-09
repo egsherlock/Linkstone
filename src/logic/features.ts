@@ -2,7 +2,7 @@
 // so it comes back with one change when the core gains it.
 
 /** "Back up everything now": `backup_everything` answers `notBuiltYet` in every build. */
-export const BACKUP_BUILT = false;
+export const BACKUP_BUILT = true;
 
 /**
  * "Tell me if a game update breaks a link": the sign-in check is not built, so neither the

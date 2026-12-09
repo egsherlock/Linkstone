@@ -4,6 +4,7 @@
 // build (src/api/index.ts loads it only in development).
 import type { Backend, BuildPlanRequest, OnProgress } from '../backend';
 import type {
+  BackupResult,
   AccountId,
   AccountPlan,
   AccountView,
@@ -496,13 +497,23 @@ export class MockBackend implements Backend {
           ? things.filter((x) => a.ownThings.includes(x) && !(alreadyLinked && a.uses.includes(x) && x === 'addonSettings'))
           : [];
       const leftOutReason = !a.include ? (a.reason ?? 'turnedOff') : a.loginGroup.kind !== 'yours' ? 'differentLogin' : null;
-      return { accountId: a.id, include, alreadyLinked, loses, notes, leftOutReason };
+      // Game-option groups are merged, not replaced: counts of what changes (COPY-OPTIONS 6).
+      const seed = a.id.length + a.id.charCodeAt(a.id.length - 1);
+      const settingChanges = (['camera', 'nameplates', 'chatOptions', 'gameplayOptions'] as const)
+        .filter(() => req.kind === 'link' || req.kind === 'repair')
+        .map((g, i) => ({ group: g, changed: (seed + i * 3) % 9, added: (seed + i) % 3, removed: 0 }));
+      return { accountId: a.id, include, alreadyLinked, loses, notes, leftOutReason, ...(settingChanges.length ? { settingChanges } : {}) };
     });
     const questions: PlanQuestion[] = [];
     for (const a of accounts) {
       for (const n of a.notes) {
         if (n.kind === 'readOnly' && a.include) questions.push({ kind: 'replaceReadOnly', accountId: a.accountId, thing: n.thing });
       }
+    }
+    // A main whose file looks reset asks before it is copied; `copyResetMain` present means answered.
+    const reset = this.w.mainLooksReset;
+    if (reset && req.link[reset.thing] && req.copyResetMain === undefined && ['link', 'update', 'repair'].includes(req.kind)) {
+      questions.push({ kind: 'mainLooksReset', thing: reset.thing, before: reset.before, now: 0 });
     }
     if (req.kind === 'changeMain' && req.newMain) {
       const nm = this.account(v, req.newMain);
@@ -552,6 +563,7 @@ export class MockBackend implements Backend {
       return { historyId: null, done: 0, failed: [], refused, notes: [], nextVersion: null };
     }
     // Like the core: `started`, then `waiting` for every account straight away.
+    this.accountStarted = false;
     onProgress({ kind: 'started', totalAccounts: ids.length });
     for (const id of ids) onProgress({ kind: 'accountStep', accountId: id, step: 'waiting' });
     if (req.kind === 'link' && req.main && v.mainId !== req.main) await this.setMain({ versionId: v.id, accountId: req.main, acceptWarning: true });
@@ -565,6 +577,7 @@ export class MockBackend implements Backend {
         onProgress({ kind: 'finished', done: doneIds.length, failed: 0 });
         return { historyId: null, done: 0, failed: [], cancelled: true, notes: [], nextVersion: null };
       }
+      this.accountStarted = true;
       onProgress({ kind: 'accountStep', accountId: id, step: 'backingUp' });
       await this.delay(650);
       onProgress({ kind: 'accountStep', accountId: id, step: 'linking' });
@@ -832,11 +845,35 @@ export class MockBackend implements Backend {
     return { historyId: newId, done: only.length, failed: [], notes, nextVersion: null };
   }
 
-  async backupEverything({ versionId }: { versionId: string }) {
-    // Like the core for now: not built in any build. The code below is kept for when it is.
-    if (!this.w.backupBuilt) throw { code: 'notBuiltYet', detail: 'backup_everything' } satisfies UiError;
-    await this.delay(1600);
-    const bytes = Math.round(1.3 * 1024 ** 3);
+  private backupCancelled = false;
+
+  async cancelBackup() {
+    this.backupCancelled = true;
+  }
+
+  /** Like the core: picks a folder, copies with progress, can be cancelled between files (CONTRACT). */
+  async backupEverything({ versionId }: { versionId: string }, onProgress: OnProgress): Promise<BackupResult> {
+    const opts = this.w.backup ?? {};
+    await this.delay(300);
+    if (opts.refuse) throw clone(opts.refuse);
+    if (opts.pickerCancelled) return { bytes: 0 };
+    if (this.gameRunning(versionId)) throw { code: 'gameRunning' } satisfies UiError;
+    this.backupCancelled = false;
+    const filesTotal = 3310;
+    const bytesTotal = Math.round(1.3 * 1024 ** 3);
+    const steps = this.speed === 0 ? 1 : 12;
+    let files = 0;
+    let bytes = 0;
+    for (let i = 1; i <= steps; i++) {
+      await this.delay(opts.slow ? 700 : 180);
+      if (this.backupCancelled || (opts.stopAt && i / steps >= opts.stopAt)) break;
+      files = Math.round((filesTotal * i) / steps);
+      bytes = Math.round((bytesTotal * i) / steps);
+      onProgress({ kind: 'backupProgress', filesDone: files, filesTotal, bytesDone: bytes, bytesTotal });
+    }
+    const unfinished = files < filesTotal;
+    const name = `WoW backup ${new Date().toISOString().slice(0, 10)}${unfinished ? ' (unfinished)' : ''}`;
+    const path = ['D:', 'WoW backups', name].join(String.fromCharCode(92));
     this.historyList.unshift({
       id: this.nextId('h'),
       versionId,
@@ -845,12 +882,19 @@ export class MockBackend implements Backend {
       accountIds: [],
       things: [],
       undoable: false,
-      backup: { kind: 'ok' },
+      backup: unfinished ? { kind: 'partial', have: files, total: filesTotal } : { kind: 'ok' },
       restorePointBytes: bytes,
-      savedTo: 'D:\\WoW backups',
+      savedTo: path,
       snapshot: null,
     });
-    return { path: 'D:\\WoW backups', bytes };
+    return {
+      path,
+      bytes,
+      files,
+      ...(opts.notCopied ? { filesNotCopied: opts.notCopied } : {}),
+      ...(unfinished ? { unfinished: true } : {}),
+      ...(this.backupCancelled ? { cancelled: true } : {}),
+    };
   }
 
   async getSettings() {
@@ -898,8 +942,14 @@ export class MockBackend implements Backend {
     this.closeHeldListeners.add(listener);
     return () => this.closeHeldListeners.delete(listener);
   }
-  /** Dev and tests: as if the user tried to close the window while a change runs. */
+  private accountStarted = false;
+  /**
+   * Dev and tests: as if the user tried to close the window while a change runs. Like the core,
+   * the close is held (and the notice shown) only once an account has started; while a run is
+   * only waiting for the game to close, closing cancels the wait and the window closes at once.
+   */
   fireCloseHeld() {
+    if (!this.accountStarted) return;
     for (const l of this.closeHeldListeners) l({ closesWhenDone: true });
   }
 

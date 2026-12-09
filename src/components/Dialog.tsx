@@ -12,7 +12,11 @@ function useAnimatedDialog(onClosed: () => void) {
   const closing = useRef(false);
   useEffect(() => {
     const d = ref.current;
-    if (d && !d.open) d.showModal();
+    if (d && !d.open) {
+      d.showModal();
+      // Initial focus on the main button (POLISH 4.11): the one the dialog defaults to.
+      d.querySelector<HTMLElement>('[data-main="true"]:not([disabled])')?.focus();
+    }
   }, []);
   const close = useCallback(() => {
     const d = ref.current;
@@ -59,15 +63,18 @@ export function Modal({
       onClick={(e) => {
         if (e.target === ref.current) close();
       }}
-      className="ls-modal m-auto w-[440px] max-w-[calc(100vw-48px)] rounded-[12px] border border-line-strong bg-surface p-0 text-ink shadow-[0_18px_48px_rgb(0_0_0/0.5)]"
+      className="ls-modal m-auto w-[440px] max-w-[calc(100vw-48px)] rounded-dialog border border-line-strong bg-surface p-0 text-ink shadow-[0_18px_48px_rgb(0_0_0/0.5)]"
     >
-      <div className="px-6 pt-5 pb-5">
-        <h2 id={labelledBy} className="text-[16px] leading-snug font-semibold text-ink">
-          {title}
-        </h2>
-        <div className="mt-2 text-[14px] leading-relaxed text-ink-2">{children}</div>
+      {/* With large text or a short window the body scrolls; the buttons always stay in view. */}
+      <div className="flex max-h-[calc(100dvh-48px)] flex-col">
+        <div className="min-h-0 overflow-y-auto px-6 pt-5 pb-5">
+          <h2 id={labelledBy} className="text-title font-semibold text-ink">
+            {title}
+          </h2>
+          <div className="mt-3 text-body text-ink-2">{children}</div>
+        </div>
+        <div className="flex shrink-0 items-center justify-end gap-2 border-t border-line px-6 py-4">{footer(close)}</div>
       </div>
-      <div className="flex items-center justify-end gap-2 border-t border-line px-6 py-4">{footer(close)}</div>
     </dialog>
   );
 }
@@ -96,7 +103,7 @@ export function Sheet({
       onClick={(e) => {
         if (e.target === ref.current) close();
       }}
-      className="ls-sheet m-0 ml-auto h-full max-h-full w-[400px] max-w-[92vw] border-0 border-l border-line bg-surface p-0 text-ink"
+      className="ls-sheet m-0 ml-auto h-full max-h-full w-[400px] max-w-[92vw] border-0 border-l border-line bg-surface p-0 text-ink shadow-[-12px_0_32px_rgb(0_0_0/0.35)]"
     >
       <div className="flex h-full flex-col">
         <div className="relative shrink-0 border-b border-line px-6 pt-5 pb-4">
@@ -105,7 +112,7 @@ export function Sheet({
             type="button"
             onClick={close}
             aria-label={t.close}
-            className="press absolute top-4 right-4 flex h-8 w-8 items-center justify-center rounded-[var(--radius-control)] text-ink-2 hover:bg-hover hover:text-ink"
+            className="press absolute top-4 right-4 flex h-8 w-8 items-center justify-center rounded-control text-ink-2 hover:bg-hover hover:text-ink"
           >
             <X size={18} />
           </button>

@@ -1,4 +1,7 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useContext, useEffect, useMemo, useState } from 'react';
+import { CharacterName } from '../components/Account';
+import { VersionCodeContext } from '../ui/versionContext';
+import { classColour } from '../ui/classColours';
 import { Search } from 'lucide-react';
 import type { AccountStatus, AccountView, Character, UiError, VersionDetail } from '../api/types';
 import { ActionNotice, ReadFailed } from '../components/Failure';
@@ -6,7 +9,6 @@ import { toUiError } from '../logic/failure';
 import { useApp } from '../state/app';
 import { Sheet } from '../components/Dialog';
 import { Button } from '../components/Button';
-import { Switch } from '../components/Switch';
 import { StatusLabel } from '../components/Status';
 import { Expander } from '../components/Expander';
 import { characterGroups, SEARCH_FROM, titleParts, type CharacterGroup } from '../logic/accounts';
@@ -28,9 +30,15 @@ export function Details({
   detail,
   onAction,
   onUnlink,
+  onLink,
+  onChangeMain,
   onClose,
   onChanged,
 }: {
+  /** A not-linked account: link it, through the review. */
+  onLink: () => void;
+  /** The main: change it. */
+  onChangeMain?: () => void;
   /** Switching a linked account off unlinks it, through the unlink dialog (IMPROVEMENTS 1.1). */
   onUnlink: () => void;
   account: AccountView;
@@ -41,7 +49,7 @@ export function Details({
   onClose: () => void;
   onChanged: () => Promise<void>;
 }) {
-  const { backend, now } = useApp();
+  const { backend, now, info } = useApp();
   const [nick, setNick] = useState(account.nickname ?? '');
   const [saved, setSaved] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -49,7 +57,8 @@ export function Details({
   const [prefError, setPrefError] = useState<UiError | null>(null);
   const p = titleParts(account, name);
   const locked = account.reason === 'setUpByAnotherTool' || account.reason === 'managedByAnotherProgram' || account.reason === 'unsupportedFolderSetting';
-  const lookOnly = detail.card.kind === 'lookOnly';
+  // A version Linkstone can only look at, or the build that changes nothing: no action that would change the game.
+  const lookOnly = detail.card.kind === 'lookOnly' || !!info.lookOnly;
   const otherTool = account.reason === 'setUpByAnotherTool' || account.reason === 'outsideFolder';
   const isQuestion = detail.card.kind === 'accountQuestion' && detail.card.accountId === account.id;
 
@@ -97,20 +106,20 @@ export function Details({
 
   const header = (
     <div>
-      <h2 id="details-title" tabIndex={-1} autoFocus className="flex items-baseline gap-2 pr-10 text-[18px] leading-snug font-semibold text-ink outline-none">
+      <h2 id="details-title" tabIndex={-1} autoFocus className="flex items-baseline gap-2 pr-10 text-title leading-snug font-semibold text-ink outline-none">
         <span className="truncate">{p.title}</span>
-        {p.muted && <span className="text-[14px] font-normal text-ink-3">{p.muted}</span>}
+        {p.muted && <span className="text-body font-normal text-ink-3">{p.muted}</span>}
       </h2>
-      <p className="mt-0.5 text-[13px] text-ink-2">{playedWords(account.lastPlayed, now())}</p>
+      <p className="mt-0.5 text-small text-ink-2">{playedWords(account.lastPlayed, now())}</p>
       {/* The main's panel says what a main is just below; a lone "Main" here would only repeat it. */}
       {status !== 'main' && (
         <div className="mt-3">
           <StatusLabel status={status} reason={account.reason ? reasonText[account.reason] : null} align="left" />
         </div>
       )}
-      {notes.length > 0 && <p className="mt-2 text-[13px] leading-snug text-ink-2">{notes[0]}</p>}
+      {notes.length > 0 && <p className="mt-2 text-small leading-snug text-ink-2">{notes[0]}</p>}
       {notes.slice(1).map((n) => (
-        <p key={n} className="mt-1.5 text-[13px] leading-snug text-ink-2">
+        <p key={n} className="mt-1.5 text-small leading-snug text-ink-2">
           {n}
         </p>
       ))}
@@ -130,68 +139,57 @@ export function Details({
     </div>
   );
 
-  const bottom = !account.isMain ? (
-    <div>
-      {prefError && <ActionNotice plain className="mb-3" error={prefError} onDismiss={() => setPrefError(null)} />}
-    <div className="flex items-center justify-end gap-4">
-      <p className="min-w-0 flex-1 text-[13px] leading-snug text-ink-3">
-        {locked ? t.lockedHint : linked ? t.linkedHint : account.include ? t.linkOnHint : t.linkOffHint}
-      </p>
-      <label className={`flex shrink-0 items-center gap-3 text-[14px] ${locked || lookOnly ? 'text-ink-3' : 'cursor-pointer text-ink'}`}>
-        {t.linkThisAccount}
-        <Switch
-          hideLabel
-          label={t.linkThisAccount}
-          checked={linked || account.include}
-          disabled={locked || lookOnly}
-          onChange={async (on) => {
-            // Linked on disk: never just a preference. Off opens the unlink dialog; the switch
-            // and the row change only when that run has finished.
-            if (linked && !on) {
-              onUnlink();
-              return;
-            }
-            setPrefError(null);
-            try {
-              await backend.setAccountPrefs({ versionId: detail.version.id, accountId: account.id, include: on });
-              await onChanged();
-            } catch (e) {
-              setPrefError(toUiError(e));
-            }
-          }}
-        />
-      </label>
-    </div>
-    </div>
-  ) : prefError ? (
-    <ActionNotice plain error={prefError} onDismiss={() => setPrefError(null)} />
-  ) : undefined;
+  // The bottom bar: one clear action (POLISH 5.6.3, 8.1). A switch here misled (IMPROVEMENTS 1.1).
+  const action = account.isMain
+    ? onChangeMain && !lookOnly && <Button onClick={onChangeMain}>{t.changeMain}</Button>
+    : locked || lookOnly
+      ? null
+      : linked
+        ? <Button onClick={onUnlink}>{t.unlinkName(name)}</Button>
+        : <Button variant="primary" onClick={onLink}>{t.linkName(name)}</Button>;
+  const bottom =
+    action || locked || prefError ? (
+      <div>
+        {prefError && <ActionNotice plain className="mb-3" error={prefError} onDismiss={() => setPrefError(null)} />}
+        <div className="flex items-center justify-end gap-4">
+          {locked && <p className="min-w-0 flex-1 text-small text-ink-3">{t.lockedHint}</p>}
+          {action}
+        </div>
+      </div>
+    ) : undefined;
 
   const loginWord = account.loginGroup.kind === 'yours' ? t.loginThis : account.loginGroup.kind === 'legacy' ? t.loginOlder : t.loginAnother;
 
   return (
     <Sheet header={header} bottom={bottom} onClose={onClose}>
       <section className="border-b border-line px-6 py-5">
-        <h3 className="text-[13px] font-semibold text-ink-2">{account.isMain ? t.isMainNote : account.uses.length || account.broken.length ? t.usesFromMain : t.notLinkedYetDetails}</h3>
+        <h3 className="text-small font-medium text-ink-2">{account.isMain ? t.isMainNote : account.uses.length || account.broken.length ? t.usesFromMain : t.notLinkedYetDetails}</h3>
         {!account.isMain && (account.uses.length > 0 || account.broken.length > 0) && (
           <>
-            <ul className="mt-3 grid grid-cols-2 gap-x-4 gap-y-1.5 text-[13px]">
-              {thingOrder.map((x) => {
-                const isBroken = account.broken.includes(x);
-                const on = account.uses.includes(x) && !isBroken;
-                return (
-                  <li key={x} className={`flex items-center gap-2 ${isBroken ? 'text-bad-ink' : on ? 'text-ink' : 'text-ink-3'}`}>
-                    <span aria-hidden="true" className={`h-1.5 w-1.5 rounded-full ${isBroken ? 'bg-bad' : on ? 'bg-ink-2' : 'border border-ink-3'}`} />
-                    {thingLabel[x]}
-                    {isBroken && <span className="text-[12px]">({t.brokenThing})</span>}
-                  </li>
-                );
-              })}
+            {/* What it uses now, then one quiet line for what is not copied (POLISH 5.6.2). */}
+            <ul className="mt-3 flex flex-col gap-1.5 text-small">
+              {thingOrder
+                .filter((x) => account.uses.includes(x) || account.broken.includes(x))
+                .map((x) => {
+                  const isBroken = account.broken.includes(x);
+                  return (
+                    <li key={x} className={`flex items-center gap-2 ${isBroken ? 'text-bad-ink' : 'text-ink'}`}>
+                      <span aria-hidden="true" className={`status-dot h-1.5 w-1.5 rounded-full ${isBroken ? 'bg-bad' : 'bg-ink-2'}`} />
+                      {thingLabel[x]}
+                      {isBroken && <span className="text-caption">({t.brokenThing})</span>}
+                    </li>
+                  );
+                })}
             </ul>
-            <p className="mt-3 text-[13px] leading-snug text-ink-2">{t.tipInStep}</p>
+            {thingOrder.some((x) => !account.uses.includes(x) && !account.broken.includes(x)) && (
+              <p className="mt-2 text-small text-ink-3">
+                {t.notCopied(thingOrder.filter((x) => !account.uses.includes(x) && !account.broken.includes(x)).map((x) => thingLabel[x]))}
+              </p>
+            )}
+            <p className="mt-3 text-small leading-snug text-ink-2">{t.tipInStep}</p>
           </>
         )}
-        {account.notes.includes('timesReset') && <p className="mt-3 text-[13px] leading-snug text-ink-2">{t.timesReset}</p>}
+        {account.notes.includes('timesReset') && <p className="mt-3 text-small leading-snug text-ink-2">{t.timesReset}</p>}
       </section>
 
       <Characters account={account} name={name} versionId={detail.version.id} playstyles={detail.version.code === 'wowf' || detail.version.code === 'wow_classic_beta'} />
@@ -214,7 +212,7 @@ export function Details({
             }
           }}
         >
-          <label htmlFor="nickname" className="mb-1.5 block text-[13px] font-semibold text-ink-2">
+          <label htmlFor="nickname" className="mb-1.5 block text-small font-medium text-ink-2">
             {t.nickname}
           </label>
           <div className="flex gap-2">
@@ -224,7 +222,7 @@ export function Details({
               maxLength={32}
               onChange={(e) => setNick(e.target.value)}
               aria-describedby="nickname-hint"
-              className="h-9 min-w-0 flex-1 rounded-[var(--radius-control)] border border-line-strong bg-canvas px-3 text-[14px] text-ink transition-colors duration-100 placeholder:text-ink-3 hover:border-line-hover focus-visible:border-focus focus-visible:outline-offset-0"
+              className="h-9 min-w-0 flex-1 rounded-control border border-line-input bg-canvas px-3 text-body text-ink transition-colors duration-[var(--dur-fast)] placeholder:text-ink-3 focus-visible:border-accent focus-visible:outline-offset-2"
             />
             <Button type="submit" busy={saving} disabled={!saved && nick.trim() === (account.nickname ?? '')}>
               <span className="grid">
@@ -237,12 +235,12 @@ export function Details({
               </span>
             </Button>
           </div>
-          <p id="nickname-hint" className="mt-1.5 text-[12px] text-ink-3">
+          <p id="nickname-hint" className="mt-1.5 text-caption text-ink-3">
             {t.nicknameHint(account.licenceName)}
           </p>
         </form>
         <Expander className="mt-5" label={t.aboutAccount}>
-          <dl className="grid grid-cols-[auto_1fr] gap-x-5 gap-y-1.5 pt-2 pl-6 text-[13px]">
+          <dl className="grid grid-cols-[auto_1fr] gap-x-5 gap-y-1.5 pt-2 pl-6 text-small">
             <dt className="text-ink-3">{t.inGame}</dt>
             <dd className="text-ink-2">{account.licenceName}</dd>
             <dt className="text-ink-3">{t.folder}</dt>
@@ -285,6 +283,7 @@ function Characters({ account, name, versionId, playstyles }: { account: Account
     };
   }, [backend, versionId, account.id, attempt]);
   const groups = useMemo(() => (list ? characterGroups(list, now(), query) : []), [list, query, now]);
+  const code = useContext(VersionCodeContext);
   const heading = account.characterCountSource === 'folders' ? t.charactersOnPcHeading(account.characterCount) : t.charactersHeading(account.characterCount);
 
   if (error) {
@@ -305,7 +304,7 @@ function Characters({ account, name, versionId, playstyles }: { account: Account
   if (account.characterCount === 0 && (!list || list.length === 0)) {
     return (
       <section className="px-6 py-5">
-        <p className="text-[13px] leading-snug text-ink-2">{t.noCharactersDetails(name)}</p>
+        <p className="text-small leading-snug text-ink-2">{t.noCharactersDetails(name)}</p>
       </section>
     );
   }
@@ -313,7 +312,7 @@ function Characters({ account, name, versionId, playstyles }: { account: Account
   return (
     <section className="px-6 py-5">
       <div className="flex items-center justify-between gap-3">
-        <h3 className="text-[13px] font-semibold text-ink-2">{heading}</h3>
+        <h3 className="text-small font-medium text-ink-2">{heading}</h3>
       </div>
       {list && list.length >= SEARCH_FROM && (
         <label className="relative mt-3 block">
@@ -324,7 +323,7 @@ function Characters({ account, name, versionId, playstyles }: { account: Account
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder={t.searchPlaceholder(playstyles)}
-            className="h-9 w-full rounded-[var(--radius-control)] border border-line-strong bg-canvas pr-3 pl-9 text-[14px] text-ink placeholder:text-ink-3 hover:border-line-hover focus-visible:border-focus focus-visible:outline-offset-0"
+            className="h-9 w-full rounded-control border border-line-input bg-canvas pr-3 pl-9 text-body text-ink transition-colors duration-[var(--dur-fast)] placeholder:text-ink-3 focus-visible:border-accent focus-visible:outline-offset-2"
           />
         </label>
       )}
@@ -335,7 +334,9 @@ function Characters({ account, name, versionId, playstyles }: { account: Account
           {groups.map((g) => (
             <Group key={g.key + query} group={g} />
           ))}
-          {list.length === 0 && account.characterCount > 0 && <p className="text-[13px] text-ink-3">{t.notPlayedHere()}</p>}
+          {list.length === 0 && account.characterCount > 0 && <p className="text-small text-ink-3">{t.notPlayedHere()}</p>}
+          {/* Shown only where a name is coloured: where the class comes from (CHARACTERS.md 8.6). */}
+          {list.some((c) => c.classId && classColour(c.classId, code)) && <p className="text-caption text-ink-3">{t.classSource}</p>}
         </div>
       )}
     </section>
@@ -346,10 +347,12 @@ function Lines({ group }: { group: CharacterGroup }) {
   return (
     <ul className="flex flex-col">
       {group.items.map(({ character: c, place, time, old }) => (
-        <li key={c.id} className="grid grid-cols-[minmax(0,10fr)_minmax(0,9fr)_88px] items-baseline gap-x-3 py-[3px] text-[14px] leading-5" style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 26px' }}>
-          <span className={`truncate ${old ? 'text-ink-3' : 'text-ink'}`}>{c.name}</span>
-          <span className={`truncate text-[13px] ${old ? 'text-ink-3' : 'text-ink-2'}`}>{place}</span>
-          <span className="text-right text-[13px] text-ink-3 tabular-nums">{time}</span>
+        <li key={c.id} className="grid grid-cols-[minmax(0,10fr)_minmax(0,9fr)_88px] items-baseline gap-x-3 py-[3px] text-body leading-5" style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 26px' }}>
+          <span className="truncate">
+            <CharacterName character={c} muted={old} details />
+          </span>
+          <span className={`truncate text-small ${old ? 'text-ink-3' : 'text-ink-2'}`}>{place}</span>
+          <span className="text-right text-small text-ink-3 tabular-nums">{time}</span>
         </li>
       ))}
     </ul>
@@ -361,16 +364,16 @@ function Group({ group }: { group: CharacterGroup }) {
   if (group.key === 'found') {
     return (
       <div>
-        <p className="mb-1 text-[12px] font-semibold text-ink-3">{group.heading}</p>
+        <p className="mb-1 text-caption font-medium text-ink-3">{group.heading}</p>
         <Lines group={group} />
       </div>
     );
   }
   if (group.folded) {
     return (
-      <Expander label={`${group.heading} (${group.items.length})`} labelClass="text-[12px] font-semibold text-ink-3">
+      <Expander label={`${group.heading} (${group.items.length})`} labelClass="text-caption font-medium text-ink-3">
         <div className="pt-1">
-          {group.explain && <p className="mb-1.5 text-[12px] leading-snug text-ink-3">{group.explain}</p>}
+          {group.explain && <p className="mb-1.5 text-caption leading-snug text-ink-3">{group.explain}</p>}
           <Lines group={group} />
         </div>
       </Expander>
@@ -378,7 +381,7 @@ function Group({ group }: { group: CharacterGroup }) {
   }
   return (
     <div>
-      <p className="mb-1 text-[12px] font-semibold text-ink-3">{group.heading}</p>
+      <p className="mb-1 text-caption font-medium text-ink-3">{group.heading}</p>
       <Lines group={group} />
     </div>
   );
@@ -390,7 +393,7 @@ function Skeleton() {
     <div className="mt-3 flex flex-col gap-2" aria-hidden="true">
       {[70, 55, 62, 48].map((w, i) => (
         <div key={i} className="flex h-5 items-center gap-3">
-          <span className="skeleton h-3 rounded" style={{ width: `${w}%` }} />
+          <span className="skeleton h-3 rounded-sm" style={{ width: `${w}%` }} />
         </div>
       ))}
     </div>

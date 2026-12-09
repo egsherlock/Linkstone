@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { AccountView, Character, LastPlayed } from '../api/types';
-import { cardLines, characterGroups, compareCharacters, displayNames, fitRowLine, namesText, pickTopCharacters, rowLineInput, sortCharacters } from './accounts';
+import { cardLines, characterGroups, compareCharacters, displayNames, fitNames, pickTopCharacters, rowLineText, sortCharacters } from './accounts';
 
 const now = new Date(2026, 11, 9, 12);
 const ago = (days: number): LastPlayed => ({ kind: 'at', when: new Date(now.getTime() - days * 86_400_000 - 3_600_000).toISOString() });
@@ -74,58 +74,21 @@ describe('character order (FLOW 4.3, CHARACTERS 2.3)', () => {
   });
 });
 
-describe('row size (FLOW 4.7)', () => {
-  it('joins names the way the spec writes them', () => {
-    expect(namesText(['Gorstag'], 0)).toBe('Gorstag');
-    expect(namesText(['Fennwick', 'Lunarae'], 0)).toBe('Fennwick and Lunarae');
-    expect(namesText(['Brannoch', 'Quillon', 'Velloria'], 0)).toBe('Brannoch, Quillon and Velloria');
-    expect(namesText(['Thunderhoof', 'Mistweave', 'Embervale'], 61)).toBe('Thunderhoof, Mistweave, Embervale and 61 more');
-  });
-
-  const wide = () => true;
+describe('row size (FLOW 4.7, POLISH 4.20)', () => {
   const fitsUnder = (max: number) => (s: string) => s.length <= max;
-
-  it('writes one realm once, on the line', () => {
-    const a = account({
-      characterCount: 3,
-      topCharacters: [ch('Fennwick', ago(13)), ch('Lunarae', ago(14)), ch('Brisketh', ago(20))],
-      realmSummary: { kind: 'single', place: { kind: 'realm', name: 'Silvermoon' } },
-      lastPlayed: ago(13),
-    });
-    expect(fitRowLine(rowLineInput(a, now), wide)).toBe('Fennwick, Lunarae and Brisketh · Silvermoon · Played 13 days ago');
+  it('writes names with the same separator as cards, then "and N more", then the one realm', () => {
+    expect(rowLineText(['Fennwick', 'Lunarae', 'Brisketh'], 3, 'Silvermoon')).toBe('Fennwick · Lunarae · Brisketh · Silvermoon');
+    expect(rowLineText(['Ravelin', 'Ostara', 'Duskmantle'], 29, '')).toBe('Ravelin · Ostara · Duskmantle · and 26 more');
   });
-
-  it('never shows a realm count, and counts "and N more" from the game list', () => {
-    const a = account({ characterCount: 29, topCharacters: [ch('Ravelin', ago(2)), ch('Ostara', ago(9)), ch('Duskmantle', ago(20))], realmSummary: { kind: 'many' }, lastPlayed: ago(2) });
-    expect(fitRowLine(rowLineInput(a, now), wide)).toBe('Ravelin, Ostara, Duskmantle and 26 more · Played 2 days ago');
-  });
-
   it('drops names from the end and raises the count when the line is too long, never cutting a name', () => {
-    const a = account({ characterCount: 64, topCharacters: [ch('Thunderhoof', ago(1)), ch('Mistweave', ago(6)), ch('Embervale', ago(40))], realmSummary: { kind: 'many' }, lastPlayed: ago(1) });
-    const input = rowLineInput(a, now);
-    expect(fitRowLine(input, fitsUnder(60))).toBe('Thunderhoof, Mistweave and 62 more · Played yesterday');
-    expect(fitRowLine(input, fitsUnder(45))).toBe('Thunderhoof and 63 more · Played yesterday');
+    const names = ['Thunderhoof', 'Mistweave', 'Embervale'];
+    expect(fitNames(names, 64, '', () => true)).toEqual({ shown: 3, place: true });
+    expect(fitNames(names, 64, '', fitsUnder(38))).toEqual({ shown: 2, place: true });
+    expect(fitNames(names, 64, '', fitsUnder(30))).toEqual({ shown: 1, place: true });
   });
-
-  it('drops the realm last, when one name is still too long', () => {
-    const a = account({ characterCount: 2, topCharacters: [ch('Ashwin Thorne', ago(3)), ch('Mara Vell', ago(5))], realmSummary: { kind: 'single', place: { kind: 'playstyle', value: 'pvp' } }, lastPlayed: ago(3) });
-    expect(fitRowLine(rowLineInput(a, now), wide)).toBe('Ashwin Thorne and Mara Vell · PvP · Played 3 days ago');
-    expect(fitRowLine(rowLineInput(a, now), fitsUnder(42))).toBe('Ashwin Thorne and 1 more · Played 3 days ago');
-  });
-
-  it('says "No characters yet" for an account with none', () => {
-    const a = account({ lastPlayed: { kind: 'notOnThisPc' } });
-    expect(fitRowLine(rowLineInput(a, now), wide)).toBe('No characters yet · Not played on this PC');
-  });
-
-  it('gives a count when the game lists characters but none has a folder here', () => {
-    const a = account({ characterCount: 19, lastPlayed: { kind: 'notOnThisPc' } });
-    expect(fitRowLine(rowLineInput(a, now), wide)).toBe('19 characters · Not played on this PC');
-  });
-
-  it('leaves the place out when the playstyle is unknown', () => {
-    const a = account({ characterCount: 2, topCharacters: [ch('Orrin Vale', ago(12), null), ch('Elsbeth Moor', ago(30), null)], lastPlayed: ago(12) });
-    expect(fitRowLine(rowLineInput(a, now, false), wide)).toBe('Orrin Vale and Elsbeth Moor');
+  it('drops the place last, when one name is still too long', () => {
+    expect(fitNames(['Ashwin Thorne', 'Mara Vell'], 2, 'PvP', () => true)).toEqual({ shown: 2, place: true });
+    expect(fitNames(['Ashwin Thorne', 'Mara Vell'], 2, 'PvP', fitsUnder(20))).toEqual({ shown: 1, place: false });
   });
 });
 

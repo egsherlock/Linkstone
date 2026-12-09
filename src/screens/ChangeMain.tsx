@@ -4,10 +4,10 @@ import { ActionNotice, ReadFailed } from '../components/Failure';
 import { toUiError } from '../logic/failure';
 import { useApp } from '../state/app';
 import { Footer, FooterNote, FocusedLayout, ScreenTitle, StepFooter, VersionEyebrow } from '../components/Layout';
-import { Button, TextButton } from '../components/Button';
+import { Button } from '../components/Button';
 import { InlineNote } from '../components/Notice';
 import { AccountCard } from '../components/Account';
-import { RadioMark } from '../components/RadioMark';
+import { RadioCard } from '../components/RadioCard';
 import { accountStatus, versionState } from '../logic/status';
 import { compareAccountsByPlay, displayNames } from '../logic/accounts';
 import { labelOf } from '../logic/versions';
@@ -117,10 +117,8 @@ export function ChangeMain({
         !picked ? (
           <FooterNote tone="hint">{t.pickFirst}</FooterNote>
         ) : needsFixing ? (
-          <FooterNote tone="answer">
-            {t.changeMainRefused(name)}{' '}
-            <TextButton onClick={() => fixFirst(picked.id)}>{t.fixFirst(name)}</TextButton>
-          </FooterNote>
+          // The refusal is said once, under the list with its button (POLISH 5.8.2); here only the hint.
+          <FooterNote tone="hint">{t.pickAnotherMain}</FooterNote>
         ) : undefined
       }
       companion={<Button onClick={onCancel}>{t.cancel}</Button>}
@@ -165,7 +163,7 @@ export function ChangeMain({
             <StepFooter>{pickFooter}</StepFooter>
             <VersionEyebrow code={detail.version.code} label={version} />
             <ScreenTitle>{t.changeMainTitle}</ScreenTitle>
-            {mainName && <p className="mt-2 text-[15px] text-ink-2">{t.changeMainNow(mainName)}</p>}
+            {mainName && <p className="mt-2 text-lead text-ink-2">{t.changeMainNow(mainName)}</p>}
             <div role="radiogroup" aria-label={t.changeMainTitle} className="mt-6 flex flex-col gap-2">
               {candidates.map((a, i) => (
                 <Choice key={a.id} account={a} name={nameOf(a.id)} selected={a.id === pick} focusable={a.id === pick || (!picked && i === 0)} onSelect={() => setPick(a.id)} now={now()} />
@@ -190,29 +188,24 @@ export function ChangeMain({
             {lookOnly && <ActionNotice key={previewKey} className="mb-5" error={{ code: 'notAvailableYet' }} />}
             <ScreenTitle>{t.confirmTitle(name)}</ScreenTitle>
             {mainSettingsMissing ? (
-              <p className="mt-3 max-w-[60ch] text-[15px] leading-relaxed text-ink">{t.mainSettingsMissing(mainName, name)}</p>
+              <p className="mt-3 max-w-[60ch] text-lead text-ink">{t.mainSettingsMissing(mainName, name)}</p>
             ) : asksWhich ? (
-              <fieldset className="mt-5">
-                <legend className="text-[15px] leading-relaxed text-ink">{t.changeMainWhich(name)}</legend>
-                <div className="mt-3 flex flex-col gap-2">
+              <div className="mt-3">
+                <p className="max-w-[60ch] text-lead text-ink-2">{t.changeMainWhich(name)}</p>
+                {/* The same radio card as every choice in the app (POLISH 4.5); the kept set is each card's description. */}
+                <div role="radiogroup" aria-label={t.changeMainWhich(name)} className="mt-6 flex flex-col gap-2">
                   {(['current', 'newMainsOwn'] as const).map((w) => (
-                    <label
-                      key={w}
-                      className={`press flex cursor-pointer items-center gap-3 rounded-[var(--radius-card)] border px-4 py-3 text-[14px] ${
-                        winner === w ? 'border-accent bg-raised text-ink' : 'border-line bg-surface text-ink-2 hover:border-line-strong hover:bg-hover'
-                      }`}
-                    >
-                      <input type="radio" name="winner" checked={winner === w} onChange={() => setWinner(w)} className="h-4 w-4 accent-[var(--color-accent)]" />
-                      {w === 'current' ? t.winnerCurrent(mainName) : t.winnerOwn(name)}
-                    </label>
+                    <RadioCard key={w} selected={winner === w} focusable={winner === w} onSelect={() => setWinner(w)}>
+                      <span className="block text-body font-semibold text-ink">{w === 'current' ? t.winnerCurrent(mainName) : t.winnerOwn(name)}</span>
+                      <span className="mt-0.5 block text-small text-ink-2">{w === 'current' ? t.winnerCurrentHint(name) : t.winnerOwnHint}</span>
+                    </RadioCard>
                   ))}
                 </div>
-                <p className="mt-3 text-[13px] text-ink-2">{t.otherSetKept}</p>
-              </fieldset>
+              </div>
             ) : (
-              <p className="mt-3 max-w-[60ch] text-[15px] leading-relaxed text-ink">{t.changeMainSimple(name)}</p>
+              <p className="mt-3 max-w-[60ch] text-lead text-ink">{t.changeMainSimple(name)}</p>
             )}
-            <p className="mt-6 text-[13px] text-ink-2">{t.footerBackedUp}</p>
+            <p className="mt-6 text-small text-ink-2">{t.footerBackedUp}</p>
           </>
         )}
     </FocusedLayout>
@@ -221,26 +214,8 @@ export function ChangeMain({
 
 function Choice({ account, name, selected, focusable, onSelect, now }: { account: AccountView; name: string; selected: boolean; focusable: boolean; onSelect: () => void; now: Date }) {
   return (
-    <button
-      type="button"
-      role="radio"
-      aria-checked={selected}
-      tabIndex={focusable ? 0 : -1}
-      onClick={onSelect}
-      onKeyDown={(e) => {
-        if (!['ArrowDown', 'ArrowRight', 'ArrowUp', 'ArrowLeft'].includes(e.key)) return;
-        e.preventDefault();
-        const all = [...(e.currentTarget.closest('[role=radiogroup]')?.querySelectorAll<HTMLButtonElement>('[role=radio]') ?? [])];
-        const i = all.indexOf(e.currentTarget);
-        const next = all[(i + (e.key === 'ArrowDown' || e.key === 'ArrowRight' ? 1 : all.length - 1)) % all.length];
-        next?.focus();
-        next?.click();
-      }}
-      className={`group press w-full rounded-[var(--radius-card)] border px-4 py-3 text-left [&:active:not(:disabled)]:scale-[0.99] ${
-        selected ? 'border-accent bg-raised' : 'border-line bg-surface hover:border-line-strong hover:bg-hover'
-      }`}
-    >
-      <AccountCard account={account} name={name} now={now} lead={<RadioMark selected={selected} />} />
-    </button>
+    <RadioCard selected={selected} focusable={focusable} onSelect={onSelect} label={name}>
+      <AccountCard account={account} name={name} now={now} />
+    </RadioCard>
   );
 }

@@ -5,11 +5,13 @@ import { Button } from '../components/Button';
 import { Modal } from '../components/Dialog';
 import { InlineNote } from '../components/Notice';
 import { ActionNotice } from '../components/Failure';
-import { RadioMark } from '../components/RadioMark';
+import { RadioCard } from '../components/RadioCard';
 import { toUiError } from '../logic/failure';
 import { dayMonth, formatBytes } from '../logic/time';
 import { labelOf } from '../logic/versions';
 import { t } from '../text/en';
+import { AccountCard } from '../components/Account';
+import { linkedOnDisk } from '../logic/status';
 import { UndoConfirmBody } from './UndoConfirm';
 import type { Job } from './jobs';
 
@@ -22,7 +24,7 @@ type Outcome = 'copy' | 'before';
  * (`beforeLinking`), and runs as the ordinary undo of that entry for this account alone.
  * Not a red action: the main isn't changed and the run is backed up like any other.
  */
-export function UnlinkDialog({
+function UnlinkOne({
   detail,
   accountId,
   nameOf,
@@ -152,36 +154,22 @@ export function UnlinkDialog({
         {account && before ? (
           <div role="radiogroup" aria-label={t.unlinkTitle(name)} className="flex flex-col gap-2">
             {(['copy', 'before'] as const).map((o) => (
-              <button
-                key={o}
-                type="button"
-                role="radio"
-                aria-checked={outcome === o}
-                onClick={() => setOutcome(o)}
-                className={`group press flex w-full items-start gap-3 rounded-[var(--radius-card)] border px-3.5 py-3 text-left ${
-                  outcome === o ? 'border-accent bg-raised' : 'border-line bg-surface hover:border-line-strong hover:bg-hover'
-                }`}
-              >
-                <RadioMark selected={outcome === o} />
-                <span className="min-w-0 flex-1">
-                  <span className="block text-[14px] text-ink">{o === 'copy' ? t.keepCopy : t.putBackBefore}</span>
-                  <span className="block text-[13px] leading-snug text-ink-2">
-                    {o === 'copy' ? t.keepCopyHint(name, main) : t.putBackBeforeHint(dayMonth(before.when))}
-                  </span>
-                </span>
-              </button>
+              <RadioCard key={o} selected={outcome === o} focusable={outcome === o} onSelect={() => setOutcome(o)}>
+                <span className="block text-body font-semibold text-ink">{o === 'copy' ? t.keepCopy : t.putBackBefore}</span>
+                <span className="mt-0.5 block text-small text-ink-2">{o === 'copy' ? t.keepCopyHint(name, main) : t.putBackBeforeHint(dayMonth(before.when))}</span>
+              </RadioCard>
             ))}
           </div>
         ) : account ? (
           <>
-            <p className="text-[14px] text-ink-2">
+            <p className="text-body text-ink-2">
               <span className="text-ink">{t.keepCopy}. </span>
               {t.keepCopyHint(name, main)}
             </p>
-            {adopted !== null && <p className="text-[13px] text-ink-3">{adopted ? t.noOlderAdopted : t.noOlderGone}</p>}
+            {adopted !== null && <p className="text-small text-ink-3">{adopted ? t.noOlderAdopted : t.noOlderGone}</p>}
           </>
         ) : (
-          <p className="text-[13px] text-ink-2">{t.unlinkAllHistoryHint}</p>
+          <p className="text-small text-ink-2">{t.unlinkAllHistoryHint}</p>
         )}
         {space && space.kind === 'notEnoughSpace' && outcome === 'copy' && (
           <InlineNote tone="bad">
@@ -191,7 +179,49 @@ export function UnlinkDialog({
           </InlineNote>
         )}
         {error && <ActionNotice error={error} version={labelOf(detail.version)} onDismiss={() => setError(null)} />}
-        <p className="text-[13px] text-ink-2">{t.unlinkSafety}</p>
+        <p className="text-small text-ink-2">{t.unlinkSafety}</p>
+      </div>
+    </Modal>
+  );
+}
+
+/**
+ * The unlink dialog. With `choose`, it first asks which linked account (POLISH 8.1: "Unlink one
+ * account" in the version page's Unlink section), then shows that account's choice.
+ */
+export function UnlinkDialog(props: {
+  detail: VersionDetail;
+  accountId?: string;
+  choose?: boolean;
+  nameOf: (id: string) => string;
+  onClose: () => void;
+  onStart: (job: Job) => void;
+}) {
+  const { detail, choose, nameOf, onClose } = props;
+  const { now } = useApp();
+  const linked = detail.accounts.filter((a) => !a.isMain && linkedOnDisk(a));
+  const [picked, setPicked] = useState<string>(linked[0]?.id ?? '');
+  const [chosen, setChosen] = useState<string | null>(null);
+  if (!choose || chosen) return <UnlinkOne {...props} accountId={chosen ?? props.accountId} />;
+  return (
+    <Modal
+      title={t.unlinkOne}
+      onClose={onClose}
+      footer={(close) => (
+        <>
+          <Button onClick={close}>{t.cancel}</Button>
+          <Button variant="primary" main autoFocus disabled={!picked} onClick={() => setChosen(picked)}>
+            {t.continue}
+          </Button>
+        </>
+      )}
+    >
+      <div role="radiogroup" aria-label={t.unlinkOne} className="flex max-h-[50vh] flex-col gap-2 overflow-y-auto">
+        {linked.map((a) => (
+          <RadioCard key={a.id} selected={picked === a.id} focusable={picked === a.id} onSelect={() => setPicked(a.id)} label={nameOf(a.id)}>
+            <AccountCard account={a} name={nameOf(a.id)} now={now()} />
+          </RadioCard>
+        ))}
       </div>
     </Modal>
   );

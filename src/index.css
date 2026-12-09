@@ -19,6 +19,9 @@
   --color-line: var(--p-line);
   --color-line-strong: var(--p-line-strong);
   --color-line-hover: var(--p-line-hover);
+  /* A secondary control's edge on hover, and an input's edge (3 to 1 on its surface, WCAG 1.4.11). */
+  --color-line-active: var(--p-line-active);
+  --color-line-input: var(--p-line-input);
   /* Text, strongest to quietest */
   --color-ink: var(--p-ink);
   --color-ink-2: var(--p-ink-2);
@@ -39,9 +42,25 @@
   --color-focus: var(--p-focus);
   --color-scrim: var(--p-scrim);
 
-  --radius-card: 10px;
+  /* Four radii (POLISH 2.4), plus rounded-full for dots, switch and radio. */
+  --radius-sm: 6px;
   --radius-control: 8px;
-  --text-2xs: 12px;
+  --radius-card: 10px;
+  --radius-dialog: 12px;
+
+  /* Six type sizes (POLISH 2.1). Weights: 600 titles and account names, 500 labels, 400 the rest. */
+  --text-caption: 12px;
+  --text-caption--line-height: 16px;
+  --text-small: 13px;
+  --text-small--line-height: 20px;
+  --text-body: 14px;
+  --text-body--line-height: 21px;
+  --text-lead: 15px;
+  --text-lead--line-height: 23px;
+  --text-title: 17px;
+  --text-title--line-height: 24px;
+  --text-display: 24px;
+  --text-display--line-height: 30px;
 
   /* Motion tokens (MOTION.md section 1) */
   --dur-instant: 0ms;
@@ -83,18 +102,20 @@
 /* Dark palette: the app sits beside the game, usually in a dim room. */
 :root {
   color-scheme: dark;
-  --p-canvas: #0d131d;
-  --p-rail: #0a0f17;
-  --p-surface: #121a26;
-  --p-raised: #182233;
-  --p-hover: #1a2537;
-  --p-press: #1e2a3e;
-  --p-line: #212c3c;
-  --p-line-strong: #2e3a4e;
-  --p-line-hover: #3a4860;
-  --p-ink: #e8ecf3;
-  --p-ink-2: #a9b3c4;
-  --p-ink-3: #8a96ab;
+  --p-canvas: #0e1219;
+  --p-rail: #0a0d12;
+  --p-surface: #141921;
+  --p-raised: #1a202b;
+  --p-hover: #1f2633;
+  --p-press: #252c3a;
+  --p-line: #232934;
+  --p-line-strong: #303745;
+  --p-line-hover: #3c4454;
+  --p-line-active: #4c5566;
+  --p-line-input: #677084;
+  --p-ink: #e9ecf1;
+  --p-ink-2: #aab2bf;
+  --p-ink-3: #8c95a5;
   --p-accent: #e3b45a;
   --p-accent-hover: #efc472;
   --p-accent-press: #d4a248;
@@ -108,6 +129,22 @@
   --p-on-bad: #1f0606;
   --p-focus: #7eaaff;
   --p-scrim: rgb(4 7 12 / 0.62);
+
+  /* Class colours on character names only (POLISH 3.2). Lifted: 6, 7, 12, 13. */
+  --class-1: #c69b6d;
+  --class-2: #f48cba;
+  --class-3: #aad372;
+  --class-4: #fff468;
+  --class-5: #ffffff;
+  --class-6: #ec7082;
+  --class-7: #3d9bff;
+  --class-7-era: #f48cba;
+  --class-8: #3fc7eb;
+  --class-9: #8f90f0;
+  --class-10: #00ff98;
+  --class-11: #ff7c0a;
+  --class-12: #c77de3;
+  --class-13: #3fb39b;
 }
 
 /* Reduced motion: keep time and opacity, remove travel, scale and rotation (MOTION.md 1). */
@@ -127,6 +164,7 @@
     --dur-screen: 200ms;
     --dur-expand: 0ms;
     --dur-bar: 0ms;
+    --dur-tick: 0ms;
   }
 }
 
@@ -454,4 +492,40 @@ html[data-hidden='true'] .skeleton {
 /* History and Settings switching inside the shell: fade and a 4 px rise from 60 ms (MOTION.md 2). */
 .section-in {
   animation: rise-in var(--dur-base) var(--ease-out) 60ms both;
+}
+
+/* Rows inside a rounded, clipped list group: the focus ring sits inside so the clip cannot hide it (POLISH 2.8). */
+.row-focus:focus-visible {
+  outline-offset: -2px;
+}
+
+/* Windows High Contrast (POLISH 9): backgrounds that carry a state are drawn in system colours. */
+@media (forced-colors: active) {
+  .status-dot,
+  .radio-dot,
+  .switch-knob,
+  .bar-fill {
+    forced-color-adjust: none;
+    background: CanvasText !important;
+  }
+  .switch[aria-checked='true'] .switch-knob,
+  .radio-dot {
+    background: Highlight !important;
+  }
+  .card-selected {
+    outline: 2px solid Highlight;
+  }
+  :focus-visible {
+    outline-color: Highlight;
+  }
+}
+
+/* A primary that is not available yet (aria-disabled, so its reason stays reachable): the same button, faded (POLISH 2.10). */
+.faded-primary,
+.faded-primary:hover,
+.faded-primary:active {
+  background: color-mix(in srgb, var(--color-accent) 35%, var(--color-canvas));
+  color: color-mix(in srgb, var(--color-on-accent) 60%, transparent);
+  cursor: not-allowed;
+  transform: none;
 }

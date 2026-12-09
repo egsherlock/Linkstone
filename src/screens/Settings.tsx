@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { FolderPlus, ShieldCheck, UserRoundCog } from 'lucide-react';
+import { FolderPlus, ShieldCheck } from 'lucide-react';
 import type { UiError, VersionDetail, VersionSummary } from '../api/types';
 import { ActionNotice } from '../components/Failure';
 import { VersionIcon } from '../components/VersionIcon';
@@ -8,20 +8,21 @@ import { UPDATE_NOTICE_BUILT } from '../logic/features';
 import { useApp } from '../state/app';
 import { Button } from '../components/Button';
 import { Switch } from '../components/Switch';
+import { CopySwitches } from '../components/CopySwitches';
 import { CopyReportButton } from '../components/CopyReport';
 import { SafePanel } from '../components/SafePanel';
 import { InlineNote } from '../components/Notice';
 import { displayNames } from '../logic/accounts';
 import { labelOf } from '../logic/versions';
-import { t, thingHint, thingLabel } from '../text/en';
+import { t } from '../text/en';
 
 function Group({ title, children, id, className = '' }: { title: string; children: ReactNode; id: string; className?: string }) {
   return (
     <section aria-labelledby={id} className={`mt-9 ${className}`}>
-      <h2 id={id} className="mb-2 text-[13px] font-semibold text-ink-2">
+      <h2 id={id} className="mb-2 text-small font-medium text-ink-2">
         {title}
       </h2>
-      <ul className="overflow-hidden rounded-[var(--radius-card)] border border-line">{children}</ul>
+      <ul className="overflow-hidden rounded-card border border-line">{children}</ul>
     </section>
   );
 }
@@ -34,8 +35,8 @@ function ActionRow({ label, hint, action }: { label: ReactNode; hint?: ReactNode
   return (
     <div className="flex items-center justify-between gap-4">
       <div className="min-w-0">
-        <p className="text-[14px] text-ink">{label}</p>
-        {hint && <p className="text-[13px] text-ink-3">{hint}</p>}
+        <p className="text-body text-ink">{label}</p>
+        {hint && <p className="text-small text-ink-3">{hint}</p>}
       </div>
       {action}
     </div>
@@ -90,48 +91,36 @@ export function SettingsPage({
 
   return (
     <div className="fade-in">
-      <h1 className="text-[24px] leading-tight font-semibold tracking-[-0.012em] text-ink">{t.settings}</h1>
+      <h1 className="text-display leading-tight font-semibold tracking-[-0.012em] text-ink">{t.settings}</h1>
       {info.platform === 'macos' && <InlineNote className="mt-3">{t.macPreview}</InlineNote>}
       {error && <ActionNotice plain className="mt-4" error={error} version={label} onDismiss={() => setError(null)} />}
 
       {/* This version: a card of its own, headed by the version itself, so it reads apart from the app-wide settings below. */}
-      <section aria-labelledby="settings-version" className="mt-6 overflow-hidden rounded-[var(--radius-card)] border border-line bg-surface">
+      <section aria-labelledby="settings-version" className="mt-6 overflow-hidden rounded-card border border-line bg-surface">
         <div className="flex items-center gap-3.5 border-b border-line px-4 py-3.5">
-          <VersionIcon code={version.code} size={28} />
+          <VersionIcon code={version.code} size={24} />
           <div className="min-w-0 flex-1">
-            <h2 id="settings-version" className="text-[15px] leading-[22px] font-semibold text-ink">
+            <h2 id="settings-version" className="text-title font-semibold text-ink">
               {label}
             </h2>
-            {mainName && <p className="text-[13px] text-ink-2">{t.mainIs(mainName)}</p>}
+            {mainName && <p className="text-small text-ink-2">{t.mainIs(mainName)}</p>}
           </div>
-          <Button size="sm" icon={<UserRoundCog size={15} />} disabled={!canChange} onClick={onChangeMain}>
+          <Button size="sm" disabled={!canChange} onClick={onChangeMain}>
             {t.changeMain}
           </Button>
         </div>
         <div className="px-4 py-3.5">
-          <p className="text-[13px] leading-5 text-ink-2">{t.alwaysLinked}</p>
+          <p className="text-small leading-5 text-ink-2">{t.alwaysLinked}</p>
         </div>
       </section>
 
       {/* One value for every version (Settings.link), so it never sits inside one version's card (IMPROVEMENTS 1.5). */}
       <section aria-labelledby="settings-copies" className="mt-9">
-        <h2 id="settings-copies" className="mb-2 text-[13px] font-semibold text-ink-2">
+        <h2 id="settings-copies" className="mb-2 text-small font-medium text-ink-2">
           {t.copiesHeading}
         </h2>
-        <div className="rounded-[var(--radius-card)] border border-line bg-surface px-4 py-3.5">
-          <div className="grid grid-cols-2 gap-x-8 gap-y-3">
-            {(['gameSettings', 'chatWindows'] as const).map((thing) => (
-              <Switch
-                key={thing}
-                label={thingLabel[thing]}
-                hint={thingHint[thing]}
-                checked={settings.link[thing]}
-                onChange={(on) => void save(() => setSettings({ ...settings, link: { ...settings.link, [thing]: on } }))}
-              />
-            ))}
-          </div>
-          <p className="mt-3 text-[13px] text-ink-3">{t.copiesHint}</p>
-        </div>
+        <p className="mb-3 max-w-[64ch] text-small text-ink-3">{t.copiesHint}</p>
+        <CopySwitches link={settings.link} onChange={(thing, on) => void save(() => setSettings({ ...settings, link: { ...settings.link, [thing]: on } }))} />
       </section>
 
       <Group title={t.groupLinkstone} id="settings-app">

@@ -21,7 +21,7 @@ export function StatusDot({ dot, hollow, className = '' }: { dot: Dot; hollow?: 
   return (
     <span aria-hidden="true" className={`relative inline-flex h-2 w-2 shrink-0 ${className}`}>
       <span
-        className={`h-2 w-2 rounded-full transition-colors duration-200 ${dot ? dotFill[dot] : 'border border-ink-3'}`}
+        className={`status-dot h-2 w-2 rounded-full transition-colors duration-200 ${dot ? dotFill[dot] : 'border border-ink-3'}`}
       />
       {ripple > 0 && dot && (
         <span
@@ -62,11 +62,11 @@ export function StatusLabel({
   const dot: Dot = c === 'bad' ? 'bad' : c === 'warn' ? 'warn' : null;
   return (
     <span className={`flex min-w-0 flex-col ${align === 'right' ? 'items-end text-right' : 'items-start'}`}>
-      <span className={`inline-flex items-center gap-2 text-[13px] leading-5 font-medium whitespace-nowrap ${textClass[status]}`}>
+      <span className={`inline-flex items-center gap-2 text-small leading-5 font-medium whitespace-nowrap ${textClass[status]}`}>
         <StatusDot dot={dot} hollow={status === 'notLinked'} />
         {statusText[status]}
       </span>
-      {reason && <span className="text-[12px] leading-4 text-ink-3">{reason}</span>}
+      {reason && <span className="text-caption leading-4 text-ink-3">{reason}</span>}
     </span>
   );
 }

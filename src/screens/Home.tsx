@@ -8,7 +8,7 @@ import { toUiError } from '../logic/failure';
 import { useApp } from '../state/app';
 import { AppMark } from '../components/AppMark';
 import { Button, TextButton } from '../components/Button';
-import { Notice } from '../components/Notice';
+import { InfoCard } from '../components/Notice';
 import { StatusDot, StatusLabel } from '../components/Status';
 import { VersionIcon } from '../components/VersionIcon';
 import { AccountRowText } from '../components/Account';
@@ -68,7 +68,7 @@ export function Shell({
       <main className="flex min-w-0 flex-1 flex-col">
         {!showRail && (
           <div className="flex h-14 shrink-0 items-center justify-between px-8 max-[940px]:px-6">
-            <button type="button" className="press rounded-md" onClick={() => onSection('version')} aria-label={labelOf(scan.versions[0])}>
+            <button type="button" className="press rounded-sm" onClick={() => onSection('version')} aria-label={labelOf(scan.versions[0])}>
               <AppMark />
             </button>
             <nav className="flex items-center gap-1">
@@ -83,26 +83,20 @@ export function Shell({
         )}
         <div className="min-h-0 flex-1 overflow-y-auto" data-scroll-body>
           <div className={`mx-auto w-full max-w-[760px] px-8 pb-10 max-[940px]:px-6 ${showRail ? 'pt-7' : 'pt-2'}`}>
-            {banners.length > 0 && (
-              <div className="mb-6 flex flex-col gap-2">
-                {banners.map((b) => (
-                  <div key={b.id} className="rise-in">
-                    <Notice
-                      tone={b.tone}
-                      live
-                      actions={
-                        b.dismissible ? (
-                          <Button size="sm" variant="quiet" onClick={() => onDismissBanner(b.id)}>
-                            {t.gotIt}
-                          </Button>
-                        ) : undefined
-                      }
-                    >
-                      {b.text}
-                    </Notice>
-                  </div>
-                ))}
-              </div>
+            {/* On a version's page the notices sit under its title (POLISH 4.14); elsewhere, here. */}
+            {section !== 'version' && banners[0] && (
+              <InfoCard
+                className="mb-6"
+                actions={
+                  banners[0].dismissible ? (
+                    <Button size="sm" variant="quiet" onClick={() => onDismissBanner(banners[0].id)}>
+                      {t.gotIt}
+                    </Button>
+                  ) : undefined
+                }
+              >
+                {banners[0].text}
+              </InfoCard>
             )}
             {children}
           </div>
@@ -118,7 +112,7 @@ function TopLink({ active, icon, children, onClick }: { active: boolean; icon: R
       type="button"
       aria-current={active ? 'page' : undefined}
       onClick={onClick}
-      className={`press flex h-8 items-center gap-2 rounded-[var(--radius-control)] px-3 text-[13px] ${active ? 'bg-raised text-ink' : 'text-ink-2 hover:bg-hover hover:text-ink'}`}
+      className={`press flex h-8 items-center gap-2 rounded-control px-3 text-small ${active ? 'bg-raised text-ink' : 'text-ink-2 hover:bg-hover hover:text-ink'}`}
     >
       <span aria-hidden="true">{icon}</span>
       {children}
@@ -142,9 +136,9 @@ function Rail({
   onSection: (s: Section) => void;
 }) {
   const items = railItems(versions);
-  const pill = <motion.span layoutId="rail-selection" transition={tr.move} className="absolute inset-0 -z-10 rounded-[var(--radius-control)] bg-raised" />;
+  const pill = <motion.span layoutId="rail-selection" transition={tr.move} className="absolute inset-0 -z-10 rounded-control bg-raised" />;
   const item = (active: boolean) =>
-    `press relative isolate flex w-full items-center gap-3 rounded-[var(--radius-control)] px-2.5 text-left ${active ? 'text-ink' : 'text-ink-2 hover:bg-hover hover:text-ink'}`;
+    `press relative isolate flex w-full items-center gap-3 rounded-control px-2.5 text-left ${active ? 'text-ink' : 'text-ink-2 hover:bg-hover hover:text-ink'}`;
   return (
     <nav aria-label={t.versions} className="flex w-[260px] shrink-0 flex-col border-r border-line bg-rail max-[940px]:w-[236px]">
       <div className="flex h-14 shrink-0 items-center px-5">
@@ -165,9 +159,9 @@ function Rail({
                 title={dot ? t.railNeeds(labelOf(v), card.sentence) : undefined}
               >
                 {active && pill}
-                <VersionIcon code={v.code} size={child ? 24 : 28} />
+                <VersionIcon code={v.code} size={child ? 20 : 24} />
                 {/* Long names wrap to a second line under themselves, never under the icon (FLOW 3.1). */}
-                <span className={`min-w-0 flex-1 leading-[18px] font-medium ${child ? 'text-[13px]' : 'text-[14px]'}`}>{labelOf(v)}</span>
+                <span className={`min-w-0 flex-1 leading-[18px] font-medium ${child ? 'text-small' : 'text-body'}`}>{labelOf(v)}</span>
                 <span className="flex w-2 shrink-0 justify-center">
                   <StatusDot dot={dot} />
                 </span>
@@ -179,14 +173,14 @@ function Rail({
       </ul>
       <div className="flex shrink-0 flex-col gap-0.5 border-t border-line px-2.5 py-2.5">
         {(['history', 'settings'] as const).map((s) => (
-          <button key={s} type="button" aria-current={section === s ? 'page' : undefined} onClick={() => onSection(s)} className={`${item(section === s)} h-9`}>
+          <button key={s} type="button" aria-current={section === s ? 'page' : undefined} onClick={() => onSection(s)} className={`${item(section === s)} min-h-9 py-1.5`}>
             {section === s && pill}
-            {s === 'history' ? <HistoryIcon size={16} aria-hidden="true" /> : <SettingsIcon size={16} aria-hidden="true" />}
-            <span className="text-[14px]">{s === 'history' ? t.history : t.settings}</span>
+            {s === 'history' ? <HistoryIcon size={16} strokeWidth={1.75} aria-hidden="true" /> : <SettingsIcon size={16} strokeWidth={1.75} aria-hidden="true" />}
+            <span className="text-body">{s === 'history' ? t.history : t.settings}</span>
           </button>
         ))}
         {hidden > 0 && (
-          <button type="button" onClick={() => onSection('settings')} className="press link-button mt-1 self-start rounded-sm px-2.5 py-1 text-[12px] text-ink-3 hover:text-ink-2">
+          <button type="button" onClick={() => onSection('settings')} className="press link-button mt-1 self-start rounded-sm px-2.5 py-1 text-caption text-ink-3 hover:text-ink-2">
             {t.oldInstallsHidden(hidden)}
           </button>
         )}
@@ -211,26 +205,16 @@ const toneBorder: Record<Tone, string> = {
   info: 'border-line',
 };
 
-/** The rows of one part of the list, with login headings only when more than one login is present. */
+/** One list group: rows divided by lines (POLISH 4.9). */
 function AccountList({ accounts, render }: { accounts: AccountView[]; render: (a: AccountView) => ReactNode }) {
-  const groups = groupAccounts(accounts);
   return (
-    <div className="overflow-hidden rounded-[var(--radius-card)] border border-line">
-      {groups.map((g, gi) => (
-        <div key={g.key}>
-          {groups.length > 1 && (
-            <div className={`bg-canvas px-4 pt-2.5 pb-1.5 text-[12px] font-semibold text-ink-3 ${gi > 0 ? 'border-t border-line' : ''}`}>{g.title}</div>
-          )}
-          <ul>
-            {g.items.map((a, i) => (
-              <li key={a.id} className={i > 0 || groups.length > 1 ? 'border-t border-line' : ''}>
-                {render(a)}
-              </li>
-            ))}
-          </ul>
-        </div>
+    <ul className="overflow-hidden rounded-card border border-line">
+      {accounts.map((a, i) => (
+        <li key={a.id} className={i > 0 ? 'border-t border-line' : ''}>
+          {render(a)}
+        </li>
       ))}
-    </div>
+    </ul>
   );
 }
 
@@ -243,7 +227,12 @@ export function VersionPage({
   onStart,
   onHistory,
   autoUnlink,
+  banners = [],
+  onDismissBanner,
 }: {
+  /** App-level notices: shown under the title, after any action card, one at a time (POLISH 4.14). */
+  banners?: Banner[];
+  onDismissBanner?: (id: string) => void;
   /** Runs an unlink (or the undo behind "put back what it had before linking"). */
   onStart: (job: Job) => void;
   /** "History for Retail": the combined History with this version's filter chosen. */
@@ -266,7 +255,7 @@ export function VersionPage({
   const [open, setOpen] = useState<string | null>(openAccount ?? null);
   const [busy, setBusy] = useState<CardAction | null>(null);
   const [checking, setChecking] = useState(false);
-  // The unlink dialog: one account's id, or 'all'.
+  // The unlink dialog: one account's id, 'pick' to choose one first, or 'all'.
   const [unlinking, setUnlinking] = useState<string | null>(autoUnlink ?? null);
 
   const [readError, setReadError] = useState<UiError | null>(null);
@@ -294,7 +283,7 @@ export function VersionPage({
         {summary && (
           <header className="flex items-center gap-4">
             <VersionIcon code={summary.code} size={40} />
-            <h1 className="text-[20px] leading-tight font-semibold tracking-[-0.01em] text-ink">{labelOf(summary)}</h1>
+            <h1 className="text-display leading-tight font-semibold tracking-[-0.012em] text-ink">{labelOf(summary)}</h1>
           </header>
         )}
         <ReadFailed className="mt-5" what={t.readWhat.version} error={readError} onRetry={load} />
@@ -317,8 +306,6 @@ export function VersionPage({
   const split = card.detail ? null : splitHeadline(card.sentence);
   const head = split ? split.head : card.sentence;
   const rest = split ? split.rest : card.detail;
-  // Buttons sit at the card's right; under the message, at its right, when the message runs long or has a how-to.
-  const stacked = !!card.how || head.length + (rest?.length ?? 0) + (card.meta?.length ?? 0) > (card.secondary ? 90 : 140);
 
   const act = async (action: CardAction, accountId?: string) => {
     setActionError(null);
@@ -368,27 +355,27 @@ export function VersionPage({
       account={a}
       name={nameOf(a.id)}
       status={statusOf(a)}
-      // Before a main is chosen every row would say "Not linked", which the card above already says once.
+      // Before a main is chosen every row would say "Not linked", which the line above already says once.
       quietStatus={detail.main === null && statusOf(a) === 'notLinked'}
       active={open === a.id}
       onOpen={() => setOpen(a.id)}
-      onUnlink={!lookOnlyVersion && detail.main && !a.isMain && linkedOnDisk(a) ? () => setUnlinking(a.id) : undefined}
     />
   );
-
-  return (
-    <div className="fade-in">
-      <header className="flex items-center gap-4">
-        <VersionIcon code={v.code} size={40} />
-        <h1 id="version-title" className="text-[20px] leading-tight font-semibold tracking-[-0.01em] text-ink">
-          {labelOf(v)}
-        </h1>
-      </header>
-
-      {detail.showFoundLinkedNote && detail.main && (
-        <div className="rise-in mt-5 flex items-center gap-3 rounded-[var(--radius-card)] border border-line-strong bg-raised px-4 py-2.5 text-[14px]">
-          <Info size={16} className="shrink-0 text-ink-2" aria-hidden="true" />
-          <span className="min-w-0 flex-1">{t.foundLinked(nameOf(detail.main))}</span>
+  // A box means something to do (POLISH 5.5.1, 4.9): a healthy or idle version with nothing to press
+  // reads as one line under its title.
+  const quietCard = !card.primary && !card.secondary && !card.how && (card.tone === 'linked' || card.tone === 'idle' || card.tone === 'info');
+  const canChangeMain = !!detail.main && !lookOnlyVersion && !lookOnly;
+  const linkedAccounts = detail.accounts.filter((a) => !a.isMain && linkedOnDisk(a));
+  // At most one info card under the title; the newest wins (POLISH 4.14).
+  const infoCard: ReactNode = actionError ? (
+    <ActionNotice key={noticeKey} error={actionError} version={labelOf(v)} onDismiss={() => setActionError(null)} onHistory={() => onAction('history', detail)} />
+  ) : lookOnly && !previewSeen && card.primary && CHANGES_GAME.has(card.primary.action) ? (
+    // The look-only build: the change button is absent (nothing that cannot work looks pressable); this says why.
+    <ActionNotice error={{ code: 'notAvailableYet' }} onDismiss={() => setPreviewSeen(true)} />
+  ) : detail.showFoundLinkedNote && detail.main ? (
+    <InfoCard
+      actions={
+        <>
           {/* Another tool linked only the addon settings: the review can bring the rest into line (IMPROVEMENTS 1.8). */}
           <Button size="sm" onClick={() => void act('reviewLinked')}>
             {t.reviewLinked}
@@ -403,106 +390,118 @@ export function VersionPage({
           >
             {t.gotIt}
           </Button>
-        </div>
-      )}
+        </>
+      }
+    >
+      {t.foundLinkedShort}
+    </InfoCard>
+  ) : banners[0] ? (
+    <InfoCard actions={banners[0].dismissible ? <Button size="sm" variant="quiet" onClick={() => onDismissBanner?.(banners[0].id)}>{t.gotIt}</Button> : undefined}>
+      {banners[0].text}
+    </InfoCard>
+  ) : null;
 
-      {attention.length > 0 && (
-        <AttentionNotice className="mt-5" items={attention} nameOf={(id) => names.get(id) ?? ''} onDismiss={onDismissAttention} />
-      )}
+  return (
+    <div className="fade-in">
+      <header className="flex items-center gap-3">
+        <VersionIcon code={v.code} size={32} />
+        <h1 id="version-title" className="text-display font-semibold tracking-[-0.012em] text-ink">
+          {labelOf(v)}
+        </h1>
+      </header>
 
-      <section aria-labelledby="version-title" className={`mt-5 rounded-[var(--radius-card)] border bg-surface ${toneBorder[card.tone]}`}>
-        <div className={`flex gap-x-6 gap-y-4 px-5 py-4 ${stacked ? 'flex-col' : 'items-center'}`}>
-          <div className="flex min-w-0 flex-1 items-start gap-3.5">
-            <span className="shrink-0 pt-px" aria-hidden="true">
-              {toneIcon[card.tone]}
-            </span>
-            <div className="min-w-0 flex-1" role="status">
-              <p className="text-[15px] leading-[22px] font-medium text-ink">{head}</p>
-              {rest && <p className="mt-1 max-w-[64ch] text-[14px] leading-[21px] text-ink-2">{rest}</p>}
-              {card.meta && (
-                <p className="mt-1 flex flex-wrap items-center gap-x-2 text-[13px] leading-5 text-ink-2">
-                  {checking ? (
-                    <span className="fade-in inline-flex items-center gap-1.5">
-                      <Spinner size={12} />
-                      {t.checking}
-                    </span>
-                  ) : (
-                    <span>{card.meta}</span>
-                  )}
-                  {card.checkAgain && !checking && (
-                    <>
-                      <span className="text-ink-3" aria-hidden="true">
-                        ·
-                      </span>
-                      <TextButton onClick={() => void act('checkAgain')}>{t.checkAgain}</TextButton>
-                    </>
-                  )}
-                </p>
+      {quietCard && (
+        // The healthy summary: one line, no box (POLISH 5.5.1).
+        <p role="status" className="mt-2 flex flex-wrap items-center gap-x-2 text-body text-ink-2">
+          <span className="text-ink">{head}</span>
+          {rest && <span>{rest}</span>}
+          {card.meta && (
+            <>
+              <span className="text-ink-3" aria-hidden="true">
+                ·
+              </span>
+              {checking ? (
+                <span className="fade-in inline-flex items-center gap-1.5">
+                  <Spinner size={12} />
+                  {t.checking}
+                </span>
+              ) : (
+                <span>{card.meta}</span>
               )}
-              {card.how && <p className="mt-2 max-w-[64ch] text-[13px] leading-5 text-ink-2">{card.how}</p>}
-              {/* Update and Fix run in one press: say what the press does, and that it is backed up. */}
-              {card.does && !lookOnly && <p className="mt-1 max-w-[64ch] text-[13px] leading-5 text-ink-2">{card.does}</p>}
-            </div>
-          </div>
-          {(card.primary || card.secondary) && (
-            <div className="flex shrink-0 items-center justify-end gap-2">
-              {card.secondary &&
-                (card.secondary.action === 'copyReport' ? (
-                  <CopyReportButton size="md" />
-                ) : (
-                  <Button busy={busy === card.secondary.action} onClick={() => void act(card.secondary!.action)}>
-                    {card.secondary.label}
-                  </Button>
-                ))}
-              {card.primary &&
-                (card.primary.action === 'copyReport' ? (
-                  <CopyReportButton size="md" variant="primary" />
-                ) : (
-                  <Button variant="primary" busy={busy === card.primary.action} onClick={() => void act(card.primary!.action)}>
-                    {card.primary.label}
-                  </Button>
-                ))}
-            </div>
+            </>
           )}
-        </div>
-      </section>
+          {card.checkAgain && !checking && (
+            <>
+              <span className="text-ink-3" aria-hidden="true">
+                ·
+              </span>
+              <TextButton onClick={() => void act('checkAgain')}>{t.checkAgain}</TextButton>
+            </>
+          )}
+        </p>
+      )}
 
-      {readError && <ReadFailed quiet className="mt-3" what={t.readWhat.version} error={readError} onRetry={load} />}
-      {/* Up front where the card's button would change the game, so nobody presses it to find out. */}
-      {!actionError && lookOnly && !previewSeen && card.primary && CHANGES_GAME.has(card.primary.action) && (
-        <ActionNotice className="mt-3" error={{ code: 'notAvailableYet' }} onDismiss={() => setPreviewSeen(true)} />
-      )}
-      {actionError && (
-        <ActionNotice
-          key={noticeKey}
-          className="mt-3"
-          error={actionError}
-          version={labelOf(v)}
-          onDismiss={() => setActionError(null)}
-          onHistory={() => onAction('history', detail)}
-        />
-      )}
+      {/* Under the title, in one order: the action card, what Linkstone found, then at most one info card. */}
+      <div className="mt-6 flex flex-col gap-3 empty:hidden">
+        {!quietCard && (
+          <section aria-labelledby="version-title" className={`rounded-card border bg-surface px-5 py-4 ${toneBorder[card.tone]}`}>
+            <div className="flex min-w-0 items-start gap-3">
+              <span className="shrink-0 pt-[3px]" aria-hidden="true">
+                {toneIcon[card.tone]}
+              </span>
+              <div className="min-w-0 flex-1" role="status">
+                <p className="text-title font-semibold text-ink">{head}</p>
+                {rest && <p className="mt-1 max-w-[64ch] text-body text-ink-2">{rest}</p>}
+                {card.meta && <p className="mt-1 max-w-[64ch] text-body text-ink-2">{card.meta}</p>}
+                {card.how && <p className="mt-2 max-w-[64ch] text-small text-ink-2">{card.how}</p>}
+                {/* Update and Fix run in one press: say what the press does, and that it is backed up. */}
+                {card.does && !lookOnly && <p className="mt-2 max-w-[64ch] text-small text-ink-2">{card.does}</p>}
+              </div>
+            </div>
+            {(card.secondary || (card.primary && !(lookOnly && CHANGES_GAME.has(card.primary.action)))) && (
+              // Actions always bottom right, in their own row (POLISH 4.9).
+              <div className="mt-4 flex items-center justify-end gap-2">
+                {card.secondary &&
+                  (card.secondary.action === 'copyReport' ? (
+                    <CopyReportButton size="md" />
+                  ) : (
+                    <Button busy={busy === card.secondary.action} onClick={() => void act(card.secondary!.action)}>
+                      {card.secondary.label}
+                    </Button>
+                  ))}
+                {card.primary &&
+                  (card.primary.action === 'copyReport' ? (
+                    <CopyReportButton size="md" variant="primary" />
+                  ) : lookOnly && CHANGES_GAME.has(card.primary.action) ? null : (
+                    <Button variant="primary" busy={busy === card.primary.action} onClick={() => void act(card.primary!.action)}>
+                      {card.primary.label}
+                    </Button>
+                  ))}
+              </div>
+            )}
+          </section>
+        )}
+        {attention.length > 0 && <AttentionNotice items={attention} nameOf={(id) => names.get(id) ?? ''} onDismiss={onDismissAttention} />}
+        {readError && <ReadFailed quiet what={t.readWhat.version} error={readError} onRetry={load} />}
+        {infoCard}
+      </div>
 
       {detail.accounts.length > 0 && (
-        <div className="mt-8 flex flex-col gap-7">
+        <div className="mt-8 flex flex-col gap-8">
           {main.length > 0 && (
             <section aria-label={t.sectionMain}>
-              <h2 className="mb-2 text-[13px] font-semibold text-ink-2">{t.sectionMain}</h2>
+              <div className="mb-2 flex items-baseline justify-between">
+                <h2 className="text-small font-medium text-ink-2">{t.sectionMain}</h2>
+                {/* Change main where the main is (POLISH 8.3). */}
+                {canChangeMain && <TextButton onClick={() => void act('changeMain')}>{t.changeShort}</TextButton>}
+              </div>
               <AccountList accounts={main} render={row} />
             </section>
           )}
-          {linked.length > 0 && (
-            <section aria-label={t.sectionLinked}>
-              <h2 className="mb-2 text-[13px] font-semibold text-ink-2">{t.sectionLinked}</h2>
-              <AccountList accounts={linked} render={row} />
-            </section>
-          )}
+          {linked.length > 0 && <AccountSections label={t.sectionLinked} accounts={linked} render={row} />}
           {notLinked.length > 0 &&
             (detail.main === null ? (
-              <section aria-label={t.sectionAccounts}>
-                <h2 className="mb-2 text-[13px] font-semibold text-ink-2">{t.sectionAccounts}</h2>
-                <AccountList accounts={notLinked} render={row} />
-              </section>
+              <AccountSections label={t.sectionAccounts} accounts={notLinked} render={row} />
             ) : (
               <Expander key={versionId} label={t.sectionNotLinked(notLinked.length)} defaultOpen={needsUser}>
                 <div className="pt-2">
@@ -513,21 +512,20 @@ export function VersionPage({
         </div>
       )}
 
-      {/* Unlinking lives with the version (the owner's review): quiet, at the bottom, never red. */}
-      {detail.main && linkedOthers > 0 && !lookOnlyVersion && (
-        <section aria-labelledby="unlink-heading" className="mt-10 border-t border-line pt-5">
-          <h2 id="unlink-heading" className="mb-2 text-[13px] font-semibold text-ink-2">
+      {/* Unlinking lives with the version, found by its word (POLISH 8.1): two quiet rows, never red. */}
+      {detail.main && linkedOthers > 0 && !lookOnlyVersion && !lookOnly && (
+        <section aria-labelledby="unlink-heading" className="mt-8">
+          <h2 id="unlink-heading" className="mb-2 text-small font-medium text-ink-2">
             {t.unlinkHeading}
           </h2>
-          <div className="flex items-center gap-4 rounded-[var(--radius-card)] border border-line bg-surface px-4 py-3">
-            <div className="min-w-0 flex-1">
-              <p className="text-[14px] text-ink">{t.unlinkAll}</p>
-              <p className="text-[13px] text-ink-3">{t.unlinkAllHint(labelOf(v))}</p>
-            </div>
-            <Button size="sm" onClick={() => setUnlinking('all')}>
-              {t.unlinkAll}
-            </Button>
-          </div>
+          <ul className="overflow-hidden rounded-card border border-line bg-surface">
+            <li>
+              <QuietRow label={t.unlinkOne} hint={t.unlinkOneHint} onClick={() => setUnlinking(linkedAccounts.length === 1 ? linkedAccounts[0].id : 'pick')} />
+            </li>
+            <li className="border-t border-line">
+              <QuietRow label={t.unlinkAll} hint={t.unlinkAllHint(labelOf(v))} onClick={() => setUnlinking('all')} />
+            </li>
+          </ul>
         </section>
       )}
 
@@ -538,7 +536,8 @@ export function VersionPage({
       {unlinking && (
         <UnlinkDialog
           detail={detail}
-          accountId={unlinking === 'all' ? undefined : unlinking}
+          accountId={unlinking === 'all' || unlinking === 'pick' ? undefined : unlinking}
+          choose={unlinking === 'pick'}
           nameOf={nameOf}
           onClose={() => setUnlinking(null)}
           onStart={(job) => {
@@ -558,6 +557,8 @@ export function VersionPage({
           detail={detail}
           onAction={(action) => act(action, opened.id)}
           onUnlink={() => setUnlinking(opened.id)}
+          onLink={() => void act('linkOne', opened.id)}
+          onChangeMain={canChangeMain ? () => void act('changeMain') : undefined}
           onClose={() => setOpen(null)}
           onChanged={async () => {
             await refreshScan();
@@ -574,6 +575,35 @@ function splitHeadline(sentence: string): { head: string; rest?: string } {
   return m ? { head: m[1], rest: m[2] } : { head: sentence.replace(/\.$/, '') };
 }
 
+/** A part of the list; with more than one Battle.net login, one labelled list group per login (POLISH 5.5.8). */
+function AccountSections({ label, accounts, render }: { label: string; accounts: AccountView[]; render: (a: AccountView) => ReactNode }) {
+  const groups = groupAccounts(accounts);
+  return (
+    <section aria-label={label} className="flex flex-col gap-6">
+      {groups.map((g, i) => (
+        <div key={g.key}>
+          <h2 className="mb-2 text-small font-medium text-ink-2">{groups.length > 1 ? (i === 0 ? `${label} · ${g.title}` : g.title) : label}</h2>
+          <AccountList accounts={g.items} render={render} />
+        </div>
+      ))}
+    </section>
+  );
+}
+
+/** A row that opens something quiet: label and hint, chevron, no fill until hovered (the Unlink section). */
+function QuietRow({ label, hint, onClick }: { label: string; hint: string; onClick: () => void }) {
+  return (
+    <button type="button" onClick={onClick} className="row-focus group flex min-h-14 w-full items-center gap-4 px-4 py-2.5 text-left transition-colors hover:bg-hover active:bg-press">
+      <span className="min-w-0 flex-1">
+        <span className="block text-body font-medium text-ink">{label}</span>
+        <span className="block text-small text-ink-3">{hint}</span>
+      </span>
+      <ChevronRight size={16} strokeWidth={1.75} className="nudge shrink-0 text-ink-3 group-hover:text-ink-2" aria-hidden="true" />
+    </button>
+  );
+}
+
+/** The list row (POLISH 4.10): one account line, status column at the right on the title line, chevron. */
 function AccountRow({
   account,
   name,
@@ -581,7 +611,6 @@ function AccountRow({
   quietStatus,
   active,
   onOpen,
-  onUnlink,
 }: {
   account: AccountView;
   name: string;
@@ -589,39 +618,24 @@ function AccountRow({
   quietStatus?: boolean;
   active: boolean;
   onOpen: () => void;
-  /** A linked account: a quiet "Unlink" where the row's actions live, shown on hover and keyboard focus. */
-  onUnlink?: () => void;
 }) {
   const { now } = useApp();
   const reason = account.reason && (status === 'notLinked' || status === 'needsFixing') ? reasonText[account.reason] : null;
   return (
-    <div className="group/row relative">
-      <button
-        type="button"
-        onClick={onOpen}
-        aria-haspopup="dialog"
-        className={`group press flex ${isEmptyAccount(account) && !reason ? 'h-11' : 'h-14'} w-full items-center gap-4 px-4 text-left active:bg-press ${active ? 'bg-hover' : 'bg-surface hover:bg-hover'} ${account.isNew ? 'highlight' : ''}`}
-      >
-        <AccountRowText account={account} name={name} now={now()} />
-        {onUnlink && <span className="w-[64px] shrink-0" aria-hidden="true" />}
-        {!(quietStatus && !reason) && (
-          <span className="flex max-w-[45%] shrink-0 justify-end">
-            <StatusLabel status={status} reason={reason} />
-          </span>
-        )}
-        <ChevronRight size={16} className="nudge shrink-0 text-ink-3 group-hover:text-ink-2" aria-hidden="true" />
-      </button>
-      {onUnlink && (
-        <Button
-          size="sm"
-          variant="quiet"
-          aria-label={`${t.unlinkAction} ${name}`}
-          onClick={onUnlink}
-          className="absolute top-1/2 right-[112px] -translate-y-1/2 opacity-0 transition-opacity group-hover/row:opacity-100 focus-visible:opacity-100"
-        >
-          {t.unlinkAction}
-        </Button>
+    <button
+      type="button"
+      onClick={onOpen}
+      aria-haspopup="dialog"
+      className={`row-focus group flex ${isEmptyAccount(account) && !reason ? 'min-h-11' : 'min-h-14'} w-full items-center gap-4 px-4 py-2.5 text-left transition-colors active:bg-press ${active ? 'bg-hover' : 'bg-surface hover:bg-hover'} ${account.isNew ? 'highlight' : ''}`}
+    >
+      <AccountRowText account={account} name={name} now={now()} />
+      {!(quietStatus && !reason) && (
+        // A fixed column, so the words line up down a list (POLISH 4.19).
+        <span className="flex w-32 shrink-0 justify-end">
+          <StatusLabel status={status} reason={reason} />
+        </span>
       )}
-    </div>
+      <ChevronRight size={16} strokeWidth={1.75} className="nudge shrink-0 text-ink-3 group-hover:text-ink-2" aria-hidden="true" />
+    </button>
   );
 }

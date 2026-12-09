@@ -20,12 +20,15 @@ const OUT = '.dev/screenshots';
 const SIZES = [
   { w: 980, h: 680, dir: OUT },
   { w: 860, h: 600, dir: `${OUT}/860` },
-].filter((s) => !process.env.SHOT_SIZES || process.env.SHOT_SIZES.split(',').includes(String(s.w)));
+  // Text at 150 percent at the small window: Windows' text-size setting scales the page, so the
+  // layout has 860 / 1.5 by 600 / 1.5 CSS pixels (POLISH 2.13, 9).
+  { w: 860, h: 600, scale: 1.5, dir: `${OUT}/860-150`, key: '150' },
+].filter((s) => !process.env.SHOT_SIZES || process.env.SHOT_SIZES.split(',').includes(s.key ?? String(s.w)));
 
-/** [file name, query, milliseconds to let the page run before capturing] */
+/** [file name, query, milliseconds to let the page run before capturing, buttons to press by their text?] */
 const shots = [
   // First open
-  ['01-starting', 'scenario=firstRun', 300],
+  ['01-starting', 'scenario=firstRun', 700],
   ['02-looking', 'scenario=firstRun', 1000],
   ['03-pick-main', 'scenario=firstRun&screen=pick', 2400],
   ['04-pick-already-linked', 'scenario=alreadyLinkedMain&screen=pick', 1500],
@@ -144,6 +147,18 @@ const shots = [
   ['94-all-unlinked', 'scenario=allUnlinked', 1500],
   ['94-unlink-backup-gone', 'scenario=backupMissing&screen=unlink&account=314159265%232', 1800],
   ['94-close-held', 'scenario=patchUnlinked&screen=working&closeHeld=900', 1600],
+  // The polish pass: copy switches, the reset question, backup, unlink one
+  ['98-reset-question', 'scenario=mainLooksReset', 1500, ['Update 3 accounts']],
+  ['98-whats-copied', 'scenario=firstRun&screen=review', 2000, ["What's copied"]],
+  ['98-unlink-pick', 'scenario=linked', 1500, ['Unlink one account']],
+  ['98-details-linked', 'scenario=linked&screen=details&account=314159265%232', 1800],
+  ['98-backup-running', 'scenario=backupSlow&screen=history', 1500, ['Back up everything now']],
+  ['98-backup-done', 'scenario=linked&screen=history', 1500, ['Back up everything now']],
+  ['98-backup-stopped', 'scenario=backupStopped&screen=history', 1500, ['Back up everything now']],
+  ['98-backup-refused', 'scenario=backupInsideGame&screen=history', 1500, ['Back up everything now']],
+  ['98-review-backup', 'scenario=firstRun&screen=review', 2000, ['Back up everything first']],
+  ['98-mac-zip', 'scenario=runFromZipMac', 1500],
+  ['98-roster-era', 'scenario=allVersions&version=wow_classic_era', 1500],
   ...[
     'safeMode', 'otherWindowsUser', 'movedByAnotherTool', 'restorePointsMoved', 'otherWindow', 'historyDamaged', 'newerHistory',
     'programFiles', 'mainKeptOutside', 'mainFolderMissing', 'twoMains', 'unsupportedDrive', 'cloudFolder', 'waitingToTidy',
@@ -233,16 +248,23 @@ await send('Page.navigate', { url: `${BASE}?scenario=linked&shots=1` });
 await sleep(4000);
 let count = 0;
 for (const size of SIZES) {
-  await send('Emulation.setDeviceMetricsOverride', { width: size.w, height: size.h, deviceScaleFactor: 1, mobile: false });
+  const scale = size.scale ?? 1;
+  await send('Emulation.setDeviceMetricsOverride', { width: Math.round(size.w / scale), height: Math.round(size.h / scale), deviceScaleFactor: scale, mobile: false });
   // Still screens are captured with reduced motion so no frame is caught mid-animation (MOTION.md 8).
   await motion(true);
-  for (const [name, query, budget] of shots) {
+  for (const [name, query, budget, press] of shots) {
     if (filter && !name.includes(filter)) continue;
     await send('Page.navigate', { url: `${BASE}?${query}&shots=1` });
     await sleep(budget);
+    for (const label of press ?? []) {
+      await send('Runtime.evaluate', {
+        expression: `[...document.querySelectorAll('button')].find((b) => b.textContent.trim().startsWith(${JSON.stringify(label)}))?.click()`,
+      });
+      await sleep(900);
+    }
     const ok = await capture(`${size.dir}/${name}.png`);
     count += ok ? 1 : 0;
-    console.log(`${ok ? 'ok  ' : 'FAIL'} ${size.w} ${name}`);
+    console.log(`${ok ? 'ok  ' : 'FAIL'} ${size.key ?? size.w} ${name}`);
   }
   if (size.w !== 980) continue;
   for (const [prefix, query, moments, reduce] of sequences) {

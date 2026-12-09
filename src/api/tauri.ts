@@ -39,6 +39,7 @@ export class TauriBackend implements Backend {
     call('undo', { ...(accounts?.length ? { ...rest, accounts } : rest), onProgress: channel(onProgress) });
   backupEverything: Backend['backupEverything'] = (req, onProgress) =>
     call('backup_everything', { ...req, onProgress: channel(onProgress) });
+  cancelBackup: Backend['cancelBackup'] = () => call('cancel_backup');
   getSettings: Backend['getSettings'] = () => call('get_settings');
   setSettings: Backend['setSettings'] = (settings) => call('set_settings', { settings });
   // The Rust side reads a missing nickname as "leave it" and a blank one as "clear it";

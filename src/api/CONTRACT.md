@@ -23,7 +23,7 @@ Conventions:
   `preview_undo`, `undo`) with `UiError { code: 'notAvailableYet' }`, and
   `recover_pending` answers an empty report. The build with changes (`lookOnly` false)
   runs them for real. `set_update_notice` answers `notAvailableYet` in both builds for
-  now; `backup_everything` answers `notBuiltYet` in both builds (hide or label the button).
+  now. `backup_everything` works in both builds (it never writes under a game folder).
 - One change at a time across the whole app: a second `apply_plan` or `undo` while one
   runs resolves with `refused: { code: 'busy' }`.
 - The main of record lives with the install: when a version's history names a main, it
@@ -52,7 +52,8 @@ Conventions:
 | `history` | `{ versionId? }` | `HistoryResult` | Newest first. Only finished entries; start-up tidying is not listed. `undoable` is false in the look-only build and once an entry was undone. |
 | `preview_undo` | `{ historyId }` | `UndoPreview` | Changes nothing. |
 | `undo` | `{ historyId, acceptPartial, onProgress }` | `ApplyResult` | Backs up the current state first; writes a `bringBack` entry and sets `undoneBy` on the undone one. |
-| `backup_everything` | `{ versionId, onProgress }` | `{ path?: string, bytes: number }` | The user picks the folder (native dialog in the core). Not built yet: rejects with `notBuiltYet` in every build. |
+| `backup_everything` | `{ versionId, onProgress }` | `BackupResult` | The core opens the folder picker itself; a cancelled picker returns no `path`. Progress as `backupProgress` events. See "Additions: copy switches, reset question, backup" below. |
+| `cancel_backup` | none | `void` | Stops a backup in progress between files; its result then has `cancelled` and `unfinished`. |
 | `get_settings` | none | `Settings` | |
 | `set_settings` | `{ settings: Settings }` | `Settings` | Returns what was saved. |
 | `set_account_prefs` | `{ versionId, accountId, nickname?: string \| null, include?: boolean }` | none | Nickname null or blank clears it; absent leaves it. Tauri cannot tell null from absent, so `tauri.ts` sends null as `""`. |
@@ -72,7 +73,8 @@ Conventions:
 | `versionId` | string | |
 | `kind` | `PlanKind` | |
 | `include` | `AccountId[]` | `link`: the accounts switched on. Others: ignored, may be empty. |
-| `link` | `LinkSet` | The six switches. |
+| `link` | `LinkSet` | The eight switches. |
+| `copyResetMain` | `LinkThing[]?` | Answers to `mainLooksReset`: the things whose main looks wiped that the user chose to copy anyway. Unanswered, such a thing is left out and the rest proceeds. The interface sends it (possibly empty) once it has asked. |
 | `main` | `AccountId?` | `link` during first run: the account picked as main. Applied when the plan runs, not before. |
 | `newMain` | `AccountId?` | `changeMain`. |
 | `winner` | `'current' \| 'newMainsOwn'?` | `changeMain`: whose addon settings every account uses. |
@@ -308,7 +310,7 @@ holder is `fileInUse` without `program`, no permission is `accessDenied`.
 | Type | Fields |
 |---|---|
 | `Settings` | `link: LinkSet`, `showHiddenVersions`, `includeOldAccounts`, `tellMeAfterUpdate`, `updateNoticeOffered` (booleans). |
-| `LinkSet` | One boolean per `LinkThing`: `addonSettings`, `keybinds`, `macros`, `hudLayout`, `gameSettings`, `chatWindows`. Defaults: the first four on. |
+| `LinkSet` | One boolean per `LinkThing`: `addonSettings`, `keybinds`, `macros`, `hudLayout`, `camera`, `nameplates`, `chatOptions`, `gameplayOptions`. Defaults: the first four on, the four settings groups off. Saved `gameSettings` and `chatWindows` are dropped on load. |
 | `RecoveryReport` | `finished`, `rolledBack` (`{versionId, accountId}[]`), `waitingForGame` (`VersionId[]`), `needsAttention` (string[]: account names and the engine's plain steps), `safeMode` (`VersionId[]`), `attention?` (`Attention[]`, as on `ApplyResult`). |
 | `PickFolderResult` | `{ path?: string, result: 'root' \| 'notWow' \| 'cancelled' }`. |
 
@@ -335,6 +337,32 @@ the bindings.
 | Event | Payload | When |
 |---|---|---|
 | `linkstone://close-held` | `{ closesWhenDone: true }` | The user tried to close or quit while `apply_plan` or `undo` runs. The close is held and the app closes by itself when the change ends; the interface shows "Linkstone is finishing a change. It will close when it is done." over the working screen (no question to answer). On Windows a restart or sign-out also waits, with its own reason. |
+
+## Additions: copy switches, reset question, backup (2026-12-09)
+
+As the bindings have them.
+
+| Where | Addition | Meaning |
+|---|---|---|
+| `LinkThing` | `"addonSettings" \| "keybinds" \| "macros" \| "hudLayout" \| "camera" \| "nameplates" \| "chatOptions" \| "gameplayOptions"` | `docs/COPY-OPTIONS.md` section 6. The first four are whole files (addon settings is linking itself and has no switch); the four groups are merged into the account's own game options file and take effect at its next login. Rows and the main-changed card name the actual groups that need updating. |
+| `PlanQuestion` | `{ kind: "mainLooksReset", thing: LinkThing, before: number, now: number }` | The main's file looks wiped (`before` entries then, `now` now). Every such question names a thing the plan is currently leaving out. The interface asks before any plan runs (the review's Link now, and the one-press Update and Fix on Home): "Your main's macros look reset (53 before, none now). Copy them to your other accounts anyway?", with "Skip macros this time" first and default, and "Copy anyway". The answer goes on a rebuilt request as `copyResetMain`. |
+| `AccountPlan` | `settingChanges?: SettingChange[]` where `SettingChange = { group: LinkThing, changed: number, added: number, removed: number }` | Per chosen settings group, how many named settings change, are added or removed. The review shows at most a count in the row's "loses" line ("7 settings change"); no settings browser. |
+| `PlanNote` | `{ kind: "settingsFileRefused", on_main: boolean, reason: string }` | That account's (or with `on_main`, the main's) game options file could not be read as a settings file (`reason`: `tooLarge` or `notAPlainFile`), so its game options were left alone. A quiet line in the row. |
+| `AccountView` | `beforeLinking` | Now filled in the full build; absent in the look-only build, where undo is not available. |
+| `VersionCard` | `{ kind: "notLinked", count: number }` | The main is set and no other account is linked. The interface uses the rows' wording ("No accounts are linked to WoW1", Link accounts), so card and list agree. |
+| `BackupResult` | `{ path?, bytes, files?, filesNotCopied?, linksRecorded?, unfinished?, cancelled? }` | `path` absent: the picker was cancelled (the interface says nothing). `unfinished`: stopped before the end; the folder keeps its "(unfinished)" name and is listed in History. |
+| `ProgressEvent` | `{ kind: "backupProgress", filesDone, filesTotal, bytesDone, bytesTotal }` | Backup progress; the interface shows a thin bar, "1,204 of 3,310 files · 412 MB of 1.3 GB", and Cancel. |
+| `ErrorCode` | `destinationInsideGame`, `destinationNotUsable` (detail `missing`, `notAPlainFolder`, `readOnly`, `unreadable`), `nothingToBackUp` (detail `sourceMissing`, `noSettingsFolder`, `sourceIsLink`) | Backup refusals, each in plain words. `gameRunning` and `notEnoughSpace` (drive, needed, free) also refuse a backup. |
+| `HistoryEntry` | kind `backup` | `savedTo`, a backup state (`ok`, `missing` when the folder is gone, `partial` when unfinished), never undoable, with "Show in File Explorer". |
+
+Where the interface offers it: History's storage area ("Back up everything now", for the
+version chosen in the filter or the one History was opened from), and once, quietly, on the
+review as a link ("Back up everything first"). Mock scenarios: `backupNotCopied`,
+`backupStopped`, `backupSlow`, `backupPickerCancelled`, `backupInsideGame`, `backupNothing`,
+`mainLooksReset`.
+
+Closing while a run only waits for the game to close cancels the wait and closes at once;
+`linkstone://close-held` (and its notice) comes only once an account has started.
 
 ## Status rules (for reference; the interface applies them)
 

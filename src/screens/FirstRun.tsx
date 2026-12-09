@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { CircleAlert, Info } from 'lucide-react';
-import type { AccountPlan, AccountView, Blocker, LinkSet, MainProposal, Plan, UiError, VersionDetail } from '../api/types';
+import { CircleAlert } from 'lucide-react';
+import type { AccountPlan, AccountView, Blocker, BuildPlanRequest, LinkSet, MainProposal, Plan, UiError, VersionDetail } from '../api/types';
+import { ResetQuestion } from '../components/ResetQuestion';
+import { resetQuestions } from '../logic/resetQuestions';
 import { ActionNotice, ReadFailed } from '../components/Failure';
 import { toUiError } from '../logic/failure';
 import { previewPlan } from '../logic/previewPlan';
@@ -9,16 +11,20 @@ import { useApp } from '../state/app';
 import { Footer, FooterNote, FocusedLayout, ScreenTitle, StepFooter, VersionEyebrow } from '../components/Layout';
 import { Button, TextButton } from '../components/Button';
 import { Switch } from '../components/Switch';
+import { CopySwitches } from '../components/CopySwitches';
+import { BackupLink, BackupStatus } from '../components/Backup';
+import { useBackup } from '../logic/useBackup';
+import { BACKUP_BUILT } from '../logic/features';
 import { Expander } from '../components/Expander';
 import { InlineNote } from '../components/Notice';
 import { AccountCard } from '../components/Account';
-import { RadioMark } from '../components/RadioMark';
+import { RadioCard } from '../components/RadioCard';
 import { SafePanel } from '../components/SafePanel';
 import { accountIsOld, compareAccountsByPlay, displayNames } from '../logic/accounts';
 import { losesLine, summaryLine, thingOrder } from '../logic/loses';
 import { groupByLogin } from '../logic/groups';
 import { labelOf } from '../logic/versions';
-import { reasonText, t, thingHint, thingLabel, thingName } from '../text/en';
+import { reasonText, t, thingName } from '../text/en';
 import { tr } from '../ui/motion';
 import type { Job } from './jobs';
 
@@ -211,10 +217,10 @@ function Pick({
     const groups = groupByLogin(list, (a) => a.loginGroup, firstKey);
     return groups.map((g) => (
       <div key={g.key} className="mt-4 first:mt-0">
-        {groups.length > 1 && <h2 className="mb-2 text-[13px] font-semibold text-ink-2">{g.title}</h2>}
+        {groups.length > 1 && <h2 className="mb-2 text-small font-medium text-ink-2">{g.title}</h2>}
         <div className="flex flex-col gap-2">
-          {g.items.map((a, i) => (
-            <PickCard key={a.id} account={a} name={nameOf(a.id)} selected={a.id === picked} onSelect={() => onPick(a.id)} index={i} />
+          {g.items.map((a) => (
+            <PickCard key={a.id} account={a} name={nameOf(a.id)} selected={a.id === picked} onSelect={() => onPick(a.id)} />
           ))}
         </div>
       </div>
@@ -237,28 +243,26 @@ function Pick({
           }
         />
       </StepFooter>
-      {notice && (
-        <div className="rise-in mb-5 flex items-center gap-3 rounded-[var(--radius-card)] border border-line-strong bg-raised px-4 py-2.5 text-[14px]">
-          <Info size={16} className="shrink-0 text-ink-2" aria-hidden="true" />
-          <span className="min-w-0 flex-1">{notice.text}</span>
-          <Button size="sm" variant="quiet" onClick={notice.onDismiss}>
-            {t.gotIt}
-          </Button>
-        </div>
-      )}
-      {previewNote && <ActionNotice className="mb-5" error={{ code: 'notAvailableYet' }} onDismiss={() => setPreviewNote(false)} />}
       <VersionEyebrow code={detail.version.code} label={labelOf(detail.version)} />
       <ScreenTitle>{t.whichMain}</ScreenTitle>
-      <p className="mt-2 max-w-[60ch] text-[15px] leading-relaxed text-ink-2">{t.whichMainIntro}</p>
-      <p className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px] text-ink-2">
+      <p className="mt-2 max-w-[60ch] text-lead text-ink-2">{t.whichMainIntro}</p>
+      {previewNote && <ActionNotice className="mt-4" error={{ code: 'notAvailableYet' }} onDismiss={() => setPreviewNote(false)} />}
+      <p className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1 text-small text-ink-2">
         <span>{t.safetyLine}</span>
         <TextButton onClick={() => setSafe(true)}>{t.isItSafe}</TextButton>
       </p>
+      {/* An interruption that was already put right: one quiet line, not a box above the question (POLISH 6). */}
+      {notice && (
+        <InlineNote className="mt-3">
+          {notice.text}{' '}
+          <TextButton onClick={notice.onDismiss}>{t.gotIt}</TextButton>
+        </InlineNote>
+      )}
 
       <div role="radiogroup" aria-label={t.whichMain} className="mt-6">
         {radios(current)}
         {old.length > 0 && (
-          <Expander className="mt-3" label={t.moreOldAccounts(old.length)} labelClass="text-[13px] text-ink-2">
+          <Expander className="mt-2" label={t.moreOldAccounts(old.length)} labelClass="text-small text-ink-2">
             <div className="pt-2">{radios(old)}</div>
           </Expander>
         )}
@@ -278,33 +282,12 @@ function Pick({
   );
 }
 
-function PickCard({ account, name, selected, onSelect, index }: { account: AccountView; name: string; selected: boolean; onSelect: () => void; index: number }) {
+function PickCard({ account, name, selected, onSelect }: { account: AccountView; name: string; selected: boolean; onSelect: () => void }) {
   const { now } = useApp();
   return (
-    <button
-      type="button"
-      role="radio"
-      aria-checked={selected}
-      onClick={onSelect}
-      onKeyDown={(e) => {
-        if (!['ArrowDown', 'ArrowRight', 'ArrowUp', 'ArrowLeft'].includes(e.key)) return;
-        e.preventDefault();
-        const all = [...(e.currentTarget.closest('[role=radiogroup]')?.querySelectorAll<HTMLButtonElement>('[role=radio]') ?? [])].filter(
-          (b) => b.offsetParent !== null || b === e.currentTarget,
-        );
-        const i = all.indexOf(e.currentTarget);
-        const next = all[(i + (e.key === 'ArrowDown' || e.key === 'ArrowRight' ? 1 : all.length - 1)) % all.length];
-        next?.focus();
-        next?.click();
-      }}
-      tabIndex={selected ? 0 : -1}
-      style={{ animationDelay: `${Math.min(index, 5) * 40}ms` }}
-      className={`group press w-full rounded-[var(--radius-card)] border px-4 py-3 text-left [&:active:not(:disabled)]:scale-[0.99] ${
-        selected ? 'border-accent bg-raised' : 'border-line bg-surface hover:border-line-strong hover:bg-hover'
-      }`}
-    >
-      <AccountCard account={account} name={name} now={now()} lead={<RadioMark selected={selected} />} />
-    </button>
+    <RadioCard selected={selected} focusable={selected} onSelect={onSelect} label={name}>
+      <AccountCard account={account} name={name} now={now()} />
+    </RadioCard>
   );
 }
 
@@ -366,8 +349,9 @@ function Review({
   const listRef = useRef<HTMLUListElement>(null);
   const [answers, setAnswers] = useState<Record<string, 'replace' | 'skip'>>({});
   const [blockers, setBlockers] = useState<Blocker[]>([]);
+  const [resetAsk, setResetAsk] = useState<{ req: BuildPlanRequest; questions: ReturnType<typeof resetQuestions> } | null>(null);
+  const backup = useBackup(detail.version.id);
   const [busy, setBusy] = useState(false);
-  const [showChange, setShowChange] = useState(openChange);
   const [planError, setPlanError] = useState<UiError | null>(null);
   const [planAttempt, setPlanAttempt] = useState(0);
   const [noticeKey, setNoticeKey] = useState(0);
@@ -483,9 +467,21 @@ function Review({
         : undefined,
       takeOver,
     };
+    await go(req);
+  };
+
+  // Builds the plan; asks about a main that looks reset before it runs (COPY-OPTIONS 6).
+  const go = async (req: BuildPlanRequest) => {
+    setBusy(true);
     let final: Plan;
     try {
       final = await backend.buildPlan(req);
+      const resets = resetQuestions(final, req);
+      if (resets.length > 0) {
+        setBusy(false);
+        setResetAsk({ req, questions: resets });
+        return;
+      }
     } catch (e) {
       setBusy(false);
       const err = toUiError(e);
@@ -497,6 +493,18 @@ function Review({
     const top = listRef.current?.getBoundingClientRect().top;
     onStart({ versionId: detail.version.id, kind: 'link', plan: final, req, firstRun: !scope, continued: top === undefined ? undefined : { listTop: top, dropped: firstList.filter((a) => !include[a.id]).map((a) => a.id), detail } });
   };
+
+  const resetDialog = resetAsk && (
+    <ResetQuestion
+      questions={resetAsk.questions}
+      onCancel={() => setResetAsk(null)}
+      onDone={(copyResetMain) => {
+        const req = { ...resetAsk.req, copyResetMain };
+        setResetAsk(null);
+        void go(req);
+      }}
+    />
+  );
 
   const row = (a: AccountView) => (
     <ReviewRow
@@ -531,31 +539,35 @@ function Review({
           }
           companion={<Button onClick={onBack}>{backLabel}</Button>}
           main={
-            <Button variant="primary" main busy={busy} aria-disabled={!!disabledWhy} className={disabledWhy ? '!bg-raised !text-ink-3 !cursor-not-allowed' : ''} onClick={() => void start()}>
-              {t.linkNow}
-            </Button>
+            // The look-only build: this screen is the preview; there is no Link button to press.
+            lookOnly ? undefined : (
+              <Button variant="primary" main busy={busy} aria-disabled={!!disabledWhy} className={disabledWhy ? 'faded-primary' : ''} onClick={() => void start()}>
+                {t.linkNow}
+              </Button>
+            )
           }
         />
       </StepFooter>
+      {resetDialog}
       <VersionEyebrow code={detail.version.code} label={version} />
       {/* The look-only preview says what would change: it cannot change anything. */}
       <ScreenTitle>{lookOnly ? t.reviewTitlePreview : t.reviewTitle}</ScreenTitle>
-      <p className="mt-2 max-w-[62ch] text-[15px] leading-relaxed text-ink-2">
-        <span className="text-ink">{summaryLine(on.length, nameOf(mainId), link, lookOnly)}</span>{' '}
-        <TextButton aria-expanded={showChange} onClick={() => setShowChange((s) => !s)}>
-          {t.change}
-        </TextButton>
+      <p className="mt-2 max-w-[60ch] text-lead text-ink-2">
+        <span className="text-ink">{summaryLine(on.length, nameOf(mainId), link, lookOnly)}</span>
       </p>
-      <div className="reveal" data-open={showChange} inert={!showChange}>
-        <div>
-          <div className="mt-4 grid grid-cols-2 gap-x-8 gap-y-3 rounded-[var(--radius-card)] border border-line bg-surface px-4 py-4">
-            {/* Addon settings are what linking is: no switch for them (IMPROVEMENTS 1.6). */}
-            {thingOrder.filter((x) => x !== 'addonSettings').map((thing) => (
-              <Switch key={thing} label={thingLabel[thing]} hint={thingHint[thing]} checked={link[thing]} onChange={(v) => setLink((s) => ({ ...s, [thing]: v }))} />
-            ))}
-          </div>
+      {/* What's copied, as words above and as the same switches as Settings here (POLISH 8.4). */}
+      <Expander className="mt-3" label={t.whatsCopied} labelClass="text-small text-ink-2" defaultOpen={openChange}>
+        <div className="pt-3">
+          <CopySwitches link={link} onChange={(thing, v) => setLink((s) => ({ ...s, [thing]: v }))} />
         </div>
-      </div>
+      </Expander>
+      {/* The extra copy of everything, offered once and quietly, for people who want one before they start. */}
+      {BACKUP_BUILT && !backup.result && !backup.error && !backup.running && (
+        <p className="mt-2 text-small">
+          <BackupLink b={backup} />
+        </p>
+      )}
+      <BackupStatus b={backup} version={version} className="mt-3" />
 
       {[...hard, ...soft].map((b) => {
         const text = blockerLine(b, version);
@@ -571,17 +583,23 @@ function Review({
         <ActionNotice key={noticeKey} className="mt-4" error={actionError} version={version} onDismiss={() => setActionError(null)} />
       )}
       {firstList.length > 0 && (
-        <ul ref={listRef} className="mt-5 overflow-hidden rounded-[var(--radius-card)] border border-line bg-surface">
+        <>
+        {/* One caption over the switch column, not the word on every row (POLISH 5.2.1). */}
+        <p aria-hidden="true" className="mt-5 mb-1.5 pr-4 text-right text-caption font-medium text-ink-3">
+          {t.linkToggle}
+        </p>
+        <ul ref={listRef} className="overflow-hidden rounded-card border border-line bg-surface">
           {firstList.map((a, i) => (
             <li key={a.id} className={i > 0 ? 'border-t border-line' : ''}>
               {row(a)}
             </li>
           ))}
         </ul>
+        </>
       )}
       {offList.length > 0 && (
         <Expander className="mt-5" label={t.notLinking(offList.length)} defaultOpen={offList.length <= 3}>
-          <ul className="mt-2 overflow-hidden rounded-[var(--radius-card)] border border-line">
+          <ul className="mt-2 overflow-hidden rounded-card border border-line">
             {offList.map((a, i) => (
               <li key={a.id} className={i > 0 ? 'border-t border-line' : ''}>
                 {row(a)}
@@ -620,7 +638,7 @@ function ReviewRow({
   const lines: ReactNode[] = [];
   if (on) {
     if (plan?.alreadyLinked) lines.push(<p key="al" className="text-ink-2">{t.alreadyLinked}</p>);
-    const loses = plan ? losesLine(plan.loses, link) : t.losesNothing;
+    const loses = plan ? losesLine(plan.loses, link, plan.settingChanges) : t.losesNothing;
     if (!(plan?.alreadyLinked && loses === t.losesNothing)) lines.push(<p key="lo" className="text-ink-2">{loses}</p>);
     for (const n of notes) {
       if (n.kind === 'unexpectedFile') lines.push(<Warn key="uf">{t.unexpectedFile(name)}</Warn>);
@@ -631,6 +649,8 @@ function ReviewRow({
       if (n.kind === 'usedByOthers') lines.push(<Warn key="ubo">{t.usedByOthers(n.count, name)}</Warn>);
       if (n.kind === 'resetByGameUpdate') lines.push(<p key="rgu" className="text-ink-2">{t.resetByGameUpdate}</p>);
       if (n.kind === 'linksInsideKept') lines.push(<p key="lik" className="text-ink-3">{t.linksInsideKept(n.count)}</p>);
+      // Quiet: that game options file could not be read as settings, so its game options were left alone.
+      if (n.kind === 'settingsFileRefused') lines.push(<p key="sfr" className="text-ink-3">{n.on_main ? t.settingsFileRefusedMain : t.settingsFileRefused}</p>);
       // Other engine notes, and kinds a newer engine adds (`other`), are not shown: never a raw name.
     }
   } else {
@@ -648,17 +668,15 @@ function ReviewRow({
           account={account}
           name={name}
           now={now()}
-          under={lines.length > 0 && <div className="mt-1 flex flex-col gap-1 text-[13px] leading-5">{lines}</div>}
+          dim={!on}
+          under={lines.length > 0 && <div className="mt-1 flex flex-col gap-1 text-small leading-5">{lines}</div>}
           right={
-            <label className="flex h-[22px] shrink-0 cursor-pointer items-center gap-2.5 text-[13px] text-ink-2">
-              {t.linkToggle}
-              <Switch hideLabel label={`${t.linkToggle} ${name}`} checked={on} onChange={onToggle} />
-            </label>
+            <Switch hideLabel label={`${t.linkToggle} ${name}`} checked={on} onChange={onToggle} />
           }
         />
       {readOnly && readOnly.kind === 'readOnly' && (
         <div ref={questionRef} className="mt-3 flex items-center gap-4 border-t border-line pt-3">
-          <p className="flex min-w-0 flex-1 items-start gap-2.5 text-[13px] leading-snug text-ink">
+          <p className="flex min-w-0 flex-1 items-start gap-2.5 text-small leading-snug text-ink">
             <CircleAlert size={16} className="mt-px shrink-0 text-warn" aria-hidden="true" />
             {answer ? (
               <span>

@@ -38,13 +38,13 @@ export function Switch({
       onPointerDown={() => setPressed(true)}
       onPointerUp={() => setPressed(false)}
       onPointerLeave={() => setPressed(false)}
-      className={`group/sw relative inline-flex h-[22px] w-[38px] shrink-0 items-center rounded-full border transition-colors duration-200 disabled:opacity-45 ${
-        checked ? 'border-accent bg-accent' : 'border-line-strong bg-raised hover:border-line-hover'
+      className={`group/sw switch relative inline-flex h-[22px] w-[38px] shrink-0 items-center rounded-full border transition-colors duration-200 before:absolute before:-inset-x-[3px] before:-inset-y-[5px] before:content-[''] disabled:opacity-45 ${
+        checked ? 'border-accent bg-accent' : 'border-line-hover bg-raised hover:border-ink-2'
       }`}
     >
       <span
         aria-hidden="true"
-        className="block h-4 w-4 rounded-full"
+        className="switch-knob block h-4 w-4 rounded-full"
         style={{
           background: checked ? 'var(--color-on-accent)' : 'var(--color-ink-2)',
           transform: `translateX(${checked ? 18 : 2}px) scaleX(${pressed ? 1.18 : 1})`,
@@ -59,11 +59,11 @@ export function Switch({
     <div className={`flex items-center justify-between gap-4 ${className}`}>
       <label htmlFor={id} className={`min-w-0 ${disabled ? 'text-ink-3' : 'cursor-pointer'}`}>
         <span className="flex items-center gap-2">
-          <span className="text-[14px] text-ink">{label}</span>
+          <span className="text-body text-ink">{label}</span>
           {extra}
         </span>
         {hint && (
-          <span id={`${id}-hint`} className="block text-[13px] text-ink-3">
+          <span id={`${id}-hint`} className="block text-small text-ink-3">
             {hint}
           </span>
         )}

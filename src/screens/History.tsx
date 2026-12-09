@@ -3,6 +3,8 @@ import { Archive, FolderOpen, HardDrive } from 'lucide-react';
 import type { HistoryEntry, HistoryResult, UiError, VersionDetail, VersionSummary } from '../api/types';
 import { ActionNotice, ReadFailed } from '../components/Failure';
 import { BACKUP_BUILT } from '../logic/features';
+import { BackupStatus } from '../components/Backup';
+import { useBackup } from '../logic/useBackup';
 import { toUiError } from '../logic/failure';
 import { useApp } from '../state/app';
 import { Button, TextButton } from '../components/Button';
@@ -43,8 +45,6 @@ export function HistoryPage({
   const [details, setDetails] = useState<Record<string, VersionDetail>>({});
   const [filter, setFilter] = useState<string | null>(initialFilter ?? null);
   const [confirming, setConfirming] = useState<HistoryEntry | null>(null);
-  const [backingUp, setBackingUp] = useState(false);
-  const [backedUp, setBackedUp] = useState<{ bytes: number; path?: string } | null>(null);
   const [fresh, setFresh] = useState<Set<string>>(new Set());
   const [readError, setReadError] = useState<UiError | null>(null);
   const [actionError, setActionError] = useState<UiError | null>(null);
@@ -85,12 +85,15 @@ export function HistoryPage({
       if (r && autoConfirm) setConfirming(r.entries.find((e) => e.undoable && e.backup.kind === 'ok') ?? null);
     });
   }, [loadOrSay, autoConfirm]);
+  // The version a backup copies: the one chosen in the filter, else the one History was opened from.
+  const backupId = (filter && scan.versions.some((v) => v.id === filter) ? filter : initialFilter && scan.versions.some((v) => v.id === initialFilter) ? initialFilter : scan.versions[0]?.id) ?? '';
+  const backup = useBackup(backupId, () => void loadOrSay());
   const names = useMemo(() => Object.fromEntries(Object.entries(details).map(([id, d]) => [id, displayNames(d.accounts)])), [details]);
 
   if (readError && !result)
     return (
       <div className="fade-in">
-        <h1 className="text-[24px] leading-tight font-semibold tracking-[-0.012em] text-ink">{t.history}</h1>
+        <h1 className="text-display leading-tight font-semibold tracking-[-0.012em] text-ink">{t.history}</h1>
         <ReadFailed className="mt-6" what={t.readWhat.history} error={readError} onRetry={loadOrSay} />
       </div>
     );
@@ -108,6 +111,7 @@ export function HistoryPage({
   const withEntries = [...new Set(result.entries.map((e) => e.versionId))];
   const showFilter = withEntries.length >= 2;
   const active = showFilter && filter && withEntries.includes(filter) ? filter : null;
+  const backupVersion = versionOf(backupId);
   const shown = result.entries.filter((e) => !active || e.versionId === active);
   const days: { heading: string; entries: HistoryEntry[] }[] = [];
   for (const e of shown) {
@@ -126,40 +130,14 @@ export function HistoryPage({
   return (
     <div className="fade-in">
       <div className="flex items-start justify-between gap-6">
-        <h1 className="text-[24px] leading-tight font-semibold tracking-[-0.012em] text-ink">{t.history}</h1>
-        {BACKUP_BUILT && (
-        <Button
-            busy={backingUp}
-            icon={<Archive size={16} />}
-            onClick={async () => {
-              setBackingUp(true);
-              setActionError(null);
-              try {
-                // Waits for the core (BACKUP_BUILT); when built, it needs a version: the filtered one.
-                const r = await backend.backupEverything({ versionId: active ?? withEntries[0] ?? scan.versions[0].id }, () => {});
-                setBackedUp(r);
-                await loadOrSay();
-              } catch (e) {
-                setActionError(toUiError(e));
-              } finally {
-                setBackingUp(false);
-              }
-            }}
-          >
-            {backingUp ? t.backingUp : t.backUpEverything}
-          </Button>
-        )}
+        <h1 className="text-display leading-tight font-semibold tracking-[-0.012em] text-ink">{t.history}</h1>
       </div>
 
       {actionError && <ActionNotice className="mt-4" error={actionError} onDismiss={() => setActionError(null)} />}
-      {backedUp && (
-        <p role="status" className="rise-in mt-3 text-right text-[13px] text-ink-2">
-          {t.backedUpTo(formatBytes(backedUp.bytes), backedUp.path ?? '')}
-        </p>
-      )}
 
       {showFilter && (
-        <div role="radiogroup" aria-label={t.history} className="mt-5 flex flex-wrap gap-2">
+        // A segmented control reads as a filter, not as tags (POLISH 4.6, 8.2). Arrow keys move the choice.
+        <div role="radiogroup" aria-label={t.history} className="mt-5 inline-flex max-w-full flex-wrap gap-0.5 rounded-control border border-line bg-surface p-0.5">
           {[null, ...withEntries].map((id) => {
             const v = id ? versionOf(id) : null;
             const on = active === id;
@@ -169,12 +147,22 @@ export function HistoryPage({
                 type="button"
                 role="radio"
                 aria-checked={on}
+                tabIndex={on ? 0 : -1}
                 onClick={() => setFilter(id)}
-                className={`press inline-flex h-8 items-center gap-2 rounded-full border px-3 text-[13px] ${
-                  on ? 'border-accent bg-raised text-ink' : 'border-line-strong text-ink-2 hover:border-line-hover hover:bg-hover hover:text-ink'
+                onKeyDown={(e) => {
+                  if (!['ArrowRight', 'ArrowLeft', 'ArrowDown', 'ArrowUp'].includes(e.key)) return;
+                  e.preventDefault();
+                  const all = [...(e.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('[role=radio]') ?? [])];
+                  const i = all.indexOf(e.currentTarget);
+                  const next = all[(i + (e.key === 'ArrowRight' || e.key === 'ArrowDown' ? 1 : all.length - 1)) % all.length];
+                  next?.focus();
+                  next?.click();
+                }}
+                className={`inline-flex h-[30px] items-center gap-2 rounded-sm px-3 text-small font-medium transition-colors ${
+                  on ? 'bg-raised text-ink' : 'text-ink-2 hover:bg-hover hover:text-ink'
                 }`}
               >
-                {v && <VersionIcon code={v.code} size={18} />}
+                {v && <VersionIcon code={v.code} size={16} />}
                 {id ? versionWord(id) : t.filterAll}
               </button>
             );
@@ -183,12 +171,12 @@ export function HistoryPage({
       )}
 
       {result.entries.length === 0 ? (
-        <p className="mt-7 rounded-[var(--radius-card)] border border-dashed border-line-strong px-5 py-10 text-center text-[14px] text-ink-2">{t.nothingYet}</p>
+        <p className="mt-6 text-lead text-ink-2">{t.nothingYet}</p>
       ) : (
         days.map((day) => (
           <section key={day.heading} className="mt-6" aria-label={day.heading}>
-            <h2 className="mb-2 text-[13px] font-semibold text-ink-2">{day.heading}</h2>
-            <ul className="overflow-hidden rounded-[var(--radius-card)] border border-line">
+            <h2 className="mb-2 text-small font-medium text-ink-2">{day.heading}</h2>
+            <ul className="overflow-hidden rounded-card border border-line">
               {day.entries.map((e, i) => {
                 const v = versionOf(e.versionId);
                 return (
@@ -204,6 +192,8 @@ export function HistoryPage({
                         const target = e.undid ? result.entries.find((x) => x.id === e.undid) : undefined;
                         return target ? dayAndTime(target.when, now()) : undefined;
                       })()}
+                      lookOnly={lookOnly}
+                      showIcon={active === null}
                       onAsk={() => {
                         // The look-only build cannot undo: the note answers, with no dialog that could only fail.
                         if (lookOnly) setActionError({ code: 'notAvailableYet' });
@@ -219,28 +209,44 @@ export function HistoryPage({
         ))
       )}
 
-      <div className="mt-4 flex gap-2.5 text-[13px] leading-snug text-ink-2">
-        <HardDrive size={15} className="mt-px shrink-0 text-ink-3" aria-hidden="true" />
-        <p>
-          <span className="text-ink">{t.storageTotal(formatBytes(stored))}</span>
-          {/* With backups on more than one version, the split, so a large one can be found. */}
-          {split.length > 1 && (
-            <span className="block">{t.storageSplit(split.map((x) => `${versionWord(x.versionId)} ${formatBytes(x.bytes)}`).join(' · '))}</span>
-          )}
-          <span className="block">{BACKUP_BUILT ? t.storageHow : t.storageHowNoBackup}</span>
-        </p>
-      </div>
+      {/* Storage, and the one place to back up everything (POLISH 5.9.5). */}
+      <section aria-label={t.backUpEverything} className="mt-6 flex flex-col gap-3 text-small text-ink-2">
+        <div className="flex gap-2.5">
+          <HardDrive size={16} strokeWidth={1.75} className="mt-0.5 shrink-0 text-ink-3" aria-hidden="true" />
+          <p className="min-w-0 flex-1">
+            <span className="text-ink">{t.storageTotal(formatBytes(stored))}</span>
+            {/* With backups on more than one version, the split, so a large one can be found. */}
+            {split.length > 1 && (
+              <span className="block">{t.storageSplit(split.map((x) => `${versionWord(x.versionId)} ${formatBytes(x.bytes)}`).join(' · '))}</span>
+            )}
+            <span className="block">{BACKUP_BUILT ? t.storageHow : t.storageHowNoBackup}</span>
+          </p>
+        </div>
+        {BACKUP_BUILT && backupVersion && (
+          <div className="pl-[26px]">
+            {!backup.running && (
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                <Button size="sm" icon={<Archive size={16} strokeWidth={1.75} />} onClick={() => void backup.start()}>
+                  {t.backUpEverything}
+                </Button>
+                <span className="text-ink-3">{t.backupWhich(labelOf(backupVersion))}</span>
+              </div>
+            )}
+            <BackupStatus b={backup} version={labelOf(backupVersion)} className={backup.running ? '' : 'mt-3'} />
+          </div>
+        )}
+      </section>
 
       {result.olderBackups > 0 && (
         <section className="mt-8" aria-labelledby="older-title">
-          <h2 id="older-title" className="mb-2 text-[13px] font-semibold text-ink-2">
+          <h2 id="older-title" className="mb-2 text-small font-medium text-ink-2">
             {t.olderBackupsHeading}
           </h2>
-          <div className="flex items-center gap-4 rounded-[var(--radius-card)] border border-line bg-surface px-4 py-3 text-[13px] text-ink-2">
+          <div className="flex items-center gap-4 rounded-card border border-line bg-surface px-4 py-3 text-small text-ink-2">
             <p className="min-w-0 flex-1">{t.olderBackups(result.olderBackups)}</p>
             <Button
               size="sm"
-              icon={<FolderOpen size={14} />}
+              icon={<FolderOpen size={16} strokeWidth={1.75} />}
               onClick={() => void backend.revealVersionFolder({ versionId: active ?? withEntries[0] ?? scan.versions[0].id }).catch((err) => setActionError(toUiError(err)))}
             >
               {t.show}
@@ -292,6 +298,8 @@ function HistoryLine({
   version,
   nameOf,
   onAsk,
+  lookOnly,
+  showIcon = true,
   onShow,
   undidWhen,
   afterMainChange,
@@ -309,6 +317,8 @@ function HistoryLine({
   version: VersionSummary | null;
   nameOf: (id: string) => string;
   onAsk: () => void;
+  lookOnly?: boolean;
+  showIcon?: boolean;
   onShow: () => void;
 }) {
   const gone = version === null;
@@ -322,11 +332,12 @@ function HistoryLine({
   const things = entry.kind === 'backup' || entry.kind === 'changeMain' ? '' : thingsText(entry.things);
   const meta = [undidWhen ? t.undidLine(undidWhen) : '', accounts, things].filter(Boolean);
   return (
-    <div className="flex min-h-[60px] items-center gap-3.5 px-4 py-3">
-      {/* Which game it was: the version's icon, and its name beside the time. */}
-      {version ? <VersionIcon code={version.code} size={20} /> : <span className="h-5 w-5 shrink-0" aria-hidden="true" />}
+    // Undo sits level with the entry's title line, not centred on the block (POLISH 5.9.2).
+    <div className="flex min-h-[60px] items-start gap-3.5 px-4 py-3">
+      {/* Which game it was: the version's icon, only while every version is listed (POLISH 5.9.3). */}
+      {showIcon && (version ? <span className="mt-0.5 shrink-0"><VersionIcon code={version.code} size={20} /></span> : <span className="h-5 w-5 shrink-0" aria-hidden="true" />)}
       <div className="min-w-0 flex-1">
-        <p className="flex flex-wrap items-baseline gap-x-2 text-[14px] leading-5 text-ink">
+        <p className="flex flex-wrap items-baseline gap-x-2 text-body leading-5 text-ink">
           <span>
             {t.historyLine(
               entry.kind,
@@ -335,37 +346,41 @@ function HistoryLine({
               entry.kind === 'unlinkAll' && entry.accountIds.length === 1 ? nameOf(entry.accountIds[0]) : entry.newMain ? nameOf(entry.newMain) : '',
             )}
           </span>
-          <span className="text-[13px] whitespace-nowrap text-ink-3">
+          <span className="text-small whitespace-nowrap text-ink-3">
             {version ? labelOf(version) : t.versionNoLongerHere} · {timeOfDay(entry.when)}
           </span>
         </p>
-        <p className="mt-0.5 text-[13px] leading-5 text-ink-2">
+        <p className="mt-0.5 text-small leading-5 text-ink-2">
           {meta.map((m, i) => (
             <span key={i}>
               {i > 0 && <span className="mx-1.5 text-ink-3">·</span>}
               {m}
             </span>
           ))}
-          {entry.kind === 'backup' && entry.savedTo && <span>{entry.savedTo}</span>}
-          {entry.backup.kind !== 'missing' && !gone && entry.kind !== 'backup' && (
+          {entry.kind === 'backup' && entry.savedTo && <span className="break-all">{entry.savedTo}</span>}
+          {entry.backup.kind !== 'missing' && (!gone || entry.kind === 'backup') && (
             <span className="whitespace-nowrap">
-              {meta.length > 0 && <span className="mx-1.5 text-ink-3">·</span>}
+              {(meta.length > 0 || (entry.kind === 'backup' && entry.savedTo)) && <span className="mx-1.5 text-ink-3">·</span>}
               <TextButton onClick={onShow}>{t.showInFileManager()}</TextButton>
             </span>
           )}
         </p>
-        {missing && <p className="mt-1 text-[13px] leading-snug text-ink-3">{t.backupMissing}</p>}
-        {gone && entry.kind !== 'backup' && <p className="mt-1 text-[13px] leading-snug text-ink-3">{t.versionGone}</p>}
-        {movedBackWhen && <p className="mt-1 text-[13px] leading-snug text-ink-3">{t.movedBackLine(movedBackWhen)}</p>}
-        {adopted && <p className="mt-1 text-[13px] leading-snug text-ink-3">{t.adoptedLine(joinList(adopted.map(nameOf)), adopted.length > 1)}</p>}
+        {missing && <p className="mt-1 text-small text-ink-3">{entry.kind === 'backup' ? t.backupFolderGone : t.backupMissing}</p>}
+        {entry.kind === 'backup' && entry.backup.kind === 'partial' && (
+          <p className="mt-1 text-small text-ink-3">{t.backupUnfinishedLine(entry.backup.have, entry.backup.total)}</p>
+        )}
+        {gone && entry.kind !== 'backup' && <p className="mt-1 text-small leading-snug text-ink-3">{t.versionGone}</p>}
+        {movedBackWhen && <p className="mt-1 text-small leading-snug text-ink-3">{t.movedBackLine(movedBackWhen)}</p>}
+        {adopted && <p className="mt-1 text-small leading-snug text-ink-3">{t.adoptedLine(joinList(adopted.map(nameOf)), adopted.length > 1)}</p>}
         {underOtherMain && !entry.undoneBy && (
-          <p className="mt-1 text-[13px] leading-snug text-ink-2">{mainThen ? t.mainChangedSinceThen(mainThen) : t.mainChangedSince}</p>
+          <p className="mt-1 text-small leading-snug text-ink-2">{mainThen ? t.mainChangedSinceThen(mainThen) : t.mainChangedSince}</p>
         )}
         {/* A change of main is undone by changing the main back, not from here (CONTRACT): say so instead of a dead button. */}
-        {entry.kind === 'changeMain' && !entry.undoneBy && !gone && <p className="mt-1 text-[13px] leading-snug text-ink-3">{t.changeMainNoUndo}</p>}
+        {entry.kind === 'changeMain' && !entry.undoneBy && !gone && <p className="mt-1 text-small leading-snug text-ink-3">{t.changeMainNoUndo}</p>}
       </div>
-      {gone ? null : entry.undoneBy ? (
-        <span className="shrink-0 text-[13px] text-ink-3">{t.undone}</span>
+      {/* The look-only build changes nothing: no Undo or Change main that only looks pressable. */}
+      {gone || lookOnly ? null : entry.undoneBy ? (
+        <span className="shrink-0 text-small text-ink-3">{t.undone}</span>
       ) : underOtherMain ? (
         <Button size="sm" onClick={onChangeMain}>
           {t.changeMain}

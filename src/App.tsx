@@ -1,17 +1,21 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { MotionConfig } from 'motion/react';
-import { FolderSearch, RefreshCw } from 'lucide-react';
 import type { Backend } from './api/backend';
 import type { AccountView, AppInfo, Attention, RecoveryReport, ScanResult, Settings, UiError, VersionDetail } from './api/types';
 import { AppContext, BackendContext, useApp, type AppCtx } from './state/app';
-import { ActionNotice, ReadFailed } from './components/Failure';
-import { toUiError } from './logic/failure';
+import { ActionNotice } from './components/Failure';
+import { CopyReportButton } from './components/CopyReport';
+import { errorReport, toUiError } from './logic/failure';
 import { Footer, FocusedLayout, ScreenTitle, VersionEyebrow } from './components/Layout';
 import { BigMark, Wordmark } from './components/AppMark';
 import { Button } from './components/Button';
 import { InlineNote } from './components/Notice';
 import { Spinner } from './components/Spinner';
 import { AccountRowText } from './components/Account';
+import { VersionCodeContext } from './ui/versionContext';
+import { ResetQuestion } from './components/ResetQuestion';
+import { resetQuestions } from './logic/resetQuestions';
+import type { LinkThing } from './api/types';
 import { FirstRun, type FirstRunStep } from './screens/FirstRun';
 import { Working } from './screens/Working';
 import { Shell, VersionPage, type Banner, type Section } from './screens/Home';
@@ -86,6 +90,8 @@ export function App({ backend, now = () => new Date() }: { backend: Backend; now
   const [settings, setSettingsState] = useState<Settings | null>(null);
   const [scan, setScan] = useState<ScanResult | null>(null);
   const [view, setView] = useState<View>(() => (devParams().screen === 'icons' ? { name: 'icons' } : { name: 'loading' }));
+  // "Your main's macros look reset": asked before a one-press Update or Fix runs.
+  const [resetAsk, setResetAsk] = useState<{ questions: ReturnType<typeof resetQuestions>; go: (copyResetMain: LinkThing[]) => Promise<void> } | null>(null);
   const [banners, setBanners] = useState<Banner[]>([]);
   // What start-up recovery found that matched nothing: shown on Home until dismissed.
   const [attention, setAttention] = useState<Attention[]>([]);
@@ -153,7 +159,17 @@ export function App({ backend, now = () => new Date() }: { backend: Backend; now
     const here: View = { name: 'shell', versionId, section: 'version' };
     const run = async (kind: 'repair' | 'update' | 'link', include: string[]) => {
       const req = { versionId, kind, include, link };
-      start({ versionId, kind, plan: await backend.buildPlan(req), req }, here);
+      const plan = await backend.buildPlan(req);
+      // The one-press Update and Fix ask about a main that looks reset too, before anything runs.
+      const resets = resetQuestions(plan, req as { copyResetMain?: LinkThing[] });
+      if (resets.length > 0) {
+        setResetAsk({ questions: resets, go: async (copyResetMain) => {
+          const r = { ...req, copyResetMain };
+          start({ versionId, kind, plan: await backend.buildPlan(r), req: r }, here);
+        } });
+        return;
+      }
+      start({ versionId, kind, plan, req }, here);
     };
     const questionAccount = d.card.kind === 'accountQuestion' ? d.card.accountId : undefined;
     switch (action) {
@@ -171,6 +187,10 @@ export function App({ backend, now = () => new Date() }: { backend: Backend; now
         setView({ name: 'firstRun', versionId, step: 'review', scope: ids, back: here });
         return;
       }
+      case 'linkOne':
+        // "Link WoW3" in Details: the review, scoped to that account.
+        if (accountId) setView({ name: 'firstRun', versionId, step: 'review', scope: [accountId], back: here });
+        return;
       case 'linkAll':
         // Every other account offered on the review, switched on (after "Unlink all", all are off).
         setView({ name: 'firstRun', versionId, step: 'review', scope: d.accounts.filter((a: AccountView) => !a.isMain).map((a) => a.id), back: here });
@@ -357,19 +377,34 @@ export function App({ backend, now = () => new Date() }: { backend: Backend; now
 
   function renderTop() {
     if (view.name === 'runFromZip') return <RunFromZip />;
-    if (view.name === 'readFailed')
+    if (view.name === 'readFailed') {
+      const error = view.error;
+      // The standard blocked layout (POLISH 5.12.3): title, body, buttons in the footer.
       return (
-        <FocusedLayout center>
-          <ReadFailed
-            what={t.readWhat.scan}
-            error={view.error}
-            onRetry={async () => {
-              setView({ name: 'loading' });
-              await boot();
-            }}
-          />
+        <FocusedLayout
+          footer={
+            <Footer
+              companion={<CopyReportButton size="md" extra={errorReport(error)} />}
+              main={
+                <Button
+                  variant="primary"
+                  main
+                  onClick={async () => {
+                    setView({ name: 'loading' });
+                    await boot();
+                  }}
+                >
+                  {t.tryAgain}
+                </Button>
+              }
+            />
+          }
+        >
+          <ScreenTitle>{t.readFailed(t.readWhat.scan)}</ScreenTitle>
+          <p className="mt-2 max-w-[60ch] text-lead text-ink-2">{t.readFailedBody}</p>
         </FocusedLayout>
       );
+    }
     if (view.name === 'icons' && IconGallery)
       return (
         <Suspense fallback={null}>
@@ -377,7 +412,28 @@ export function App({ backend, now = () => new Date() }: { backend: Backend; now
         </Suspense>
       );
     if (!ctx || view.name === 'loading') return <Starting />;
-    return <AppContext.Provider value={ctx}>{renderView()}</AppContext.Provider>;
+    // The version on screen, for its class colours (Classic Era's Shaman is pink).
+    const vid =
+      view.name === 'working' ? view.job.versionId : 'versionId' in view ? view.versionId : undefined;
+    const code = ctx.scan.versions.find((v) => v.id === vid)?.code ?? 'wow';
+    return (
+      <AppContext.Provider value={ctx}>
+        <VersionCodeContext.Provider value={code}>
+          {renderView()}
+          {resetAsk && (
+            <ResetQuestion
+              questions={resetAsk.questions}
+              onCancel={() => setResetAsk(null)}
+              onDone={(copy) => {
+                const ask = resetAsk;
+                setResetAsk(null);
+                void ask.go(copy);
+              }}
+            />
+          )}
+        </VersionCodeContext.Provider>
+      </AppContext.Provider>
+    );
   }
 
   function renderView() {
@@ -478,7 +534,7 @@ export function App({ backend, now = () => new Date() }: { backend: Backend; now
         );
       case 'shell': {
         const current = s.versions.find((v) => v.id === view.versionId) ?? s.versions[0];
-        const canChange = current.card.kind !== 'lookOnly' && current.firstRunState !== 'needsPick' && current.firstRunState !== 'putOff' && current.card.kind !== 'onlyOneAccount' && current.card.kind !== 'neverPlayed';
+        const canChange = !info?.lookOnly && current.card.kind !== 'lookOnly' && current.firstRunState !== 'needsPick' && current.firstRunState !== 'putOff' && current.card.kind !== 'onlyOneAccount' && current.card.kind !== 'neverPlayed';
         return (
           <Shell
             versionId={current.id}
@@ -496,6 +552,8 @@ export function App({ backend, now = () => new Date() }: { backend: Backend; now
                   onAction={onCardAction}
                   openAccount={view.openAccount}
                   autoUnlink={view.autoUnlink}
+                  banners={banners}
+                  onDismissBanner={(id) => setBanners((b) => b.filter((x) => x.id !== id))}
                   attention={attention}
                   onDismissAttention={() => setAttention([])}
                   onStart={(job) => start(job, { name: 'shell', versionId: current.id, section: 'version' })}
@@ -534,15 +592,21 @@ export function App({ backend, now = () => new Date() }: { backend: Backend; now
 /** Screen 1: the mark and name at once; the line only if the scan takes over 600 ms (FLOW 6.3). */
 function Starting() {
   const [slow, setSlow] = useState(false);
+  const [shown, setShown] = useState(false);
   useEffect(() => {
-    const id = window.setTimeout(() => setSlow(true), 600);
-    return () => window.clearTimeout(id);
+    // The splash only when the scan takes a while (POLISH 6a): a fast start goes straight to the first screen.
+    const a = window.setTimeout(() => setShown(true), 400);
+    const b = window.setTimeout(() => setSlow(true), 600);
+    return () => {
+      window.clearTimeout(a);
+      window.clearTimeout(b);
+    };
   }, []);
   return (
-    <div className="flex h-full flex-col items-center justify-center gap-5 bg-canvas pb-10">
+    <div className={`flex h-full flex-col items-center justify-center gap-5 bg-canvas pb-10 transition-opacity duration-[var(--dur-base)] ${shown ? 'opacity-100' : 'opacity-0'}`}>
       <BigMark />
       <Wordmark className="text-[22px] tracking-[0.1em]" />
-      <p role="status" className={`flex h-6 items-center gap-2.5 text-[14px] text-ink-2 transition-opacity duration-200 ${slow ? 'opacity-100' : 'opacity-0'}`}>
+      <p role="status" className={`flex h-6 items-center gap-2.5 text-body text-ink-2 transition-opacity duration-200 ${slow ? 'opacity-100' : 'opacity-0'}`}>
         <Spinner size={16} className="text-ink-2" />
         {t.lookingForWow}
       </p>
@@ -565,7 +629,7 @@ function RunFromZip() {
       }
     >
       <ScreenTitle>{t.runFromZip}</ScreenTitle>
-      <p className="mt-3 max-w-[56ch] text-[15px] leading-relaxed text-ink-2">{t.runFromZipHow}</p>
+      <p className="mt-3 max-w-[56ch] text-lead text-ink-2">{t.runFromZipHow}</p>
     </FocusedLayout>
   );
 }
@@ -573,10 +637,8 @@ function RunFromZip() {
 function TidyWait({ label }: { label: string }) {
   return (
     <FocusedLayout center>
-      <div className="flex items-start gap-3">
-        <span aria-hidden="true" className="breathe mt-[11px] h-2 w-2 shrink-0 rounded-full bg-warn" />
-        <ScreenTitle className="text-[20px]">{t.interruptedGameOpen(label)}</ScreenTitle>
-      </div>
+      {/* No breathing dot (DIRECTION ruling 14): the title says what is happening. */}
+      <ScreenTitle>{t.interruptedGameOpen(label)}</ScreenTitle>
     </FocusedLayout>
   );
 }
@@ -594,7 +656,6 @@ function NotFound({ onFound }: { onFound: (s: ScanResult) => void }) {
           companion={
             <Button
               busy={busy === 'look'}
-              icon={<RefreshCw size={16} />}
               onClick={async () => {
                 setBusy('look');
                 setError(null);
@@ -616,7 +677,6 @@ function NotFound({ onFound }: { onFound: (s: ScanResult) => void }) {
               variant="primary"
               main
               busy={busy === 'find'}
-              icon={<FolderSearch size={16} />}
               onClick={async () => {
                 setBusy('find');
                 setError(null);
@@ -637,10 +697,10 @@ function NotFound({ onFound }: { onFound: (s: ScanResult) => void }) {
         />
       }
     >
-      <div className="flex flex-col items-center text-center">
-        <BigMark />
-        <ScreenTitle className="mt-6">{t.notFoundTitle()}</ScreenTitle>
-        <p className="mt-3 max-w-[48ch] text-[15px] leading-relaxed text-ink-2">{t.notFoundBody}</p>
+      {/* The standard blocked layout: no big mark (the header has it), title left (POLISH 5.12.1). */}
+      <div>
+        <ScreenTitle>{t.notFoundTitle()}</ScreenTitle>
+        <p className="mt-2 max-w-[60ch] text-lead text-ink-2">{t.notFoundBody}</p>
         {notWow && (
           <InlineNote tone="warn" className="rise-in mt-4">
             {t.notWowFolder}
@@ -672,7 +732,6 @@ function OnlyOne({ versionId, onFound }: { versionId: string; onFound: (s: ScanR
               variant="primary"
               main
               busy={busy}
-              icon={<RefreshCw size={16} />}
               onClick={async () => {
                 setBusy(true);
                 setError(null);
@@ -696,10 +755,10 @@ function OnlyOne({ versionId, onFound }: { versionId: string; onFound: (s: ScanR
         <>
           <VersionEyebrow code={detail.version.code} label={labelOf(detail.version)} />
           <ScreenTitle>{t.onlyOneTitle}</ScreenTitle>
-          <p className="mt-3 text-[15px] leading-relaxed text-ink-2">{t.onlyOneBody}</p>
+          <p className="mt-3 text-lead text-ink-2">{t.onlyOneBody}</p>
           {error && <ActionNotice plain className="mt-5" error={error} onDismiss={() => setError(null)} />}
           {one && (
-            <div className="mt-6 flex h-14 items-center rounded-[var(--radius-card)] border border-line bg-surface px-4">
+            <div className="mt-6 flex h-14 items-center rounded-card border border-line bg-surface px-4">
               <AccountRowText account={one} name={displayNames(detail.accounts).get(one.id) ?? one.licenceName} now={now()} />
             </div>
           )}

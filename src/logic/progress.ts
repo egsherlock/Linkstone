@@ -91,6 +91,9 @@ export function progressReducer(state: ProgressState, action: ProgressAction): P
       return { ...state, blocked: null, wasBlocked: state.wasBlocked || state.blocked !== null };
     case 'finished':
       return { ...state, blocked: null, running: false, finished: true, finishedAt: at };
+    case 'backupProgress':
+      // The backup job's own counter; a linking run's rows do not move on it.
+      return state;
   }
 }
 

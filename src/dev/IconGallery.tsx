@@ -12,7 +12,7 @@ const codes: VersionCode[] = [
 export default function IconGallery() {
   return (
     <div className="h-full overflow-y-auto bg-canvas px-8 py-6">
-      <table className="text-[13px]">
+      <table className="text-small">
         <tbody>
           {codes.map((c) => (
             <tr key={c} className="border-b border-line">

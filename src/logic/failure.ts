@@ -16,6 +16,9 @@ const CODES: ErrorCode[] = [
   'notBuiltYet',
   'mainChangedSince',
   'planChanged',
+  'destinationInsideGame',
+  'destinationNotUsable',
+  'nothingToBackUp',
 ];
 
 /** Whatever was thrown, as a UiError. Anything that is not one keeps its message for the report. */

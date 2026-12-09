@@ -55,6 +55,8 @@ export interface CharacterPlan {
   leftoverOld?: number;
   leftoverNotHere?: number;
   seed: number;
+  /** Which class table to draw from: a Classic-family version has no Death Knight, Monk, Demon Hunter or Evoker. */
+  classes?: 'retail' | 'classic';
 }
 
 /**
@@ -87,7 +89,11 @@ export function makeCharacters(plan: CharacterPlan): Character[] {
         : plan.realms === null
           ? null
           : realm(plan.realms[idx < plan.realms.length ? idx : Math.floor(r() * plan.realms.length)]);
-    out.push({ id: `c${plan.seed}-${idx}`, name: nextName(), place, lastPlayed, listed });
+    // A believable spread of classes; about one in seven unknown (never played here, or no Adventure Guide filter set).
+    const pool = plan.classes === 'classic' ? [1, 2, 3, 4, 5, 7, 8, 9, 11] : [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13];
+    const roll = r();
+    const classId = lastPlayed.kind === 'notOnThisPc' || roll < 0.14 ? undefined : pool[Math.floor(r() * pool.length)];
+    out.push({ id: `c${plan.seed}-${idx}`, name: nextName(), place, lastPlayed, listed, ...(classId ? { classId } : {}) });
   };
   for (const d of plan.recent ?? []) add({ kind: 'at', when: daysAgo(d) }, true);
   for (let k = 0; k < (plan.earlier ?? 0); k++) add({ kind: 'at', when: daysAgo(31 + Math.floor(r() * 300)) }, true);

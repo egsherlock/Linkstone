@@ -2,8 +2,8 @@
 // docs/CHARACTERS.md): titles, the character line at row size, card lines,
 // and the grouped list in Details.
 import type { AccountView, Character, LastPlayed, Place } from '../api/types';
-import { joinList, playstyleName, t } from '../text/en';
-import { ageDays, characterTime, isOld, playedWords } from './time';
+import { playstyleName, t } from '../text/en';
+import { ageDays, characterTime, isOld } from './time';
 
 // ------------------------------------------------------------- ordering
 
@@ -74,51 +74,22 @@ export function titleParts(a: Pick<AccountView, 'nickname' | 'licenceName'>, dis
 
 // ------------------------------------------------------------- row size
 
-/** "Gorstag", "Fennwick and Lunarae", "A, B and C", "A, B, C and 61 more". */
-export function namesText(names: string[], more: number): string {
-  if (more <= 0) return joinList(names);
-  if (names.length === 0) return '';
-  return `${names.join(', ')} ${t.andMore(more)}`;
-}
-
-export interface RowLineInput {
-  names: string[];
-  count: number;
-  place: string;
-  played: string | null;
-}
-
-export function rowLineInput(a: AccountView, now: Date, withPlayed = true): RowLineInput {
-  return {
-    names: a.topCharacters.map((c) => c.name),
-    count: a.characterCount,
-    place: a.realmSummary.kind === 'single' ? placeText(a.realmSummary.place) : '',
-    played: withPlayed ? playedWords(a.lastPlayed, now) : null,
-  };
+/** The row's character line as plain text, the way it is drawn: names " · " "and N more" " · " place (POLISH 4.20). */
+export function rowLineText(names: string[], count: number, place: string): string {
+  const more = count - names.length;
+  return [...names, more > 0 ? t.andMore(more) : '', place].filter(Boolean).join(' · ');
 }
 
 /**
- * The row's second line at a given width (FLOW 4.7): drop names from the end
- * and raise "and N more" to match; never cut a name. With one name and still
- * too long, drop the realm part.
+ * How much of the row's character line fits (FLOW 4.7): drop names from the end and raise
+ * "and N more" to match; never cut a name. With one name and still too long, drop the place.
  */
-export function fitRowLine(input: RowLineInput, fits: (text: string) => boolean): string {
-  const tail = (withPlace: boolean) => [withPlace ? input.place : '', input.played ?? ''].filter(Boolean);
-  if (input.count === 0) return [t.noCharactersYet, ...tail(true)].join(' · ');
-  if (input.names.length === 0) {
-    // "none on this PC" only when the line does not already say it was never played here.
-    const count = input.played === t.notPlayedHere() ? t.charactersCount(input.count) : t.charactersNotHere(input.count);
-    return [count, ...tail(true)].join(' · ');
+export function fitNames(names: string[], count: number, place: string, fits: (text: string) => boolean): { shown: number; place: boolean } {
+  for (let k = names.length; k >= 1; k--) {
+    if (fits(rowLineText(names.slice(0, k), count, place))) return { shown: k, place: true };
   }
-  let last = '';
-  for (let k = input.names.length; k >= 1; k--) {
-    last = [namesText(input.names.slice(0, k), input.count - k), ...tail(true)].join(' · ');
-    if (fits(last)) return last;
-  }
-  const bare = [namesText(input.names.slice(0, 1), input.count - 1), ...tail(false)].join(' · ');
-  return fits(bare) ? bare : last.length < bare.length ? last : bare;
+  return { shown: Math.min(1, names.length), place: !place };
 }
-
 
 // ------------------------------------------------------------- card size
 
@@ -189,8 +160,8 @@ export function characterGroups(all: Character[], now: Date, query = ''): Charac
   return groups;
 }
 
-/** A search field appears for more than 20 characters (FLOW 4.7). */
-export const SEARCH_FROM = 21;
+/** A search field appears above 12 characters (POLISH 5.6.5). */
+export const SEARCH_FROM = 13;
 
 /** Accounts by last played, newest first; undated after; ties by licence number (FLOW 6.4). */
 export function compareAccountsByPlay(a: Pick<AccountView, 'lastPlayed' | 'licenceIndex'>, b: Pick<AccountView, 'lastPlayed' | 'licenceIndex'>): number {

@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type ReactNode } from 'react';
 import { animate } from 'motion/react';
-import { BellRing, Gamepad2, Info, Repeat2, Users } from 'lucide-react';
+import { BellRing, Gamepad2, Repeat2, Users } from 'lucide-react';
 import type { AccountView, ApplyResult, FinishNote, ProgressEvent, UiError, VersionDetail } from '../api/types';
 import { useApp } from '../state/app';
 import { Footer, FooterNote, FocusedLayout, VersionEyebrow } from '../components/Layout';
 import { Button } from '../components/Button';
-import { Notice } from '../components/Notice';
+import { InfoCard, InlineNote, Notice } from '../components/Notice';
 import { Expander } from '../components/Expander';
 import { LinkMark } from '../components/AppMark';
 import { RowGlyph } from '../components/RowGlyph';
@@ -301,14 +301,14 @@ export function Working({
   const tips: { icon: ReactNode; text: string }[] =
     job.kind === 'link'
       ? [
-          { icon: <Gamepad2 size={16} />, text: t.tipLogIn },
-          { icon: <Repeat2 size={16} />, text: t.tipInStep },
-          { icon: <Users size={16} />, text: t.tipTwoAtOnce },
+          { icon: <Gamepad2 size={16} strokeWidth={1.75} />, text: t.tipLogIn },
+          { icon: <Repeat2 size={16} strokeWidth={1.75} />, text: t.tipInStep },
+          { icon: <Users size={16} strokeWidth={1.75} />, text: t.tipTwoAtOnce },
         ]
       : job.kind === 'repair' || job.kind === 'update'
         ? [
-            { icon: <Gamepad2 size={16} />, text: t.tipLogIn },
-            { icon: <Repeat2 size={16} />, text: t.tipInStep },
+            { icon: <Gamepad2 size={16} strokeWidth={1.75} />, text: t.tipLogIn },
+            { icon: <Repeat2 size={16} strokeWidth={1.75} />, text: t.tipInStep },
           ]
         : [];
 
@@ -424,7 +424,8 @@ export function Working({
       />
     );
   } else {
-    footer = <Footer />;
+    // While linking there is nothing to press: one line that keeps the run safe, not an empty bar (POLISH 5.3).
+    footer = <Footer left={<FooterNote tone="hint">{t.keepGameClosed}</FooterNote>} />;
   }
 
   const barDone = presented.progress >= 1 && presented.failed === 0 && progress.finished;
@@ -436,13 +437,13 @@ export function Working({
 
         {refused && stopped ? (
           <div className="rise-in">
-            <h1 className="text-[24px] leading-tight font-semibold tracking-[-0.012em] text-ink">{t.stoppedTitle}</h1>
-            <p className="mt-3 max-w-[60ch] text-[15px] leading-relaxed text-ink-2">{t.stoppedBody}</p>
+            <h1 className="text-display leading-tight font-semibold tracking-[-0.012em] text-ink">{t.stoppedTitle}</h1>
+            <p className="mt-3 max-w-[60ch] text-lead text-ink-2">{t.stoppedBody}</p>
           </div>
         ) : refused ? (
           <div className="rise-in">
-            <h1 className="text-[24px] leading-tight font-semibold tracking-[-0.012em] text-ink">{t.nothingWasChanged}</h1>
-            <p className="mt-3 max-w-[60ch] text-[15px] leading-relaxed text-ink-2">
+            <h1 className="text-display leading-tight font-semibold tracking-[-0.012em] text-ink">{t.nothingWasChanged}</h1>
+            <p className="mt-3 max-w-[60ch] text-lead text-ink-2">
               {refused.code === 'ransomwareProtection'
                 ? t.ransomware
                 : refused.code === 'unknown'
@@ -451,7 +452,7 @@ export function Working({
             </p>
             {refused.code === 'ransomwareProtection' && (
               <>
-                <p className="mt-2 max-w-[60ch] text-[14px] leading-relaxed text-ink-2">{t.ransomwareHow}</p>
+                <p className="mt-2 max-w-[60ch] text-body text-ink-2">{t.ransomwareHow}</p>
                 <Button className="mt-5" onClick={() => void backend.openSystemSettings({ page: 'ransomwareProtection' }).catch(() => undefined)}>
                   {t.openWindowsSecurity}
                 </Button>
@@ -463,33 +464,25 @@ export function Working({
             <div className="flex items-center gap-3">
               {celebrate && <LinkMark size={30} />}
               {/* Carried on from the review, the running title replaces the review's at once: a fade-in here left the title area blank for a moment. */}
-              <h1 key={finished ? 'f' : 'r'} className={`${finished || !continued ? 'rise-in' : ''} text-[24px] leading-tight font-semibold tracking-[-0.012em] text-ink`} aria-live="polite">
+              <h1 key={finished ? 'f' : 'r'} className={`${finished || !continued ? 'rise-in' : ''} text-display leading-tight font-semibold tracking-[-0.012em] text-ink`} aria-live="polite">
                 {headline}
               </h1>
             </div>
-            {nowTrue && <p className="rise-in mt-2 text-[15px] text-ink-2">{nowTrue}</p>}
+            {nowTrue && <p className="rise-in mt-2 text-lead text-ink-2">{nowTrue}</p>}
             {/* Unlinking and putting back are backed up too: say where to undo them (the owner's question). */}
             {finished && !anyFailed && !stoppedEarly && (job.kind === 'unlink' || job.kind === 'unlinkAll' || (job.kind === 'undo' && job.putBack)) && (
-              <p className="rise-in mt-2 text-[15px] text-ink-2">{t.undoWhere}</p>
+              <p className="rise-in mt-2 text-lead text-ink-2">{t.undoWhere}</p>
             )}
             {finished && stoppedEarly && (
-              <p className="rise-in mt-2 max-w-[62ch] text-[15px] leading-relaxed text-ink-2">{t.mainFolderChangedBody(mainName || t.yourMain, putBackName)}</p>
-            )}
-            {finished && result?.attention && result.attention.length > 0 && (
-              <AttentionNotice afterRun className="mt-4" items={result.attention} nameOf={(id) => names.get(id) ?? ''} />
+              <p className="rise-in mt-2 max-w-[62ch] text-lead text-ink-2">{t.mainFolderChangedBody(mainName || t.yourMain, putBackName)}</p>
             )}
 
-            {closeHeld && (
-              <div role="status" className="rise-in mt-4 flex items-center gap-3 rounded-[var(--radius-card)] border border-line-strong bg-raised px-4 py-2.5 text-[14px] text-ink">
-                <Info size={16} className="shrink-0 text-ink-2" aria-hidden="true" />
-                <span>{t.closingHeld}</span>
-              </div>
-            )}
+            {closeHeld && <InfoCard className="mt-4">{t.closingHeld}</InfoCard>}
+            {/* The game is open: one amber line, no box, no breathing dot (POLISH 2.7, 7). */}
             {(waiting || resumed !== null) && !finished && (
-              <div role="status" className="rise-in mt-4 flex items-start gap-3 rounded-[var(--radius-card)] border border-warn/35 bg-warn/[0.07] px-4 py-3 text-[14px] text-ink">
-                <span aria-hidden="true" className={`mt-[7px] h-1.5 w-1.5 shrink-0 rounded-full ${waiting ? 'breathe bg-warn' : 'bg-ok'}`} />
-                <span>{waiting ? (progress.blocked === 'game' ? t.waitGame(version) : t.waitBattleNet(version)) : t.waitResumed}</span>
-              </div>
+              <InlineNote tone={waiting ? 'warn' : 'info'} className="rise-in mt-4 text-body">
+                {waiting ? (progress.blocked === 'game' ? t.waitGame(version) : t.waitBattleNet(version)) : t.waitResumed}
+              </InlineNote>
             )}
 
             {/* The bar's space closes as the finished state arrives, so the rows below never jump (MOTION.md 3). */}
@@ -510,14 +503,14 @@ export function Working({
                       style={{ transform: `scaleX(${presented.progress})`, opacity: barDone ? 1 : 0 }}
                     />
                   </div>
-                  <span key={doneCount} className="fade-in w-14 shrink-0 text-right text-[13px] text-ink-2 tabular-nums">
+                  <span key={doneCount} aria-live="polite" className="fade-in min-w-14 shrink-0 text-right text-small text-ink-2 tabular-nums">
                     {t.progressOf(doneCount, total)}
                   </span>
                 </div>
               </div>
             </div>
 
-            <ul ref={listRef} className="mt-5 overflow-hidden rounded-[var(--radius-card)] border border-line bg-surface" aria-label={runTitle}>
+            <ul ref={listRef} className="mt-5 overflow-hidden rounded-card border border-line bg-surface" aria-label={runTitle}>
               {[...progress.order, ...(continued?.dropped ?? [])].map((id, i) => {
                 const dropped = !progress.order.includes(id);
                 const row = presented.rows[id] ?? { phase: 'waiting', since: 0 };
@@ -550,13 +543,13 @@ export function Working({
                           carried && (
                             <div className="reveal" data-open={!settled}>
                               <div>
-                                <p className="pt-1 text-[13px] leading-5 text-ink-2">{carried}</p>
+                                <p className="pt-1 text-small leading-5 text-ink-2">{carried}</p>
                               </div>
                             </div>
                           )
                         }
                         right={
-                          <span className="flex h-[22px] w-[150px] shrink-0 items-center justify-end gap-2.5 text-[13px] font-medium">
+                          <span className="flex h-[22px] w-[150px] shrink-0 items-center justify-end gap-2.5 text-small font-medium">
                             {word && (
                               <span
                                 key={word}
@@ -570,14 +563,14 @@ export function Working({
                         }
                       />
                     ) : (
-                      <span className="block h-[42px] text-[15px] font-semibold text-ink-2">{nameOf(id)}</span>
+                      <span className="block min-h-[42px] text-body font-semibold text-ink-2">{nameOf(id)}</span>
                     )}
-                    {row.slow && <p className="fade-in pt-1 text-[12px] text-ink-3">{t.largeBackup}</p>}
+                    {row.slow && <p className="fade-in pt-1 text-caption text-ink-3">{t.largeBackup}</p>}
                     {row.phase === 'failed' && error && !stoppedEarly && (
                       <div className="rise-in pt-3">
                         <Notice tone="bad">
                           <span className="block">{errorText(error, nameOf(id), verb)}</span>
-                          <span className="mt-1 block text-[13px] text-ink-2">{t.putBack}</span>
+                          <span className="mt-1 block text-small text-ink-2">{t.putBack}</span>
                         </Notice>
                       </div>
                     )}
@@ -599,8 +592,12 @@ export function Working({
               })}
             </ul>
 
+            {/* What the run found: below the list, the follow-up after the result (POLISH 5.4.3). */}
+            {finished && result?.attention && result.attention.length > 0 && (
+              <AttentionNotice afterRun className="mt-5" items={result.attention} nameOf={(id) => names.get(id) ?? ''} />
+            )}
             {finished && !anyFailed && !stoppedEarly && tips.length > 0 && (
-              <ul className="mt-5 flex flex-col gap-1.5 text-[13px] leading-5 text-ink-2">
+              <ul className="mt-5 flex flex-col gap-1.5 text-small leading-5 text-ink-2">
                 {tips.map((tip, i) => (
                   <li key={i} className="rise-in flex gap-3" style={{ animationDelay: `calc(var(--tips-at) + ${i} * var(--stagger-tips))` }}>
                     <span className="mt-[2px] shrink-0 text-ink-3" aria-hidden="true">
@@ -612,8 +609,8 @@ export function Working({
               </ul>
             )}
             {finished && notes.length > 0 && (
-              <Expander className="rise-in mt-3" label={t.leftAlone(notes.length)} labelClass="text-[13px] text-ink-2">
-                <ul className="flex flex-col gap-1.5 pt-1 pl-6 text-[13px] leading-snug text-ink-2">
+              <Expander className="rise-in mt-3" label={t.leftAlone(notes.length)} labelClass="text-small text-ink-2">
+                <ul className="flex flex-col gap-1.5 pt-1 pl-6 text-small leading-snug text-ink-2">
                   {notes.map((n, i) => (
                     <li key={i}>{noteText(n, nameOf)}</li>
                   ))}
@@ -623,7 +620,7 @@ export function Working({
             {finished && !anyFailed && !stoppedEarly && offer !== 'hidden' && doneCount > 0 && (
               <div className="rise-in mt-5 flex items-center gap-3 border-t border-line pt-4" style={{ animationDelay: 'calc(var(--tips-at) + 3 * var(--stagger-tips))' }}>
                 <BellRing size={16} className="shrink-0 text-ink-3" aria-hidden="true" />
-                <p className="min-w-0 flex-1 text-[13px] leading-5 text-ink-2">
+                <p className="min-w-0 flex-1 text-small leading-5 text-ink-2">
                   <span className="text-ink">{t.offerTitle}</span>
                   <span className="block">{offerError ? (actionOutcome(offerError) === 'preview' ? t.previewOnly : t.notSaved) : offer === 'on' ? t.offerOn : t.offerBody()}</span>
                 </p>

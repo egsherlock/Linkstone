@@ -18,6 +18,7 @@ import type {
   UndoPreview,
   VersionDetail,
   VersionId,
+  BackupResult,
 } from './types';
 
 export type OnProgress = (event: ProgressEvent) => void;
@@ -46,7 +47,10 @@ export interface Backend {
   /** `accounts`: bring back only these accounts from that entry; absent means all. */
   previewUndo(req: { historyId: HistoryId; accounts?: AccountId[] }): Promise<UndoPreview>;
   undo(req: { historyId: HistoryId; acceptPartial: boolean; accounts?: AccountId[] }, onProgress: OnProgress): Promise<ApplyResult>;
-  backupEverything(req: { versionId: VersionId }, onProgress: OnProgress): Promise<{ path?: string; bytes: number }>;
+  /** Opens the folder picker itself; a cancelled picker returns no `path`. Progress as `backupProgress`. */
+  backupEverything(req: { versionId: VersionId }, onProgress: OnProgress): Promise<BackupResult>;
+  /** Stops a backup in progress between files; the result then says `cancelled` and `unfinished`. */
+  cancelBackup(): Promise<void>;
   getSettings(): Promise<Settings>;
   setSettings(settings: Settings): Promise<Settings>;
   setAccountPrefs(req: { versionId: VersionId; accountId: AccountId; nickname?: string | null; include?: boolean }): Promise<void>;

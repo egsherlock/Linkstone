@@ -89,7 +89,7 @@ export function UndoConfirmBody({
         </p>
       )}
       {preview.perAccountNow.length > 0 && (
-        <div className="text-[13px]">
+        <div className="text-small">
           <p className="text-ink-3">{t.rightNow}</p>
           <ul className="mt-1 flex flex-col gap-0.5 text-ink-2">
             {preview.perAccountNow.map((p) => (
@@ -98,8 +98,8 @@ export function UndoConfirmBody({
           </ul>
         </div>
       )}
-      {preview.alsoUndoesNewer && <p className="text-[13px] text-warn-ink">{t.alsoUndoesNewer}</p>}
-      <p className="text-[13px] text-ink-2">{t.undoKeepsCopy}</p>
+      {preview.alsoUndoesNewer && <p className="text-small text-warn-ink">{t.alsoUndoesNewer}</p>}
+      <p className="text-small text-ink-2">{t.undoKeepsCopy}</p>
     </div>
   );
 }

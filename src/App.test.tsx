@@ -196,7 +196,7 @@ describe('a machine shaped like the real one', () => {
 const PREVIEW = 'This copy of Linkstone can only look. It changes nothing.';
 
 describe('the look-only build (AppInfo.lookOnly)', () => {
-  it('says so before the first choice, shows the review from the scan, and "Link now" answers with the note in place', async () => {
+  it('says so before the first choice, and shows the review from the scan with no Link button to press', async () => {
     const user = userEvent.setup();
     await start('firstRun', [], { lookOnly: true });
     await screen.findByRole('heading', { name: 'Which account is your main?' });
@@ -206,18 +206,17 @@ describe('the look-only build (AppInfo.lookOnly)', () => {
     await screen.findByRole('heading', { name: "Here's what would change" });
     expect(screen.getByText(/3 accounts would be linked to WoW1/)).toBeTruthy();
     expect(screen.getAllByText(PREVIEW).length).toBe(1);
-    await user.click(screen.getByRole('button', { name: 'Link now' }));
-    expect(screen.getByRole('heading', { name: "Here's what would change" })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Link now' })).toBeNull();
     expect(screen.queryByRole('heading', { name: /^Linking/ })).toBeNull();
     expect(screen.getByText(PREVIEW)).toBeTruthy();
   });
 
-  it("answers a card's button with the note, never opening the run", async () => {
-    const user = userEvent.setup();
+  it("offers no change button on the card, only the note that says why", async () => {
     const { backend } = await start('patchUnlinked', [], { lookOnly: true });
     const apply = vi.spyOn(backend, 'applyPlan');
     await screen.findByText(PREVIEW);
-    await user.click(screen.getByRole('button', { name: 'Fix now' }));
+    // No pressable change in the look-only build: the button is absent and the note says why.
+    expect(screen.queryByRole('button', { name: 'Fix now' })).toBeNull();
     expect(screen.queryByRole('heading', { name: /^Fixing/ })).toBeNull();
     expect(screen.getByText(PREVIEW)).toBeTruthy();
     expect(apply).not.toHaveBeenCalled();
@@ -319,15 +318,6 @@ describe('History', () => {
 });
 
 describe('round three: what the final contract adds', () => {
-  it('hides "Back up everything now" while the core has not built it', async () => {
-    const user = userEvent.setup();
-    await start('linked');
-    await user.click(await screen.findByRole('button', { name: 'History' }));
-    await screen.findByRole('heading', { name: 'History' });
-    expect(screen.queryByRole('button', { name: 'Back up everything now' })).toBeNull();
-    expect(screen.queryByText(/use Back up everything now/)).toBeNull();
-  });
-
   it("says an entry made under another main is undone once the main is changed back, with Change main", async () => {
     const user = userEvent.setup();
     await start('undoAcrossMain');
@@ -394,11 +384,19 @@ describe('round three: what the final contract adds', () => {
   });
 });
 
+/** "Unlink one account" in the version page's Unlink section, then that account (POLISH 8.1). */
+async function openUnlink(user: ReturnType<typeof userEvent.setup>, name: string) {
+  await user.click(await screen.findByRole('button', { name: /^Unlink one account/ }));
+  const pick = await screen.findByRole('dialog');
+  await user.click(within(pick).getByRole('radio', { name }));
+  await user.click(within(pick).getByRole('button', { name: 'Continue' }));
+}
+
 describe('unlinking, with the version', () => {
   it('unlinks one account keeping a copy, says where to undo, and leaves it Not linked without asking to link it again', async () => {
     const user = userEvent.setup();
     await start('linked');
-    await user.click(await screen.findByRole('button', { name: 'Unlink WoW2' }));
+    await openUnlink(user, 'WoW2');
     const dialog = await screen.findByRole('dialog');
     expect(within(dialog).getByRole('heading', { name: 'Unlink WoW2?' })).toBeTruthy();
     expect(within(dialog).getByRole('radio', { name: /Keep a copy of what it uses now/ }).getAttribute('aria-checked')).toBe('true');
@@ -415,7 +413,7 @@ describe('unlinking, with the version', () => {
   it('puts back what it had before linking, through the undo review', async () => {
     const user = userEvent.setup();
     await start('linked');
-    await user.click(await screen.findByRole('button', { name: 'Unlink WoW3' }));
+    await openUnlink(user, 'WoW3');
     let dialog = await screen.findByRole('dialog');
     await user.click(within(dialog).getByRole('radio', { name: /Put back what it had before linking/ }));
     await user.click(within(dialog).getByRole('button', { name: 'Unlink' }));
@@ -428,7 +426,7 @@ describe('unlinking, with the version', () => {
   it('offers only a copy for an account another tool had linked, and says why', async () => {
     const user = userEvent.setup();
     await start('unlinkAdopted');
-    await user.click(await screen.findByRole('button', { name: 'Unlink WoW3' }));
+    await openUnlink(user, 'WoW3');
     const dialog = await screen.findByRole('dialog');
     await within(dialog).findByText('It was already linked when Linkstone first saw it, so there is no older copy to put back.');
     expect(within(dialog).queryByRole('radio')).toBeNull();
@@ -437,19 +435,18 @@ describe('unlinking, with the version', () => {
   it('unlinks every account from the bottom of the version page, pointing to History for old settings', async () => {
     const user = userEvent.setup();
     await start('linked');
-    await user.click(await screen.findByRole('button', { name: 'Unlink all accounts' }));
+    await user.click(await screen.findByRole('button', { name: /^Unlink all accounts/ }));
     const dialog = await screen.findByRole('dialog');
     expect(within(dialog).getByText("To put one account's old settings back instead, use History.")).toBeTruthy();
     await user.click(within(dialog).getByRole('button', { name: 'Unlink all' }));
     await screen.findByText('Unlinked 4 accounts. Each keeps its own copy now.', undefined, { timeout: 15000 });
   });
 
-  it('opens the unlink dialog when the Link switch is turned off on a linked account, and the row stays Linked', async () => {
+  it(`offers "Unlink WoW2" in a linked account's Details, and the row stays Linked until it runs`, async () => {
     const user = userEvent.setup();
     await start('linked');
     await user.click(await screen.findByRole('button', { name: /^WoW2/ }));
-    await screen.findByText('Linked to your main. Switching this off unlinks it.');
-    await user.click(screen.getByRole('switch', { name: 'Link this account' }));
+    await user.click(await screen.findByRole('button', { name: 'Unlink WoW2' }));
     await screen.findByRole('heading', { name: 'Unlink WoW2?' });
     expect(screen.getAllByText('Linked').length).toBeGreaterThan(0);
   });
@@ -457,7 +454,7 @@ describe('unlinking, with the version', () => {
   it('keeps an unlink to one account in its space check', async () => {
     const user = userEvent.setup();
     await start('unlinkNoSpace');
-    await user.click(await screen.findByRole('button', { name: 'Unlink WoW2' }));
+    await openUnlink(user, 'WoW2');
     const dialog = await screen.findByRole('dialog');
     await within(dialog).findByText(/Keeping a copy needs 480 MB free on drive C:/);
     expect(within(dialog).getByRole('button', { name: 'Unlink' }).hasAttribute('disabled')).toBe(true);
@@ -534,10 +531,102 @@ describe('the independent review: fixes', () => {
     const user = userEvent.setup();
     await start('linked');
     await user.click(await screen.findByRole('button', { name: 'Settings' }));
-    await screen.findByText("For every game version, also copy your main's");
-    expect(screen.getByText('Used the next time you link or update.')).toBeTruthy();
+    await screen.findByText('What Linkstone copies');
+    // COPY-OPTIONS 6: the three files on, the four game options off, one per row.
+    for (const name of ['Keybinds', 'Macros', 'HUD layout']) expect(screen.getByRole('switch', { name: new RegExp(`^${name}`) }).getAttribute('aria-checked')).toBe('true');
+    for (const name of ['Camera', 'Nameplates', 'Chat options', 'Gameplay options']) expect(screen.getByRole('switch', { name: new RegExp(`^${name}`) }).getAttribute('aria-checked')).toBe('false');
+    expect(screen.queryByText('Chat windows')).toBeNull();
     expect(screen.queryByText(/Tell me if a game update breaks a link/)).toBeNull();
     expect(screen.queryByText('Unlink all accounts')).toBeNull();
+  });
+});
+
+describe('copy switches and a main that looks reset (COPY-OPTIONS 6)', () => {
+  it('asks before the one-press Update copies macros that look reset, safe choice first, and sends the answer', async () => {
+    const user = userEvent.setup();
+    await start('mainLooksReset');
+    await user.click(await screen.findByRole('button', { name: /^Update/ }));
+    const dialog = await screen.findByRole('dialog');
+    within(dialog).getByText("Your main's macros look reset (53 before, none now). Copy them to your other accounts anyway?");
+    const buttons = within(dialog).getAllByRole('button');
+    expect(buttons.map((b) => b.textContent)).toEqual(['Copy anyway', 'Skip macros this time']);
+    // The safe answer is the main button, and the default.
+    expect(buttons[1].className).toContain('bg-accent');
+    expect(buttons[1].hasAttribute('autofocus') || document.activeElement === buttons[1]).toBe(true);
+    await user.click(within(dialog).getByRole('button', { name: 'Skip macros this time' }));
+    await screen.findByRole('heading', { name: /^Updat/ });
+  });
+
+  it('shows at most a count of changed game options in the review row', async () => {
+    const user = userEvent.setup();
+    await start('firstRun');
+    await user.click(await screen.findByRole('button', { name: 'Continue' }));
+    await user.click(await screen.findByRole('button', { name: "What's copied" }));
+    await user.click(screen.getByRole('switch', { name: /^Camera/ }));
+    expect((await screen.findAllByText(/settings? changes?/)).length).toBeGreaterThan(0);
+  });
+});
+
+describe('Back up everything now', () => {
+  async function openHistory(name: ScenarioName, lookOnly = false) {
+    const user = userEvent.setup();
+    await start(name, [], { lookOnly });
+    await user.click(await screen.findByRole('button', { name: 'History' }));
+    await screen.findByRole('heading', { name: 'History' });
+    return user;
+  }
+
+  it('backs up from History, says where it went and how many files, and lists it with Show', async () => {
+    const user = await openHistory('linked');
+    await user.click(screen.getByRole('button', { name: 'Back up everything now' }));
+    await screen.findByText(/^Backed up 3,310 files \(.*\) to D:.WoW backups/, {}, { timeout: 5000 });
+    await waitFor(() => expect(screen.getAllByText(/WoW backup /).length).toBeGreaterThan(1));
+  });
+
+  it('works in the look-only build too', async () => {
+    const user = await openHistory('linked', true);
+    await user.click(screen.getByRole('button', { name: 'Back up everything now' }));
+    await screen.findByText(/^Backed up 3,310 files/, {}, { timeout: 5000 });
+  });
+
+  it('says how many files could not be copied', async () => {
+    const user = await openHistory('backupNotCopied');
+    await user.click(screen.getByRole('button', { name: 'Back up everything now' }));
+    await screen.findByText(/4 files couldn't be copied/, {}, { timeout: 5000 });
+  });
+
+  it('says a backup that stopped part way is kept and listed as unfinished', async () => {
+    const user = await openHistory('backupStopped');
+    await user.click(screen.getByRole('button', { name: 'Back up everything now' }));
+    await screen.findByText(/^Stopped before the end\./, {}, { timeout: 5000 });
+    await screen.findByText(/^Unfinished: .* of 3,310 files were copied\./);
+  });
+
+  it('says nothing when the folder picker is cancelled', async () => {
+    const user = await openHistory('backupPickerCancelled');
+    await user.click(screen.getByRole('button', { name: 'Back up everything now' }));
+    await waitFor(() => expect(screen.queryByText(/^Counting files/)).toBeNull());
+    expect(screen.getByRole('button', { name: 'Back up everything now' })).toBeTruthy();
+    expect(screen.queryByText(/^Backed up \d/)).toBeNull();
+  });
+
+  it('answers each refusal in plain words', async () => {
+    let user = await openHistory('backupInsideGame');
+    await user.click(screen.getByRole('button', { name: 'Back up everything now' }));
+    await screen.findByText(/won't save a backup inside a World of Warcraft folder/);
+    cleanup();
+    user = await openHistory('backupNothing');
+    await user.click(screen.getByRole('button', { name: 'Back up everything now' }));
+    await screen.findByText(/has no settings yet, so there's nothing to back up/);
+  });
+
+  it('offers it once, quietly, on the review', async () => {
+    const user = userEvent.setup();
+    await start('firstRun');
+    await user.click(await screen.findByRole('button', { name: 'Continue' }));
+    await user.click(await screen.findByRole('button', { name: 'Back up everything first' }));
+    await screen.findByText(/^Backed up 3,310 files/, {}, { timeout: 5000 });
+    expect(screen.queryByRole('button', { name: 'Back up everything first' })).toBeNull();
   });
 });
 
@@ -553,7 +642,7 @@ describe('reconciled with the generated contract', () => {
   it('says why there is no older copy when the backup from before linking is gone', async () => {
     const user = userEvent.setup();
     await start('backupMissing');
-    await user.click(await screen.findByRole('button', { name: 'Unlink WoW2' }));
+    await openUnlink(user, 'WoW2');
     const dialog = await screen.findByRole('dialog');
     await within(dialog).findByText('Its backup from before linking is gone, so there is no older copy to put back.');
     expect(within(dialog).queryByRole('radio')).toBeNull();

@@ -1,20 +1,19 @@
 import { forwardRef, useEffect, useLayoutEffect, useRef, useState, type ButtonHTMLAttributes, type ReactNode } from 'react';
 import { Spinner } from './Spinner';
 
-export type ButtonVariant = 'primary' | 'secondary' | 'quiet' | 'danger' | 'dangerFill';
+export type ButtonVariant = 'primary' | 'secondary' | 'quiet';
 
+// One recipe per variant (POLISH 4.1, 2.9, 2.10). Every variant has a 1 px border, transparent
+// where it is not seen, so Windows High Contrast draws an edge round every button.
 const variants: Record<ButtonVariant, string> = {
-  // The one main button per view.
+  // The one main button per view. Disabled: the same button faded, not a grey look-alike.
   primary:
-    'bg-accent text-on-accent font-semibold hover:bg-accent-hover active:bg-accent-press disabled:bg-raised disabled:text-ink-3 disabled:hover:bg-raised',
+    'border border-transparent bg-accent text-on-accent font-semibold hover:bg-accent-hover active:bg-accent-press disabled:bg-[color-mix(in_srgb,var(--color-accent)_35%,var(--color-canvas))] disabled:text-on-accent/60',
   // Its companion ("Back", "Cancel") and ordinary actions.
   secondary:
-    'border border-line-strong text-ink hover:bg-hover hover:border-line-hover active:bg-press disabled:text-ink-3 disabled:border-line disabled:hover:bg-transparent',
-  // Tertiary text actions ("Do this later", "Undo"), at the far left of a footer.
-  quiet: 'text-ink-2 hover:text-ink hover:bg-hover active:bg-press disabled:text-ink-3 disabled:hover:bg-transparent',
-  // Destructive, reached only in Settings.
-  danger: 'border border-bad/55 text-bad-ink hover:bg-bad/12 hover:border-bad/80 active:bg-bad/18 disabled:text-ink-3 disabled:border-line',
-  dangerFill: 'bg-bad text-on-bad font-semibold hover:brightness-110 active:brightness-95 disabled:bg-raised disabled:text-ink-3',
+    'border border-line-hover text-ink font-medium hover:bg-hover hover:border-line-active active:bg-press disabled:text-ink-3 disabled:border-line disabled:hover:bg-transparent',
+  // Tertiary actions ("Do this later", "Undo") at the far left of a footer, and "Got it".
+  quiet: 'border border-transparent text-ink-2 font-medium hover:text-ink hover:bg-hover active:bg-press disabled:text-ink-3 disabled:hover:bg-transparent',
 };
 
 /** Shown only if the action takes over 150 ms; once shown, stays at least 400 ms (MOTION.md 4). */
@@ -58,7 +57,8 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
     if (busy && inner.current) setLockWidth(inner.current.offsetWidth);
     if (!busy) setLockWidth(undefined);
   }, [busy]);
-  const h = size === 'sm' ? 'h-8 px-3 text-[13px]' : 'h-9 px-4 text-[14px]';
+  // md: 36 px, at least 88 wide so "Back" and "Done" never look like chips; sm: 32 px.
+  const h = size === 'sm' ? 'min-h-8 px-3 text-small' : 'min-h-9 min-w-[88px] px-4 text-body';
   return (
     <button
       type="button"
@@ -72,7 +72,7 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
       disabled={rest.disabled || busy}
       aria-busy={busy || undefined}
       style={{ ...style, minWidth: lockWidth }}
-      className={`press inline-flex shrink-0 items-center justify-center gap-2 rounded-[var(--radius-control)] whitespace-nowrap ${h} ${variants[variant]} ${className}`}
+      className={`press inline-flex shrink-0 items-center justify-center gap-2 rounded-control whitespace-nowrap ${h} ${variants[variant]} ${className}`}
     >
       {showSpinner ? <Spinner size={14} /> : icon}
       {children}
@@ -83,7 +83,8 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
 /** A plain text button inside a sentence ("Change", "Check again", "Is it safe?"). */
 export function TextButton({ children, className = '', ...rest }: ButtonHTMLAttributes<HTMLButtonElement>) {
   return (
-    <button type="button" {...rest} className={`press link-button rounded-sm text-ink-2 hover:text-ink ${className}`}>
+    // 24 px hit area by padding, pulled back by margin so the line of text does not move (POLISH 4.2).
+    <button type="button" {...rest} className={`link-button -my-[3px] rounded-sm py-[3px] text-ink-2 transition-colors hover:text-ink ${className}`}>
       {children}
     </button>
   );

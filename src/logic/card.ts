@@ -18,7 +18,8 @@ export type CardAction =
   | 'history'
   | 'showFolder'
   | 'reviewLinked'
-  | 'linkAll';
+  | 'linkAll'
+  | 'linkOne';
 
 export interface CardButton {
   label: string;
@@ -70,8 +71,8 @@ const lookOnlyTone: Record<LookOnlyReason, Tone> = {
   movedByAnotherTool: 'attention',
   restorePointsMoved: 'attention',
   historyDamaged: 'info',
-  otherWindow: 'info',
-  otherWindowsUser: 'info',
+  otherWindow: 'attention', // asks the user to close the other window (POLISH 5.11.3)
+  otherWindowsUser: 'attention', // asks the user to reopen Linkstone normally
   newerHistory: 'info',
   waitingToTidy: 'info',
 };
@@ -158,6 +159,10 @@ export function cardView(card: VersionCard, ctx: CardContext): CardView {
         primary: { label: t.linkIt, action: 'linkNew' },
       };
     case 'notLinked':
+      // The core says `notLinked` when the main is set and no other account is linked: the same
+      // words the rows give (they decide), so the card and the list never disagree.
+      if (ctx.linkedOthers === 0)
+        return { tone: 'idle', sentence: t.noneLinkedTo(ctx.mainName), primary: { label: t.linkAccounts, action: 'linkAll' } };
       return { tone: 'attention', sentence: t.someNotLinked(card.count), primary: { label: t.linkN(card.count), action: 'linkRest' } };
     case 'notSetUp':
       return {

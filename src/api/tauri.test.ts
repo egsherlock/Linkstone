@@ -15,7 +15,7 @@ function record(): Call[] {
   return calls;
 }
 
-const link = { addonSettings: true, keybinds: true, macros: true, hudLayout: true, gameSettings: false, chatWindows: false };
+const link = { addonSettings: true, keybinds: true, macros: true, hudLayout: true, camera: false, nameplates: false, chatOptions: false, gameplayOptions: false };
 
 describe('TauriBackend', () => {
   afterEach(() => clearMocks());
@@ -41,6 +41,7 @@ describe('TauriBackend', () => {
     await b.previewUndo({ historyId: 'h' });
     await b.undo({ historyId: 'h', acceptPartial: true }, progress);
     await b.backupEverything({ versionId: 'v' }, progress);
+    await b.cancelBackup();
     await b.getSettings();
     await b.setSettings({ link, showHiddenVersions: false, includeOldAccounts: false, tellMeAfterUpdate: false, updateNoticeOffered: false });
     await b.setAccountPrefs({ versionId: 'v', accountId: 'a', include: true });

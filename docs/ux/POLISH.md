@@ -330,6 +330,71 @@ in the same column. Two supporting changes:
 - The "Needs fixing" reason line under the status (`22-home-link-broke`) stays `ink-3`,
   not red, so red in a row is only ever the word and its dot.
 
+### 3.6 As built (2026-12-09)
+
+**Neutrals: the less-blue set (2.6's option), kept.** Compared on `20-home-linked` and
+`38-home-eight-linked` with class-coloured rosters: on the navy neutrals the blue Shaman,
+cyan Mage and violet names sat in a blue cast and the gold accent read warmer than it is; on
+the graphite set every class colour reads as itself and the page looks cleaner. Accent and
+status roles unchanged. `src/index.css` `:root`:
+
+```css
+--p-canvas: #0e1219;  --p-rail: #0a0d12;  --p-surface: #141921;  --p-raised: #1a202b;
+--p-hover: #1f2633;   --p-press: #252c3a;
+--p-line: #232934;    --p-line-strong: #303745;  --p-line-hover: #3c4454;  /* secondary edge at rest */
+--p-line-active: #4c5566;  /* secondary edge on hover */   --p-line-input: #677084;  /* inputs only */
+--p-ink: #e9ecf1;     --p-ink-2: #aab2bf;   --p-ink-3: #8c95a5;
+/* accent #e3b45a, on-accent #1b1305, ok / warn / bad and their -ink: unchanged */
+```
+
+**Class colours** (`--class-1` to `--class-13`, `--class-7-era`; `src/ui/classColours.ts`
+picks by version and checks the valid IDs per version from `CHARACTERS.md` 8.5). Two values
+differ from 3.2: Death Knight lifted further to `#EC7082` and Warlock lifted to `#8F90F0`,
+because 3.2's values fall under 4.5 on the pressed row (`#E8687B` 4.35, `#8788EE` 4.41 on
+the proposed press). Every class now passes 4.5 on every surface, pressed included (WCAG
+2.x, computed):
+
+| Class | Use | canvas | surface | raised | hover | press | Note |
+|---|---|---|---|---|---|---|---|
+| Warrior | `#C69B6D` | 7.43 | 6.98 | 6.47 | 6.01 | 5.54 | game value |
+| Paladin | `#F48CBA` | 8.32 | 7.82 | 7.24 | 6.73 | 6.20 | game value |
+| Hunter | `#AAD372` | 10.96 | 10.30 | 9.55 | 8.87 | 8.18 | game value |
+| Rogue | `#FFF468` | 16.43 | 15.45 | 14.31 | 13.30 | 12.26 | game value |
+| Priest | `#FFFFFF` | 18.76 | 17.64 | 16.34 | 15.18 | 14.00 | game value |
+| Death Knight | `#EC7082` | 6.44 | 6.05 | 5.61 | 5.21 | 4.80 | lifted from #C41E3A |
+| Shaman | `#3D9BFF` | 6.55 | 6.16 | 5.70 | 5.30 | 4.89 | lifted from #0070DD |
+| Shaman, Classic Era | `#F48CBA` | 8.32 | 7.82 | 7.24 | 6.73 | 6.20 | Era keeps the pink Shaman |
+| Mage | `#3FC7EB` | 9.45 | 8.89 | 8.23 | 7.65 | 7.05 | game value |
+| Warlock | `#8F90F0` | 6.63 | 6.23 | 5.77 | 5.36 | 4.94 | lifted from #8788EE (4.41 on press) |
+| Monk | `#00FF98` | 14.08 | 13.23 | 12.26 | 11.39 | 10.50 | game value |
+| Druid | `#FF7C0A` | 7.27 | 6.84 | 6.33 | 5.88 | 5.43 | game value |
+| Demon Hunter | `#C77DE3` | 6.68 | 6.27 | 5.81 | 5.40 | 4.98 | lifted from #A330C9 |
+| Evoker | `#3FB39B` | 7.27 | 6.83 | 6.33 | 5.88 | 5.42 | lifted from #33937F |
+
+| Text | Value | canvas | surface | raised | hover | press |
+|---|---|---|---|---|---|---|
+| `ink` | `#e9ecf1` | 15.84 | 14.89 | 13.80 | 12.82 | 11.82 |
+| `ink-2` | `#aab2bf` | 8.78 | 8.25 | 7.65 | 7.11 | 6.55 |
+| `ink-3` | `#8c95a5` | 6.22 | 5.84 | 5.41 | 5.03 | 4.64 |
+| `bad-ink` | `#ffa3a3` | 9.85 | 9.25 | 8.57 | 7.97 | 7.35 |
+| `warn-ink` | `#f8c886` | 12.15 | 11.42 | 10.58 | 9.83 | 9.06 |
+| `ok-ink` | `#93e2bb` | 12.36 | 11.62 | 10.76 | 10.00 | 9.22 |
+| `focus` | `#7eaaff` | 8.11 | 7.63 | 7.06 | 6.56 | 6.05 |
+| `accent` | `#e3b45a` | 9.78 | 9.19 | 8.51 | 7.91 | 7.29 |
+
+on-accent on accent 9.58 on accent-press 7.93
+line-input on surface 3.55 raised 3.29 canvas 3.78
+line-hover (secondary edge) on canvas 1.92
+raised vs surface 1.08 hover vs raised 1.08 hover vs surface 1.16
+
+Rules as built: class colour only on a character name (cards, rows, review, working and
+finished rows, the one-account screen, Details' table), at weight 500; unknown class, a
+class the version does not have, an old character and every name in a dimmed account:
+plain text, nothing else. Account titles, History, banners, dialogs and the rail never carry
+class colour. The class as a word only in Details (a native tooltip and the screen reader's
+name), with the one quiet line "Class is read from the game's Adventure Guide setting."
+shown when a name there is coloured. Forced colours drops class colours by design.
+
 ---
 
 ## 4. Primitives

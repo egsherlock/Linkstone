@@ -13,7 +13,7 @@ export function Expander({
   open: controlled,
   onOpenChange,
   className = '',
-  labelClass = 'text-[13px] font-semibold text-ink-2',
+  labelClass = 'text-small font-medium text-ink-2',
 }: {
   label: ReactNode;
   children: ReactNode;
@@ -40,7 +40,7 @@ export function Expander({
         aria-expanded={open}
         aria-controls={id}
         onClick={toggle}
-        className={`press -mx-1.5 flex items-center gap-1.5 rounded-[6px] px-1.5 py-1 hover:text-ink ${labelClass}`}
+        className={`press -mx-1.5 flex items-center gap-1.5 rounded-sm px-1.5 py-1 hover:text-ink ${labelClass}`}
       >
         <ChevronDown size={15} aria-hidden="true" className="chevron" style={{ transform: open ? 'rotate(0deg)' : 'rotate(-90deg)' }} />
         {label}
