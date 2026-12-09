@@ -16,7 +16,7 @@
 //! facts, inspect a link, open a file for reading with full sharing): no handle with
 //! write, delete or write-attribute access to a source path exists anywhere in this
 //! program, nothing is locked, and detection reads the source through a platform whose
-//! every changing call is refused and counted. There is no `std::process::Command` and no
+//! every changing call is refused and counted. No program is launched and there is no
 //! recursive delete here; the only removal of a tree is the test kit's own cleanup of the
 //! temp folder it made.
 //!

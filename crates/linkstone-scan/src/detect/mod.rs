@@ -36,6 +36,8 @@ pub struct Locations {
 /// The real machine's `product.db` locations: `%ProgramData%` and `X:\ProgramData` on
 /// every drive letter (Windows), `/Users/Shared` (macOS). Never used by tests.
 pub fn default_product_db_paths() -> Vec<PathBuf> {
+    // Only Windows and macOS add to this list.
+    #[cfg_attr(not(any(windows, target_os = "macos")), allow(unused_mut))]
     let mut out: Vec<PathBuf> = Vec::new();
     #[cfg(windows)]
     {
