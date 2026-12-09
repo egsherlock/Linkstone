@@ -345,10 +345,13 @@ pub trait LinkOps: Send + Sync {
     /// Turning this into K0-K9 needs context and is done by [`crate::classify`].
     fn inspect(&self, path: &Path) -> Result<Node, PlatformError>;
 
-    /// Remove a directory link through its own handle, only if it is a junction or a
-    /// directory symbolic link, not a volume root, and its stored target equals
-    /// `expected_stored_target` exactly. Clears read-only on the link object first if set
-    /// (I-7, PM-03). Never touches the target.
+    /// Remove a directory link only if it is a junction or a directory symbolic link (any
+    /// symlink on Unix), not a volume root, and its stored target equals
+    /// `expected_stored_target` exactly. Windows checks and deletes through the link's own
+    /// handle; Unix checks relative to the pinned parent folder and confirms the same
+    /// object by device and inode just before `unlinkat` (a short window remains, N3-9).
+    /// Clears read-only (Windows) or the Locked flag (macOS) on the link object first if
+    /// set (I-7, PM-03). Never touches the target.
     fn remove_dir_link(
         &self,
         link: &Path,
@@ -449,17 +452,20 @@ impl Clock for SystemClock {
 pub trait Fs: Send + Sync {
     /// Same-volume move of a file or folder that fails if `to` exists. Never replaces,
     /// never copies (MOVEFILE without REPLACE_EXISTING or COPY_ALLOWED; Linux
-    /// RENAME_NOREPLACE; macOS RENAME_EXCL). Write-through. Cross-volume fails
+    /// RENAME_NOREPLACE; macOS RENAME_EXCL; on a Unix volume without either, the fallback
+    /// in `platform::unix::move_exclusive_fallback`). Write-through. Cross-volume fails
     /// ([`PlatformErrorKind::NotSameDevice`]) and is never retried as copy (MC-07, FS-05).
     fn move_exclusive(&self, from: &Path, to: &Path) -> Result<(), PlatformError>;
     /// The one deliberate replace: rename a verified temp file over `target`, with
     /// write-through (CP rules, I-5). Files only.
     fn replace_file(&self, temp: &Path, target: &Path) -> Result<(), PlatformError>;
-    /// Create a new file (fails if the name exists), write `bytes`, flush to disk. Normal
-    /// attributes (CP-09). Returns the new file's identity.
+    /// Create a new file (fails if the name exists, including a link at the name, which is
+    /// never followed), write `bytes`, flush to disk. Normal attributes (CP-09). Returns
+    /// the new file's identity.
     fn write_new_file(&self, path: &Path, bytes: &[u8]) -> Result<FileIdentity, PlatformError>;
-    /// Append `bytes` to a file (created if absent) and flush to disk before returning
-    /// (I-4).
+    /// Append `bytes` to one of Linkstone's own files (created if absent) and flush to
+    /// disk before returning (I-4). A link at the name is refused, never followed (N3-8:
+    /// [`PlatformErrorKind::ComponentIsLink`]).
     fn append_sync(&self, path: &Path, bytes: &[u8]) -> Result<(), PlatformError>;
     /// Create one folder; fails if the name exists. Not recursive.
     fn create_dir(&self, path: &Path) -> Result<FileIdentity, PlatformError>;
@@ -478,8 +484,9 @@ pub trait Fs: Send + Sync {
     /// Make a rename in `dir` durable (Unix `fsync` on the folder; a no-op on Windows,
     /// where moves are write-through).
     fn sync_dir(&self, dir: &Path) -> Result<(), PlatformError>;
-    /// Clear read-only on a file whose identity is `expected` (CP-08, after the user said
-    /// "Replace it"). Returns whether it was set.
+    /// Clear read-only (Windows attribute; Unix write bit; macOS Locked flag) on the object
+    /// whose identity is `expected` (CP-08, after the user said "Replace it"), acting on
+    /// that object itself, never through a link. Returns whether anything was set.
     fn clear_read_only(&self, path: &Path, expected: FileIdentity) -> Result<bool, PlatformError>;
     /// Remove a file Linkstone created, only if its identity is `expected` (I-11).
     fn remove_own_file(&self, path: &Path, expected: FileIdentity) -> Result<(), PlatformError>;
@@ -492,7 +499,9 @@ pub trait Fs: Send + Sync {
     ) -> Result<(), PlatformError>;
     /// Open (creating if needed) and lock `path` exclusively, with no sharing on Windows
     /// (I-6). Fails with [`PlatformErrorKind::SharingViolation`] or
-    /// [`PlatformErrorKind::Locked`] when another holder has it.
+    /// [`PlatformErrorKind::Locked`] when another holder has it, and with
+    /// [`PlatformErrorKind::ComponentIsLink`] when the name is a link (never followed or
+    /// created through, N3-8).
     fn try_lock(&self, path: &Path) -> Result<FileLock, PlatformError>;
     /// Whether another holder has the lock at `path` (I-6), for look-only screens and
     /// `--check` mode. Never creates the file: an absent file means "not held".

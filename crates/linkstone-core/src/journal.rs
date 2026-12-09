@@ -339,8 +339,11 @@ impl std::fmt::Debug for Journal {
 
 impl Journal {
     /// Take the install lock in `linkstone_dir` (which must exist), read the journal,
-    /// and get ready to append. Refuses with [`CoreError::OtherWindow`] when the lock is
-    /// held (CR-05), [`CoreError::HistoryDamaged`] in safe mode (CR-03) and
+    /// and get ready to append. Refuses with [`CoreError::RestorePointsMoved`] when
+    /// `linkstone_dir` is not a plain folder (a link, EX-21), before anything is made in
+    /// it; [`CoreError::MovedByAnotherTool`] when the lock or the journal is a link
+    /// (N3-8, look-only); [`CoreError::OtherWindow`] when the lock is held (CR-05);
+    /// [`CoreError::HistoryDamaged`] in safe mode (CR-03) and
     /// [`CoreError::NewerHistory`] for a newer schema (CR-07). A torn tail is
     /// acknowledged with a `torn_tail` record before anything else is written (CR-02).
     pub fn open(

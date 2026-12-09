@@ -1,6 +1,5 @@
 //! What the engine asked of the base layer: exact link re-creation (section 4 "re-create
-//! the recorded link"), the PM-01 diagnosis (A-10), restore points that keep links inside
-//! a folder, and the by-content check (EX-20).
+//! the recorded link"), the PM-01 diagnosis (A-10), and the by-content check (EX-20).
 #![cfg(windows)]
 
 use std::ffi::OsStr;
@@ -17,10 +16,8 @@ use linkstone_core::platform::{
 };
 use linkstone_core::restore::{self, Check, CheckDepth, Manifest, RestorePointId, Store};
 use linkstone_testkit::raw::set_dacl_sddl;
-use linkstone_testkit::tree::{junction, mkdir, write};
-use linkstone_testkit::{
-    FakeInstall, FaultyPlatform, Snapshot, TestDir, assert_nothing_lost, assert_same, ops,
-};
+use linkstone_testkit::tree::{mkdir, write};
+use linkstone_testkit::{FakeInstall, FaultyPlatform, Snapshot, TestDir, assert_same, ops};
 
 fn n() -> Native {
     Native::default()
@@ -266,7 +263,7 @@ fn nothing_holding_it_and_full_rights_is_unnamed() {
 }
 
 // ---------------------------------------------------------------------------------------
-// 3 and 4. Restore points with links inside, and the by-content check
+// 3. The by-content check
 
 fn manifest(id: RestorePointId, items: Vec<restore::ManifestItem>) -> Manifest {
     Manifest {
@@ -281,116 +278,6 @@ fn manifest(id: RestorePointId, items: Vec<restore::ManifestItem>) -> Manifest {
         items,
         removed_links: Vec::new(),
     }
-}
-
-#[test]
-fn a_settings_folder_holding_links_is_backed_up_with_its_links_as_links() {
-    let install = FakeInstall::new();
-    let v = install.version("_retail_", "wow", "Wow.exe");
-    let main = v.add_account("123456789#1");
-    let alt = v.add_account("123456789#2");
-    junction(
-        install.guard(),
-        &alt.settings().join("Shared addon"),
-        &main.settings(),
-    );
-    junction(
-        install.guard(),
-        &alt.settings().join("Gone"),
-        &install.test_dir().path().join("nowhere"),
-    );
-    let main_before = Snapshot::take(&main.settings());
-    let all_before = Snapshot::take(install.test_dir().path());
-
-    // The plain describe still refuses; the new one records the links.
-    let original = Path::new("WTF")
-        .join("Account")
-        .join("123456789#2")
-        .join("SavedVariables");
-    assert!(
-        restore::describe(
-            &n(),
-            &alt.settings(),
-            EncodedPath::from(original.as_path()),
-            "x"
-        )
-        .is_err()
-    );
-    let (item, inner) = restore::describe_keeping_links(
-        &n(),
-        &n(),
-        &alt.settings(),
-        EncodedPath::from(original.as_path()),
-        "WoW2's addon settings",
-    )
-    .unwrap();
-    assert_eq!(item.files, 3, "only the real files are counted");
-    assert_eq!(inner.len(), 2);
-    assert!(inner.iter().all(|l| l.kind == LinkKind::Junction));
-
-    let store = Store::new(v.path());
-    store.prepare(&n(), &n(), &n()).unwrap();
-    let id = RestorePointId::new("2026-12-09T15:30:05Z".parse().unwrap(), 1);
-    let point = store
-        .create_with_links(&n(), &manifest(id.clone(), vec![item]), &inner)
-        .unwrap();
-    let dest = store.prepare_item(&n(), &n(), &point, &original).unwrap();
-    n().move_exclusive(&alt.settings(), &dest).unwrap();
-
-    assert!(matches!(
-        store.check(&n(), &id).unwrap(),
-        Check::Complete(_)
-    ));
-    assert!(matches!(
-        store
-            .check_with(&n(), &n(), &id, CheckDepth::Content)
-            .unwrap(),
-        Check::Complete(_)
-    ));
-    assert_eq!(store.links(&n(), &id).unwrap(), inner);
-    let text = String::from_utf8(
-        n().read_file(&point.path.join(restore::HOW_TO_FILE))
-            .unwrap(),
-    )
-    .unwrap();
-    assert!(text.contains("Shared addon"));
-    assert_same(&main_before, &Snapshot::take(&main.settings()));
-    assert_nothing_lost(&all_before, &Snapshot::take(install.test_dir().path()));
-
-    // A recorded link that goes missing makes the restore point partial.
-    let gone = dest.join("Gone");
-    let stored = link_info(&gone).stored_target;
-    n().remove_dir_link(&gone, &stored).unwrap();
-    match store.check(&n(), &id).unwrap() {
-        Check::Partial { have, total, .. } => assert_eq!((have, total), (4, 5)),
-        other => panic!("{other:?}"),
-    }
-    assert_same(&main_before, &Snapshot::take(&main.settings()));
-}
-
-#[test]
-fn a_link_list_naming_another_restore_point_is_damage() {
-    let install = FakeInstall::new();
-    let v = install.version("_retail_", "wow", "Wow.exe");
-    let store = Store::new(v.path());
-    store.prepare(&n(), &n(), &n()).unwrap();
-    let id = RestorePointId::new("2026-12-09T15:30:05Z".parse().unwrap(), 2);
-    let p = store.create(&n(), &manifest(id.clone(), vec![])).unwrap();
-    let other = restore::LinkList {
-        v: 1,
-        id: RestorePointId::new("2026-12-09T15:30:05Z".parse().unwrap(), 3),
-        links: Vec::new(),
-    };
-    n().write_new_file(
-        &p.path.join(restore::LINKS_FILE),
-        &serde_json::to_vec(&other).unwrap(),
-    )
-    .unwrap();
-    assert!(matches!(
-        store.check(&n(), &id).unwrap(),
-        Check::ManifestDamaged { .. }
-    ));
-    assert!(store.links(&n(), &id).is_err());
 }
 
 #[test]

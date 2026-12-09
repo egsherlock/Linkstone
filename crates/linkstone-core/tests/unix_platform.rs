@@ -269,61 +269,6 @@ fn a_symlink_comes_back_exactly_including_a_broken_one() {
 }
 
 #[test]
-fn restore_points_keep_symlinks_inside_as_links() {
-    use linkstone_core::model::{EncodedPath, OpId};
-    use linkstone_core::restore::{self, Check, CheckDepth, Manifest, RestorePointId, Store};
-    let install = FakeInstall::new();
-    let v = install.version("_retail_", "wow", "World of Warcraft.app");
-    let main = v.add_account("123456789#1");
-    let alt = v.add_account("123456789#2");
-    junction(
-        install.guard(),
-        &alt.settings().join("Shared addon"),
-        &main.settings(),
-    );
-    let main_before = Snapshot::take(&main.settings());
-    let original = std::path::Path::new("WTF")
-        .join("Account")
-        .join("123456789#2")
-        .join("SavedVariables");
-    let (item, inner) = restore::describe_keeping_links(
-        &n(),
-        &n(),
-        &alt.settings(),
-        EncodedPath::from(original.as_path()),
-        "x",
-    )
-    .unwrap();
-    assert_eq!(item.files, 3);
-    assert_eq!(inner.len(), 1);
-    let store = Store::new(v.path());
-    store.prepare(&n(), &n(), &n()).unwrap();
-    let id = RestorePointId::new("2026-12-09T15:30:05Z".parse().unwrap(), 1);
-    let m = Manifest {
-        v: restore::MANIFEST_VERSION,
-        id: id.clone(),
-        op: OpId::new(),
-        created: "2026-12-09T15:30:05Z".into(),
-        label: "x".into(),
-        version_name: "Retail".into(),
-        version_folder: EncodedPath::new("_retail_"),
-        product: None,
-        items: vec![item],
-        removed_links: Vec::new(),
-    };
-    let point = store.create_with_links(&n(), &m, &inner).unwrap();
-    let dest = store.prepare_item(&n(), &n(), &point, &original).unwrap();
-    n().move_exclusive(&alt.settings(), &dest).unwrap();
-    assert!(matches!(
-        store
-            .check_with(&n(), &n(), &id, CheckDepth::Content)
-            .unwrap(),
-        Check::Complete(_)
-    ));
-    assert_same(&main_before, &Snapshot::take(&main.settings()));
-}
-
-#[test]
 fn a_parent_without_write_permission_is_no_permission() {
     use linkstone_core::platform::denial::{Denial, diagnose};
     use linkstone_core::platform::session::current_user;

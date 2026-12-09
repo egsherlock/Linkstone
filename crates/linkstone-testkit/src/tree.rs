@@ -274,6 +274,7 @@ impl Version {
     }
 
     /// Shared with `main`, and the link object itself is read-only (PM-03, TESTED E7).
+    /// Windows only: elsewhere this is an ordinary link.
     pub fn read_only_shared_account(&self, name: impl AsRef<OsStr>, main: &Account) -> Account {
         let a = self.shared_account(name, main);
         #[cfg(windows)]
@@ -362,7 +363,8 @@ impl Version {
         (a, b)
     }
 
-    /// P is a junction whose target is a file (K6 by 267, TESTED E18).
+    /// P is a link whose target is a file: a junction on Windows (K6 by 267, TESTED E18),
+    /// a symlink on Unix (K6: it leads to no folder).
     pub fn link_to_file_account(&self, name: impl AsRef<OsStr>) -> Account {
         let a = self.add_account_without_settings(name);
         let file = a.path.join("bindings-cache.wtf");

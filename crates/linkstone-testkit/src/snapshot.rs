@@ -20,7 +20,7 @@ pub enum Entry {
     Link {
         stored_target: OsString,
     },
-    /// A file symbolic link.
+    /// A Windows file symbolic link (on Unix every symlink is a [`Entry::Link`]).
     FileLink {
         stored_target: OsString,
     },

@@ -31,7 +31,8 @@ pub enum Kind {
     SharedOutside,
     /// K6: a link that cannot be followed (gone, loop, relative junction, to a file).
     Broken,
-    /// K7: not a folder: a plain file or a file symbolic link.
+    /// K7: not a folder: a plain file, or on Windows a file symbolic link. On Unix every
+    /// symlink at P is a link, and one that does not lead to a folder is K6.
     File,
     /// K8: any other reparse point, or a junction to a volume root. Never touched.
     OtherReparse,

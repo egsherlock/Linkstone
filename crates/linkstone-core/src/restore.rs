@@ -5,8 +5,11 @@
 //! `manifest.json`, `How to put this back.txt` and a `files` folder that mirrors the
 //! version folder: an account's settings folder moved in from
 //! `WTF\Account\<account>\SavedVariables` sits at `files\WTF\Account\<account>\SavedVariables`.
-//! Restore points never contain links; a link being replaced is removed and its target
-//! written into the manifest. Nothing in this module deletes a restore point, ever.
+//! Restore points never contain links: a link being replaced is removed and its target
+//! written into the manifest (`removed_links`), and a link inside a settings folder is
+//! taken out by the engine before the folder moves in and recorded in its own
+//! `links-taken-out.json` ([`LinkList`]). [`describe`] refuses a folder that still holds
+//! one. Nothing in this module deletes a restore point, ever.
 
 use std::ffi::OsString;
 use std::fmt;
@@ -242,16 +245,14 @@ impl RestorePoint {
 pub enum CheckDepth {
     /// Every file present with its recorded size (the History list).
     Sizes,
-    /// Every file's SHA-256 equal to the manifest's, every link's stored target exact.
+    /// Every file's SHA-256 equal to the manifest's.
     Content,
 }
 
-/// `links.json`: links found inside the items of a restore point. Kept as links (moved
-/// with their folder, never followed, never counted or hashed) so a settings folder that
-/// holds links can still be backed up.
-pub const LINKS_FILE: &str = "links.json";
-
-/// A link inside an item, recorded as it was stored.
+/// A link that was inside an item (a settings folder) when it went into a restore point,
+/// recorded as it was stored. Restore points never hold links: the engine takes such links
+/// out before the folder moves in and records them in its own list
+/// (`links-taken-out.json`, a [`LinkList`]), so bring back can re-create them exactly.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InnerLink {
     /// The item it belongs to: its [`ManifestItem::original`].
@@ -264,126 +265,13 @@ pub struct InnerLink {
     pub print_name: Option<EncodedPath>,
 }
 
-/// The contents of `links.json`.
+/// A list of [`InnerLink`]s recorded with one restore point. The engine writes it as
+/// `links-taken-out.json` in the restore point folder.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LinkList {
     pub v: u32,
     pub id: RestorePointId,
     pub links: Vec<InnerLink>,
-}
-
-enum LinkListRead {
-    Absent,
-    Found(Vec<InnerLink>),
-    Damaged(String),
-}
-
-fn read_link_list(
-    fs: &dyn Fs,
-    point_dir: &Path,
-    id: &RestorePointId,
-) -> Result<LinkListRead, CoreError> {
-    let bytes = match fs.read_own_file(&point_dir.join(LINKS_FILE)) {
-        Ok(b) => b,
-        Err(e) if e.kind == PlatformErrorKind::NotFound => return Ok(LinkListRead::Absent),
-        Err(e) => return Err(e.into()),
-    };
-    Ok(match serde_json::from_slice::<LinkList>(&bytes) {
-        Ok(l) if &l.id == id => LinkListRead::Found(l.links),
-        Ok(l) => LinkListRead::Damaged(format!("links.json names {}", l.id)),
-        Err(e) => LinkListRead::Damaged(format!("links.json: {e}")),
-    })
-}
-
-/// As [`describe`], but a link inside the folder is recorded as a link instead of being
-/// refused: never followed, its contents never counted or hashed, its stored target
-/// kept exactly. Anything else that is not a plain file or folder (a cloud placeholder,
-/// another reparse point) is still refused. The item itself must not be a link.
-pub fn describe_keeping_links(
-    fs: &dyn Fs,
-    links: &dyn LinkOps,
-    path: &Path,
-    original: EncodedPath,
-    label: impl Into<String>,
-) -> Result<(ManifestItem, Vec<InnerLink>), CoreError> {
-    let info = fs.file_info(path)?;
-    if info.is_link {
-        return Err(CoreError::Unexpected {
-            what: format!("a link cannot go into a restore point: {}", path.display()),
-        });
-    }
-    if !info.is_dir {
-        return Ok((describe(fs, path, original, label)?, Vec::new()));
-    }
-    let mut entries = Vec::new();
-    let mut inner = Vec::new();
-    for e in walk::walk(fs, path)?.into_iter().filter(|e| {
-        !e.rel
-            .file_name()
-            .is_some_and(crate::platform::is_system_litter)
-    }) {
-        let at = path.join(&e.rel);
-        match e.kind {
-            EntryKind::Directory => {}
-            EntryKind::File => {
-                let bytes = fs.read_file(&at)?;
-                entries.push(ManifestEntry {
-                    path: EncodedPath::from(e.rel),
-                    bytes: bytes.len() as u64,
-                    sha256: sha256_hex(&bytes),
-                });
-            }
-            EntryKind::Link => match links.inspect(&at)? {
-                Node::DirLink(l) | Node::FileLink(l) => inner.push(InnerLink {
-                    item: original.clone(),
-                    path: EncodedPath::from(e.rel),
-                    kind: l.kind,
-                    stored_target: EncodedPath::new(&l.stored_target),
-                    print_name: l.print_name.map(EncodedPath::from),
-                }),
-                other => {
-                    return Err(CoreError::Unexpected {
-                        what: format!(
-                            "not a plain file, folder or link inside a restore item: {} ({other:?})",
-                            at.display()
-                        ),
-                    });
-                }
-            },
-        }
-    }
-    Ok((
-        ManifestItem {
-            original,
-            kind: ItemKind::Folder,
-            label: label.into(),
-            files: entries.len() as u64,
-            bytes: entries.iter().map(|e| e.bytes).sum(),
-            entries,
-        },
-        inner,
-    ))
-}
-
-/// [`how_to_text`] plus a paragraph naming the links kept inside the items.
-pub fn how_to_text_with_links(m: &Manifest, inner: &[InnerLink]) -> String {
-    let mut t = how_to_text(m);
-    if !inner.is_empty() {
-        t.push_str(
-            "\r\nSome folders inside were shared from elsewhere. They were moved here as they\r\n",
-        );
-        t.push_str("were, still pointing at the same places, which were not changed:\r\n");
-        for l in inner {
-            t.push_str(&format!(
-                "  - {}{}{} points at {}\r\n",
-                l.item.display_lossy(),
-                std::path::MAIN_SEPARATOR,
-                l.path.display_lossy(),
-                l.stored_target.display_lossy()
-            ));
-        }
-    }
-    t
 }
 
 /// What a lookup found (EX-19, EX-20).
@@ -543,78 +431,28 @@ impl Store {
     }
 
     /// Look a restore point up by ID and check it against its own manifest (EX-19,
-    /// EX-20) by file sizes, and that every link recorded in `links.json` is still a
-    /// link. Cheap enough for the History list. Never changes anything.
+    /// EX-20) by file sizes. Cheap enough for the History list. Never changes anything.
     pub fn check(&self, fs: &dyn Fs, id: &RestorePointId) -> Result<Check, CoreError> {
-        self.check_inner(fs, None, id, CheckDepth::Sizes)
+        self.check_inner(fs, id, CheckDepth::Sizes)
     }
 
     /// As [`Store::check`], with a choice of depth: [`CheckDepth::Content`] reads every
-    /// file and compares its SHA-256 with the manifest, and checks each recorded link's
-    /// stored target exactly (never following it). For bring back's verify and "Check my
-    /// files". Never changes anything.
+    /// file and compares its SHA-256 with the manifest. For bring back's verify and
+    /// "Check my files". Never changes anything. `_links` is not used (restore points
+    /// hold no links); it stays so callers keep compiling.
     pub fn check_with(
         &self,
         fs: &dyn Fs,
-        links: &dyn LinkOps,
+        _links: &dyn LinkOps,
         id: &RestorePointId,
         depth: CheckDepth,
     ) -> Result<Check, CoreError> {
-        self.check_inner(fs, Some(links), id, depth)
-    }
-
-    /// The links recorded inside this restore point's items (`links.json`); empty when
-    /// there is none. Never followed, never counted as content.
-    pub fn links(&self, fs: &dyn Fs, id: &RestorePointId) -> Result<Vec<InnerLink>, CoreError> {
-        match read_link_list(fs, &self.root.join(id.as_str()), id)? {
-            LinkListRead::Absent => Ok(Vec::new()),
-            LinkListRead::Found(l) => Ok(l),
-            LinkListRead::Damaged(reason) => Err(CoreError::Encoding {
-                what: "links.json",
-                detail: reason,
-            }),
-        }
-    }
-
-    /// As [`Store::create`], also writing `links.json` with the links found inside the
-    /// items by [`describe_keeping_links`], and naming them in the text file.
-    pub fn create_with_links(
-        &self,
-        fs: &dyn Fs,
-        manifest: &Manifest,
-        inner: &[InnerLink],
-    ) -> Result<RestorePoint, CoreError> {
-        let path = self.root.join(manifest.id.as_str());
-        let identity = fs.create_dir(&path)?;
-        fs.create_dir(&path.join(FILES_DIR))?;
-        fs.write_new_file(&path.join(MANIFEST_FILE), &manifest_bytes(manifest)?)?;
-        if !inner.is_empty() {
-            let list = LinkList {
-                v: MANIFEST_VERSION,
-                id: manifest.id.clone(),
-                links: inner.to_vec(),
-            };
-            let bytes = serde_json::to_vec_pretty(&list).map_err(|e| CoreError::Encoding {
-                what: "links.json",
-                detail: e.to_string(),
-            })?;
-            fs.write_new_file(&path.join(LINKS_FILE), &bytes)?;
-        }
-        fs.write_new_file(
-            &path.join(HOW_TO_FILE),
-            how_to_text_with_links(manifest, inner).as_bytes(),
-        )?;
-        Ok(RestorePoint {
-            id: manifest.id.clone(),
-            path,
-            identity,
-        })
+        self.check_inner(fs, id, depth)
     }
 
     fn check_inner(
         &self,
         fs: &dyn Fs,
-        links: Option<&dyn LinkOps>,
         id: &RestorePointId,
         depth: CheckDepth,
     ) -> Result<Check, CoreError> {
@@ -696,26 +534,6 @@ impl Store {
                 if ok {
                     have += 1;
                 }
-            }
-        }
-        let inner = match read_link_list(fs, &path, id)? {
-            LinkListRead::Absent => Vec::new(),
-            LinkListRead::Found(l) => l,
-            LinkListRead::Damaged(reason) => return Ok(Check::ManifestDamaged { reason }),
-        };
-        for l in &inner {
-            total += 1;
-            let at = point.stored_path(l.item.as_path()).join(l.path.as_path());
-            let ok = match links {
-                Some(ops) => matches!(
-                    ops.inspect(&at),
-                    Ok(Node::DirLink(info) | Node::FileLink(info))
-                        if info.stored_target.as_os_str() == l.stored_target.as_os_str()
-                ),
-                None => fs.file_info(&at).is_ok_and(|i| i.is_link),
-            };
-            if ok {
-                have += 1;
             }
         }
         Ok(if have == total {
