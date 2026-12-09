@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type ReactNode } from 'react';
-import { animate } from 'motion/react';
 import { BellRing, Gamepad2, Repeat2, Users } from 'lucide-react';
 import type { AccountView, ApplyResult, FinishNote, Plan, ProgressEvent, UiError, VersionDetail } from '../api/types';
 import { useApp } from '../state/app';
@@ -13,7 +12,6 @@ import { CopyReportButton } from '../components/CopyReport';
 import { AccountCard } from '../components/Account';
 import { AttentionNotice } from '../components/AttentionNotice';
 import { UPDATE_NOTICE_BUILT } from '../logic/features';
-import { losesLine } from '../logic/loses';
 import { initialProgress, nothingStarted, progressReducer } from '../logic/progress';
 import { present, type Phase } from '../logic/presenter';
 import { displayNames } from '../logic/accounts';
@@ -21,14 +19,13 @@ import { groupedOrder } from '../logic/groups';
 import { errorText, needsReport } from '../logic/errors';
 import { actionOutcome, errorReport, toUiError } from '../logic/failure';
 import { labelOf } from '../logic/versions';
-import { reasonText, t } from '../text/en';
+import { t } from '../text/en';
 import { dayMonth } from '../logic/time';
 import { Modal } from '../components/Dialog';
 import { UndoConfirmBody } from './UndoConfirm';
 import { refusedOnMain, settingsReason, settingsRefusedText } from '../logic/settingsRefused';
 import { noteText } from '../logic/finishNotes';
 import { jobAccounts, reopenFrom, type Job, type RunOutcome, type UndoReopen } from './jobs';
-import { ease } from '../ui/motion';
 
 const clock = () => performance.now();
 /** How long one version's finished rows stay before the next version starts, or the finished screen for all of them comes. */
@@ -102,10 +99,7 @@ export function Working({
   const [startAt, setStartAt] = useState(() => clock());
   const [frozen, setFrozen] = useState<Record<string, Phase>>({});
   const [tick, setTick] = useState(() => clock());
-  const continued = job.kind !== 'undo' ? job.continued : undefined;
-  const [detail, setDetail] = useState<VersionDetail | null>(continued?.detail ?? null);
-  // Carried on from the review: its extra lines and switched-off rows show for a moment, then close.
-  const [settled, setSettled] = useState(!continued);
+  const [detail, setDetail] = useState<VersionDetail | null>(null);
   const listRef = useRef<HTMLUListElement>(null);
   const [after, setAfter] = useState<VersionDetail | null>(null);
   const [refused, setRefused] = useState<UiError | null>(null);
@@ -213,26 +207,6 @@ export function Working({
     void run();
   }, [backend, job.versionId, run]);
 
-  // The review becomes this screen (MOTION.md 2): the list starts where the
-  // review's list was and slides to its place as the space above closes.
-  useLayoutEffect(() => {
-    const el = listRef.current;
-    if (!continued || !el) return;
-    const dy = Math.max(-240, Math.min(240, continued.listTop - el.getBoundingClientRect().top));
-    const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-    const close = window.setTimeout(() => setSettled(true), 120);
-    if (Math.abs(dy) < 1) return () => window.clearTimeout(close);
-    el.style.transform = `translateY(${dy}px)`;
-    const ctl = animate(el, { y: [dy, 0] }, { duration: reduced ? 0 : 0.22, delay: 0.12, ease: ease.inOut });
-    return () => {
-      window.clearTimeout(close);
-      ctl.stop();
-      el.style.transform = '';
-    };
-    // Once, on arrival.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
   const presented = useMemo(() => present({ progress, startAt, frozen }, tick), [progress, startAt, frozen, tick]);
 
   // Wake when the presenter's next change is due, or when the backend moves.
@@ -267,16 +241,13 @@ export function Working({
   const accountOf = (id: string): AccountView | undefined => detail?.accounts.find((a) => a.id === id);
   // The rows in the order the review and Home show them (grouped by Battle.net login), not the
   // engine's; the run itself, and what is sent, keep the engine's order.
-  const dropped = continued?.dropped;
   const shownIds = useMemo(() => {
-    const all = [...progress.order, ...(dropped ?? [])];
+    const all = progress.order;
     if (!detail) return all;
     const inList = new Set(all);
     const ordered = groupedOrder(detail.accounts.filter((a) => inList.has(a.id))).map((a) => a.id);
     return [...ordered, ...all.filter((id) => !ordered.includes(id))];
-  }, [progress.order, dropped, detail]);
-  // The review said once what every row loses: the carried rows keep the shape they had there.
-  const hoisted = !!continued?.sharedLoses;
+  }, [progress.order, detail]);
   const code = detail?.version.code;
   const version = detail ? labelOf(detail.version) : '';
   const total = ids.length;
@@ -554,8 +525,7 @@ export function Working({
           <>
             <div className="flex items-center gap-3">
               {celebrate && <LinkMark size={30} />}
-              {/* Carried on from the review, the running title replaces the review's at once: a fade-in here left the title area blank for a moment. */}
-              <h1 key={finished ? 'f' : 'r'} className={`${finished || !continued ? 'rise-in' : ''} text-display leading-tight font-semibold tracking-[-0.012em] text-ink`} aria-live="polite">
+              <h1 key={finished ? 'f' : 'r'} className={`rise-in text-display leading-tight font-semibold tracking-[-0.012em] text-ink`} aria-live="polite">
                 {headline}
               </h1>
             </div>
@@ -603,7 +573,6 @@ export function Working({
 
             <ul ref={listRef} className="mt-5 overflow-hidden rounded-card border border-line bg-surface" aria-label={runTitle}>
               {shownIds.map((id, i) => {
-                const dropped = !progress.order.includes(id);
                 const row = presented.rows[id] ?? { phase: 'waiting', since: 0 };
                 const a = accountOf(id);
                 const active = id === activeId;
@@ -611,19 +580,14 @@ export function Working({
                 const error = result?.failed.find((f) => f.accountId === id)?.error ?? progress.rows[id]?.error;
                 const puttingBack = progress.rows[id]?.step === 'bringingBack' && row.phase !== 'failed' && row.phase !== 'done' && row.phase !== 'waiting';
                 // Stopped early: the account in progress was put back; the others never started.
-                const word = dropped
-                  ? ''
-                  : stoppedEarly && finished && row.phase === 'failed'
+                const word =
+                  stoppedEarly && finished && row.phase === 'failed'
                     ? t.putBackStep
                     : stoppedEarly && finished && row.phase === 'waiting'
                       ? t.notStarted
                       : puttingBack
                         ? t.step.puttingBack
                         : stepWord(row.phase, shown);
-                const plan = job.kind !== 'undo' ? job.plan.accounts.find((x) => x.accountId === id) : undefined;
-                // The review's line under each row, kept for a moment so the row does not change shape at once.
-                // When the review said it once above the list, the rows carry no line of their own.
-                const carried = continued && job.kind !== 'undo' ? (dropped ? reasonText.turnedOff : plan && !hoisted ? losesLine(plan.loses, job.req.link) : null) : null;
                 const body = (
                   <div className="px-4 py-3">
                     {a ? (
@@ -631,15 +595,6 @@ export function Working({
                         account={a}
                         name={nameOf(id)}
                         now={now()}
-                        under={
-                          carried && (
-                            <div className="reveal" data-open={!settled}>
-                              <div>
-                                <p className="pt-1 text-small leading-5 text-ink-2">{carried}</p>
-                              </div>
-                            </div>
-                          )
-                        }
                         right={
                           <span className="flex h-[22px] w-[150px] shrink-0 items-center justify-end gap-2.5 text-small font-medium">
                             {word && (
@@ -650,7 +605,7 @@ export function Working({
                                 {word}
                               </span>
                             )}
-                            {!dropped && <RowGlyph phase={row.phase} />}
+                            <RowGlyph phase={row.phase} />
                           </span>
                         }
                       />
@@ -674,11 +629,10 @@ export function Working({
                     ref={(el) => {
                       rowRefs.current[id] = el;
                     }}
-                    className={`${continued ? '' : 'lift-in'} ${dropped ? 'reveal' : ''} transition-colors duration-200 ${active ? 'bg-raised' : ''} ${i > 0 ? 'border-t border-line' : ''}`}
-                    data-open={dropped ? !settled : undefined}
-                    style={{ animationDelay: continued ? undefined : `${Math.min(i, 5) * 40}ms`, contentVisibility: progress.order.length > 20 ? 'auto' : undefined }}
+                    className={`lift-in transition-colors duration-200 ${active ? 'bg-raised' : ''} ${i > 0 ? 'border-t border-line' : ''}`}
+                    style={{ animationDelay: `${Math.min(i, 5) * 40}ms`, contentVisibility: progress.order.length > 20 ? 'auto' : undefined }}
                   >
-                    {dropped ? <div>{body}</div> : body}
+                    {body}
                   </li>
                 );
               })}

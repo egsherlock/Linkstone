@@ -79,6 +79,20 @@ this records what was decided.
    into its steps 2 and 3, and the per-account choice of item 3 sits on the "Choose what
    to copy" page under the thing it is about.
 
+10. **Later the same night.** The owner said "all looks awesome" to the flow and Settings
+    pictures, so the step flow and Settings without the version card are being built
+    (interface only; "a different choice for one version" waits, since it needs Rust). He
+    also asked for: the rail's "1 old install hidden" to make sense (it only opened
+    Settings; it moves under the version list with a button that shows the install); a
+    Backups page beside History and Settings, with backups by hand and on a schedule
+    (drawn as `backups-page.png`, not yet agreed); and a pass over every animation and
+    transition once everything else is in. On scheduled backups the overseer's advice,
+    put to him: Linkstone can only back up while it is running, so a schedule needs an
+    opt-in "keep running in the background" (start with the computer, wait in the tray),
+    off by default, with a backup that is due running the next time Linkstone is opened;
+    a scheduled backup waits until the game is closed, so it never copies a file the game
+    is half-way through writing; and removing old backups needs its own rule and review.
+
 ## 2026-12-09, late: after the owner's first real run (the interface)
 
 The owner ran the real app: Retail (eight accounts the old script had already linked;

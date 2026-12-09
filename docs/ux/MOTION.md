@@ -230,7 +230,15 @@ one). Lists inside a step stagger only the first time the flow opens.
 
 ### Confirm step to the working screen (pressing "Link now")
 
-This is a continuation, not a new screen: the accounts the user just confirmed become the
+*As built 2026-12-09: not a continuation any more. "Link now" is on "Choose what to copy",
+which has no account list to carry on from, so the run is a plain screen change: the flow's
+layout goes and the working screen's comes, its title rising 4 px and its rows rising 8 px
+with the 40 ms stagger, as from Home. The two screens are never drawn together (DIRECTION
+24). The flow's own pages (Main, Accounts, What to copy) use the step change above, with
+the line of stages above the steps standing still. The carry-on below is kept as the
+record; nothing in the code does it now.*
+
+This was a continuation, not a new screen: the accounts the user just confirmed become the
 progress rows. Rows are keyed by account id and keep their identity (`motion` `layout` on
 the list and each row, `layoutId` = account id).
 

@@ -67,45 +67,55 @@ in `docs/DECISIONS.md` (top section), then asked for a different shape for them,
 pictures in `.dev/screenshots/proposals/` (not in git). He said "all looks awesome" to the
 flow and Settings pictures, and chose the flat class icons.
 
-Committed locally, not pushed, **not yet seen by an independent reviewer**:
-- The interface checkpoint: "What's copied" always showing on the review as buttons, and a
-  "Link all versions" screen reached from the rail (one card per version, the versions run
-  one after another, a finished screen for all of them). The overseer ran the four
-  interface gates (484 tests) and looked at the screens on sample data. This is a
-  checkpoint, not the finished flow: it is to be reshaped (next paragraph), and the
-  independent review comes after that. `target/release/linkstone.exe` has not been rebuilt.
+Committed locally, not pushed. `target/release/linkstone.exe` has **not** been rebuilt, so
+the exe the owner runs is still the one from 15:52 on 2026-12-09.
+- **The step flow** (interface only): linking is three pages, Main, Accounts and "What to
+  copy", for one version or for every version at once ("Link all versions" in the rail).
+  What is chosen on "What to copy" is saved and is what Settings shows. Settings has no
+  version card. The "old install hidden" note sits under the version list with Show and
+  Hide. The overseer ran the four interface gates (496 tests) and looked at the pages on
+  sample data. **An independent review of it was asked for and had not reported when
+  this was written; its findings are not yet dealt with.** Never opened in the real
+  window: the step change, the stage line and the run starting from "What to copy" need
+  checking there (the last flicker only showed in the real window).
+- **Engine** (`63b820b`): the "changed more recently" note carries how many keybinds or
+  macros each side holds and is not raised for a file that is empty in fact; a file made
+  read-only while a run is under way is refused and that account rolled back, where before
+  it was replaced without asking. Reviewed independently (findings R5-1 to R5-7, in the
+  session's record); R5-2 to R5-6 are fixed. Rust gates and the every-crash-point run pass
+  on Windows; not run on Linux or macOS.
 
-To build next, in this order (the owner has agreed the shape; each needs its own brief):
-1. **The step flow** (`new-flow.png`): one decision per page. Choose your main, choose
-   accounts (every version on one page, the "Link all versions" screen without the
-   buttons), "Choose what to copy" as its own page ("Select all", one list for every
-   version, what is chosen is remembered and is what Settings shows), then the run.
-   Interface only.
-2. **Settings without the version card** (`new-settings.png`), and "1 old install hidden"
-   moved under the version list with a button that shows it (today it only opens Settings,
-   and does nothing when Settings is already open). Interface only.
-3. **Needs Rust as well:** a different choice for one version; an Appearance section
-   (theme System, Dark or Light; accent colour; class icons on or off; `appearance.png`),
-   not yet agreed; class icons beside character names (Blizzard's flat class emblems,
-   13 files; downloading and bundling them needs the owner's yes).
-4. **Backups** (`backups-page.png`, drawn, not agreed): a Backups page beside History and
+Open from that review:
+- **R5-1:** that refusal reaches the player as the generic "Something went wrong". A proper
+  cause needs interface work as well: either the failed account carries the existing
+  `planChanged` code and the interface offers "review again" for it, or the run stops and
+  the result carries a new optional field, as a changed main folder does.
+- **Full paths in error details.** Several older engine messages put an absolute path into
+  the detail that "Copy report" copies (the Windows user name and the account folder
+  name). The new message does not. The older ones need the short form.
+- The reset guard's own count does not skip a byte-order mark; the note's count does.
+
+To build next (the owner has agreed the shape of 1; the rest are drawn or asked for):
+1. **Needs Rust as well:** a different choice of what is copied for one version; class
+   icons beside character names (Blizzard's flat class emblems, 13 files; downloading and
+   bundling them needs the owner's yes); an Appearance section (theme System, Dark or
+   Light; accent colour; class icons on or off; `appearance.png`), not yet agreed.
+2. **Backups** (`backups-page.png`, drawn, not agreed): a Backups page beside History and
    Settings; a full backup made as part of every run; scheduled backups, which only run
    while Linkstone is running, so they need an opt-in "keep running in the background";
    keeping the first backup and the newest few. Removing an old backup is new for
    Linkstone and needs a rule (only a backup it made, by its own record, never the first)
    and its own review.
-5. **The per-account keybinds and macros choice** (engine): "keep its own" and "use this
-   account's for everyone". The engine plan is summarised in `DECISIONS.md` (top section,
-   items 4 to 8). Needs a fifth independent engine review before any real run, and the
-   in-game macro test first (below).
-6. **A motion pass at the end**, asked for by the owner: every animation and transition
-   checked, in the real window as well as the dev browser.
-
-In the working tree, not committed, **unreviewed**: the engine builder's first two steps
-(counts on the "changed more recently" note; a file made read-only between the review and
-the run is noticed) in `crates/`, `src-tauri/`, `src/bindings/PlanNote.ts`,
-`src/api/CONTRACT.md` and `docs/FAILURE-MODES.md`. The builder had not reported when this
-was written. Do not commit it before running the Rust gates and reading the code.
+3. **The per-account keybinds and macros choice** (engine): "keep its own" and "use this
+   account's for everyone", shown under the thing on "What to copy". The engine plan is
+   summarised in `DECISIONS.md` (top section, items 4 to 8). Needs a fifth independent
+   engine review before any real run, and the in-game macro test first (below).
+4. **A motion pass at the end**, asked for by the owner: every animation and transition,
+   in the real window as well as the dev browser. The interface builder's notes for it:
+   "Link now" into the run is a plain swap (crossfade?); the stage line changes colour
+   while the page slides; notes appearing under a switch pop in; "Select all" flips seven
+   switches at once; "Skip" slides like Continue; the faded "Link now" while a plan
+   rebuilds may flicker on a fast machine.
 
 ## What the owner can do today
 
@@ -232,6 +242,12 @@ these; the game is closed whenever Linkstone runs. A is the main, B another acco
 ## Not built or not verified
 
 `docs/ARCHITECTURE.md` section 11 is the full list. The ones that matter most:
+
+- **Found by the review of 2026-12-09 night (findings R5-1 to R5-7, in the session's
+  record, not a doc), not fixed:** an undo ("bring back") moves the account's current
+  keybinds, macros or layout file aside without checking whether it is read-only, so a
+  file the player locked is replaced without being asked. The same case is closed for
+  linking and updating by the uncommitted engine work. Needs its own small fix and tests.
 
 - The only real runs are the owner's own on 2026-12-09 (above): one link and one undo on
   Retail over accounts that were already linked. A first link of an account that was not

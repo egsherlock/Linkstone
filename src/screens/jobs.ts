@@ -1,5 +1,5 @@
 import type { BuildPlanRequest } from '../api/backend';
-import type { AccountId, Plan, PlanKind, UiError, VersionDetail } from '../api/types';
+import type { Plan, PlanKind, UiError } from '../api/types';
 
 /** Something the working screen runs: a plan, or an undo from History. */
 export type Job =
@@ -14,16 +14,6 @@ export type Job =
        * update ("Updating 8 accounts", "Updated."). The request sent is unchanged (`kind: 'link'`).
        */
       wording?: 'update';
-      /** Started from the review: where its account list stood, so the run carries on from there (MOTION.md 2). */
-      continued?: {
-        /** The top of the review's account list, in window coordinates. */
-        listTop: number;
-        /** Rows that were in that list but are switched off: shown for a moment, then closed. */
-        dropped: AccountId[];
-        detail: VersionDetail;
-        /** The review said once, above its list, what every row loses: the carried rows show no line of their own. */
-        sharedLoses?: boolean;
-      };
     }
   | {
       versionId: string;

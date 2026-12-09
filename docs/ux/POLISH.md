@@ -709,6 +709,12 @@ Eye lands on: the filter row and then the first Undo. The first entry would be b
 
 ### 5.10 Settings (`73`, `81-mac-settings`, `91-fail-settings`, `18-safe-panel`)
 
+*As built 2026-12-09: the version card is gone (it changed with the last version looked at,
+and its content loaded after the page, which moved everything under it). Settings opens on
+"What Linkstone copies". The shell's scroll area keeps the scrollbar's room
+(`scrollbar-gutter: stable`), so a page that scrolls never shifts sideways against one that
+does not.*
+
 Eye lands on: the Retail card and its "Change main" button. Acceptable.
 1. Replace the two side-by-side switches with the `COPY-OPTIONS.md` section 6 switches,
    one per row, inside the version card: first group "Copied when you link or update"
@@ -860,6 +866,10 @@ labelled "For every game version", and Details lists two stale names. Proposal:
 - Details lists only what is copied for that version (5.6.2).
 - Settings keeps the switches in the version card.
 
+*Superseded the same night by 8.6: the chips are gone (`CopyChips.tsx` removed); what is
+copied is its own page, "Choose what to copy", with Settings' own rows. What follows is
+kept as the record of what was built.*
+
 *As built, 2026-12-09 late (the owner's decision 1, from a picture): the expander is gone; the
 review shows "What's copied" always, as a row of chips (`CopyChips.tsx`).*
 - A `small` `ink-2` label "What's copied", 8 below it the first row: Addon settings,
@@ -885,6 +895,12 @@ review shows "What's copied" always, as a row of chips (`CopyChips.tsx`).*
 ### 8.5 One review for every version (the owner's decision 3, as built 2026-12-09 late)
 
 Built from the owner's approved picture. `src/screens/LinkAll.tsx`.
+
+*Reshaped the same night by 8.6: the one page became the link flow's pages (a main page per
+version without a main, the accounts page with these cards, "Choose what to copy" once).
+The entry, the cards, a card that cannot run, the run and the finished screen stand as
+below; the chips, the summary that named copied things, and the "already linked" line's
+"what each loses" moved to "Choose what to copy".*
 
 - **Entry.** One place: a quiet item under the version list in the rail, "Link all
   versions", with a 16 px `Layers` icon (not the linked glyph, which means a status), styled
@@ -928,6 +944,57 @@ Built from the owner's approved picture. `src/screens/LinkAll.tsx`.
   version is its own change in History, with its own Undo.". Footer: Done; when the stop was
   a refusal before anything changed, or a cancel while waiting, Done and "Try again", which
   runs that version again and then the ones not started.
+
+### 8.6 The link flow, one decision per page (the owner's picture, as built 2026-12-09)
+
+Built from `.dev/screenshots/proposals/new-flow.png`. `src/screens/FirstRun.tsx` (one
+version), `src/screens/LinkAll.tsx` (every version), `src/screens/CopyPage.tsx` (the last
+page of both), `src/components/FlowStages.tsx`, `src/logic/copyNotes.ts`.
+
+- **Stages.** A quiet line above every page of the flow: "Main", "Accounts", "What to copy",
+  `caption` 12, joined by 16 px hairlines (`line-strong`). Each has a 6 px dot: the current
+  one `accent` with its name in `ink` 500; the ones before it `ink-3` with `ink-2` names;
+  the ones after a 1 px `line-strong` ring with `ink-3` names. Not a control. Never
+  numbered ("2 of 3"): the main stage can be several pages. It sits above the steps in
+  `FocusedLayout` (`above`), so it stays still while a page slides; only its colours change,
+  over `--dur-base`. A list with `aria-current="step"`.
+- **Main.** The pick screen, unchanged. One version: as before. Every version: one page per
+  version with no saved main, in the rail's order, each with its version eyebrow; a version
+  with a saved main has none. Bottom left, quiet: "Skip Forever", which leaves that version
+  without a main; its card then says "Pick a main for Forever first." with "Pick a main".
+- **Accounts.** Title "Choose accounts to link", one `lead` sentence that says nothing about
+  what is copied ("3 accounts will be linked to WoW1."; "7 accounts on 2 versions will use
+  WoW1's setup."; "6 accounts are already linked to WoW1."). One version: the review's rows,
+  groups and "Not linking (n)", the caption "Link" or "Update" over the switches, the
+  question about another main. Every version: the cards of 8.5. A row carries only what is
+  about the account (the Linked tag, another login, an unexpected file, a second main, why
+  it is left out). Main button "Continue", off with its reason ("Turn on at least one
+  account to link.", "Choose which account is the main first.", "Can't link here. See
+  above.").
+- **What to copy.** Title "Choose what to copy"; under it, `lead` `ink-2`: "Addon settings
+  are always linked. These are copied from your main as well."; then the summary in `body`
+  `ink` (the review's summary sentence, with "On each account, only macros are replaced,
+  and kept in a backup." when it is the same for every account). Then `CopySwitches` with
+  "Select all" (a text button, `small`, right-aligned 8 above the list; "Clear all" when
+  every switch is on; addon settings has no switch and is never turned off). A switch here
+  is the saved setting (`setSettings`, the same call and failure line as Settings); the
+  plan is built again, and "Link now" stays off (faded, `aria-disabled`) until the plan for
+  the switches on screen is back. Under a row, 10 below its hint, only when it applies and
+  only while the thing is on, `small` lines naming the accounts (and "On Forever, " when
+  more than one version is in the run; one line with no names when it is every account):
+  amber `CircleAlert` 14 and `ink` for "changed more recently than your main's"; `ink-3`
+  for held back ("Keybinds not copied to WoW3: your main has far fewer", "Macros not
+  copied: your main's look reset") and a read-only file left alone, with "Replace anyway";
+  `ink-2` for a read-only file that will be replaced ("Leave it alone"), what is replaced
+  when it differs ("Replaced on WoW2 and WoW3, and kept in a backup."), and the game
+  options count ("8 settings change on WoW2 and 10 on WoW3."). A game options file that
+  cannot be used is said once under the "Game options" caption. Under the lists,
+  right-aligned, "Back up everything first". Footer as the review's: the reassurance, Back,
+  "Link now" or "Update N accounts"; the look-only build has no main button.
+- **Moving.** Back goes to the page before; from the first page, to where the flow was
+  opened. The flow opens at the accounts when the version has a main. A run that comes back
+  (the plan changed, the look-only build, Check again) comes back to "Choose what to copy"
+  (Check again: the accounts) with the same accounts switched on.
 
 ---
 

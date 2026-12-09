@@ -24,10 +24,13 @@ export function FocusedLayout({
   center,
   step,
   dir = 1,
+  above,
 }: {
   children: ReactNode;
   footer?: ReactNode;
   center?: boolean;
+  /** Above the steps, still while they change (the link flow's stages): on every step, so it never moves. */
+  above?: ReactNode;
   /** The current step's name: a change slides the body forward (dir 1) or back (dir -1). */
   step?: string;
   dir?: number;
@@ -37,7 +40,7 @@ export function FocusedLayout({
   // One top-aligned layout for every screen, blocked and empty ones included (POLISH 5.12). `center` is kept
   // for callers but no longer centres: a calm screen starts where every other one does.
   void center;
-  const column = <div className={`${COLUMN} pt-4 pb-8 [@media(max-height:640px)]:pt-2`}>{children}</div>;
+  const column = <div className={`${COLUMN} ${above ? 'pt-4' : 'pt-4 [@media(max-height:640px)]:pt-2'} pb-8`}>{children}</div>;
   // A new step starts at its top, wherever the last one was scrolled to.
   useLayoutEffect(() => {
     if (step !== undefined && body.current) body.current.scrollTop = 0;
@@ -48,6 +51,7 @@ export function FocusedLayout({
         <AppMark />
       </header>
       <main ref={body} className="relative min-h-0 flex-1 overflow-x-hidden overflow-y-auto" data-scroll-body>
+        {above && <div className={`${COLUMN} pt-3 [@media(max-height:640px)]:pt-1`}>{above}</div>}
         {step === undefined ? (
           column
         ) : (

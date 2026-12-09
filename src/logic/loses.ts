@@ -18,6 +18,9 @@ export const defaultLinkSet: LinkSet = {
   gameplayOptions: false,
 };
 
+/** Two link sets that switch on the same things. */
+export const sameLink = (a: LinkSet, b: LinkSet) => thingOrder.every((thing) => a[thing] === b[thing]);
+
 export function enabledThings(set: LinkSet): LinkThing[] {
   return thingOrder.filter((thing) => set[thing]);
 }
@@ -56,14 +59,6 @@ function lostOf(loses: LinkThing[], set: LinkSet, settingChanges?: SettingChange
   // Merged game options: at most a count, never a settings browser (COPY-OPTIONS 6).
   const n = (settingChanges ?? []).filter((c) => set[c.group]).reduce((sum, c) => sum + c.changed + c.added + c.removed, 0);
   return { lost, n };
-}
-
-/** What a row loses: only what it holds of its own AND what is linked. */
-export function losesLine(loses: LinkThing[], set: LinkSet, settingChanges?: SettingChanges): string {
-  const { lost, n } = lostOf(loses, set, settingChanges);
-  const base = lost.length === 0 ? (n > 0 ? '' : t.losesNothing) : t.loses(thingsText(lost));
-  if (n === 0) return base;
-  return base ? `${base.replace(/\.$/, '')} · ${t.settingChangesLine(n)}` : t.settingChangesLine(n);
 }
 
 /**

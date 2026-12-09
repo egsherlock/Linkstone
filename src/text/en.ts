@@ -34,6 +34,9 @@ export function joinList(items: string[]): string {
   return `${items.slice(0, -1).join(', ')} and ${items[items.length - 1]}`;
 }
 
+/** "macros" to "Macros"; "HUD layout" stays as it is. */
+const capFirst = (s: string) => s.replace(/^./, (c) => c.toUpperCase());
+
 /** "1 account", "3 accounts". */
 export function plural(n: number, one: string, many: string): string {
   return `${n} ${n === 1 ? one : many}`;
@@ -218,7 +221,6 @@ export const t = {
   ],
 
   // Review (FLOW 6.5)
-  reviewTitle: "Here's what will change",
   reviewSummary: (n: number, main: string, things: string) =>
     `${n === 1 ? '1 account will' : `${n} accounts will`} be linked to ${main}. ${n === 1 ? "It'll" : "They'll"} use its ${things}.`,
   reviewSummaryPreview: (n: number, main: string, things: string) =>
@@ -242,9 +244,7 @@ export const t = {
   linkToggle: 'Link',
   updateToggle: 'Update', // over the switches when every account listed is already linked; new wording, owner has not reviewed
   leftAsItIs: 'Left as it is. It stays linked.', // an already linked account switched off on the review; new wording, owner has not reviewed
-  nothingToCopy: "Turn on something to copy under What's copied.", // new wording, owner has not reviewed
-  losesNothing: 'Nothing to replace',
-  loses: (things: string) => `Replaced, and kept in a backup: ${things}`,
+  nothingToCopy: 'Turn on something to copy.', // new wording, owner has not reviewed
   // Every row of the list would lose the same: said once above it (`many`: "are", else "is").
   // `only`: other things are copied too, and nothing of theirs is replaced.
   eachLoses: (things: string, many: boolean, only: boolean) =>
@@ -253,9 +253,6 @@ export const t = {
   differentLoginRow: "Looks like a different Battle.net login. Only link it if it's yours.",
   unexpectedFile: (name: string) =>
     `${name} has an unexpected file where its addon settings go. It will be moved into the backup.`, // CLARITY
-  // One line for every thing changed more recently (`many`: "were", else "was").
-  changedMoreRecently: (name: string, things: string, many: boolean) =>
-    `${name}'s ${things} ${many ? 'were' : 'was'} changed more recently than your main's.`,
   takesOverOtherTool:
     "Another tool linked this account. Linkstone backs up that setup, removes the other tool's link and links it to your main.", // new wording, owner has not reviewed
   readOnly: (name: string, thing: string) => `${name}'s ${thing} file is locked (read-only). Replace it anyway?`,
@@ -306,6 +303,51 @@ export const t = {
   allPlanChanged: 'Something in the WoW folder changed since the review, so nothing was done here.',
   allNowNeedsAnswer: 'Something here now needs your answer first, so nothing was done.',
   allCancelled: 'Cancelled while it waited for the game. Nothing was changed here.',
+
+  // ---- The link flow, one decision per page (the owner's picture, 2026-12-09).
+  // All new wording, owner has not reviewed.
+  stagesLabel: 'Steps',
+  stageMain: 'Main',
+  stageAccounts: 'Accounts',
+  stageCopy: 'What to copy',
+  accountsTitle: 'Choose accounts to link',
+  // The accounts page says nothing about what is copied: how many, and to which main.
+  accountsSummary: (n: number, already: number, main: string, preview = false): string =>
+    n === 0
+      ? 'No accounts will be linked yet.'
+      : already >= n
+        ? `${n === 1 ? '1 account is' : `${n} accounts are`} already linked to ${main}.`
+        : `${(n - already) === 1 ? '1 account' : `${n - already} accounts`} ${preview ? 'would' : 'will'} be linked to ${main}${
+            already > 0 ? ` (${already} already ${already === 1 ? 'is' : 'are'})` : ''
+          }.`,
+  allAccountsLinked: (n: number, where: number | string, main: string | null) =>
+    `${onVersions(n, where)} ${n === 1 ? 'is' : 'are'} already linked to ${main ?? 'their main'}.`,
+  skipVersion: (version: string) => `Skip ${version}`,
+  copyTitle: 'Choose what to copy',
+  copyIntro: 'Addon settings are always linked. These are copied from your main as well.',
+  selectAll: 'Select all',
+  clearAll: 'Clear all',
+  everyAccount: 'every account',
+  // Under a thing on "Choose what to copy", naming the accounts (`who`: "WoW2 and WoW3", or
+  // "every account"), and the version (`where`) when more than one is in the run.
+  copyNewerOne: (name: string, thing: string, many: boolean, where: string | null) =>
+    `${where ? `On ${where}, ` : ''}${name}'s ${thing} ${many ? 'were' : 'was'} changed more recently than your main's.`,
+  copyNewer: (who: string, thing: string, many: boolean, where: string | null) =>
+    `${where ? `On ${where}, ${thing}` : capFirst(thing)} on ${who} ${many ? 'were' : 'was'} changed more recently than your main's.`,
+  copyHeldFewer: (thing: string, who: string | null, where: string | null) =>
+    `${where ? `On ${where}, ${thing}` : capFirst(thing)} not copied${who ? ` to ${who}` : ''}: your main has far fewer`,
+  copyHeldReset: (thing: string, where: string | null) => `${where ? `On ${where}, ${thing}` : capFirst(thing)} not copied: your main's look reset`,
+  copyReadOnlyLeft: (name: string, thing: string, many: boolean, where: string | null) =>
+    `${where ? `On ${where}, ` : ''}${name}'s ${thing} ${many ? 'are' : 'is'} read-only and will be left alone.`,
+  copyReadOnlyReplacing: (name: string, thing: string, many: boolean, where: string | null) =>
+    `${where ? `On ${where}, ` : ''}${name}'s ${thing} will be replaced, though ${many ? 'they are' : 'it is'} read-only.`,
+  copyReplacedOn: (who: string, where: string | null) => `Replaced on ${who}${where ? ` on ${where}` : ''}, and kept in a backup.`,
+  // Merged game options: a count per account, never a settings browser (COPY-OPTIONS 6).
+  copySettingCounts: (parts: { n: number; who: string }[]) =>
+    `${joinList(parts.map((p, i) => (i === 0 ? `${p.n} ${p.n === 1 ? 'setting changes' : 'settings change'} on ${p.who}` : `${p.n} on ${p.who}`)))}.`,
+  // In the rail, under the version list.
+  showOldInstalls: (n: number) => `Show ${plural(n, 'old install', 'old installs')}`,
+  hideOldInstalls: (n: number) => `Hide ${plural(n, 'old install', 'old installs')}`,
 
   // ---------------------------------------------------------------- linking
   linkingTitle: (n: number) => `Linking ${accounts(n)}`,
@@ -491,7 +533,6 @@ export const t = {
     `${names} ${many ? 'were' : 'was'} already linked by another tool. Unlinking gives ${many ? 'each' : 'it'} its own copy back.`,
   movedBackLine: (when: string) => `Moved back into place by the undo of ${when}.`,
   storageHowNoBackup: 'They stay until you delete them. Uninstalling WoW deletes them too.',
-  reviewTitlePreview: "Here's what would change",
 
   // ---------------------------------------------------------------- home
   history: 'History',
@@ -545,8 +586,6 @@ export const t = {
     })[reason],
   thisAccounts: "this account's",
   settingsFileRefusedMain: "Your main's game options file couldn't be read as settings, so game options aren't copied.", // new wording, owner has not reviewed
-  whatsCopied: "What's copied", // POLISH 8.4; new wording, owner has not reviewed
-  addonSettingsAlways: 'Always copied: this is what linking is.', // the addon settings chip's tooltip; new wording, owner has not reviewed
   mainLooksResetTitle: (thing: string) => `Copy ${thing} anyway?`, // new wording, owner has not reviewed
   mainLooksReset: (thing: string, before: number, now: number) =>
     `Your main's ${thing} look reset (${before} before, ${now === 0 ? 'none' : now} now). Copy them to your other accounts anyway?`, // coordinator's wording; owner has not reviewed
@@ -566,13 +605,10 @@ export const t = {
   questionOf: (at: number, of: number) => `Question ${at} of ${of}`, // new wording, owner has not reviewed
   bringBackWhatsThere: "Bring back what's there",
   dontBringBack: "Don't bring it back",
-  heldBackReset: (labels: string) => `${labels} not copied: your main's look reset`, // new wording, owner has not reviewed
   linkTargetNotAFolder: (name: string, target: string) => `An old link in ${name}'s settings folder leads to ${target}, which isn't a folder, so it's left as it is.`, // new wording, owner has not reviewed
   sameFolderAsAnother: (name: string) => `${name} uses the same settings folder as another account, so it's left out.`, // new wording, owner has not reviewed
   // Read-only files, never a blocking question (the fourth review): new wording, owner has not reviewed.
-  readOnlyLeftAlone: (thing: string) => `${thing} ${thing.endsWith('s') ? 'are' : 'is'} read-only on this account and will be left alone.`,
   replaceAnyway: 'Replace anyway',
-  readOnlyReplacing: (thing: string) => `${thing} will be replaced, though ${thing.endsWith('s') ? 'they are' : 'it is'} read-only.`,
   leaveAlone: 'Leave it alone',
   mainNotUsable: "Your main's settings can't be used right now. Check its page, or pick another main.",
   newMainNeedsFixing: (name: string) => `${name || 'That account'} needs fixing before it can be the main.`,
@@ -593,10 +629,8 @@ export const t = {
   madeMainAnswer: (picked: string, shared: string) => `${picked} will be the main. ${shared}'s addon settings are kept as a backup.`,
   sharedFirst: 'Choose which account is the main first.',
   tempItemLeft: (path: string) => `One of Linkstone's working folders wasn't empty, so it was left in place: ${path}.`,
-  leftOutFewer: (labels: string) => `${labels} not copied: your main has far fewer`,
   skipThisTime: (thing: string) => `Skip ${thing} this time`, // coordinator's wording; owner has not reviewed
   copyAnyway: 'Copy anyway', // coordinator's wording; owner has not reviewed
-  settingChangesLine: (changed: number) => `${changed} ${changed === 1 ? 'setting changes' : 'settings change'}`, // new wording, owner has not reviewed // new wording, owner has not reviewed
   historyFor: (version: string) => `History for ${version}`, // new wording, owner has not reviewed
   unlinkAction: 'Unlink', // new wording, owner has not reviewed
   unlinkHeading: 'Unlink', // new wording, owner has not reviewed
@@ -908,7 +942,7 @@ export const t = {
     }
   },
   undidLine: (when: string) => `Undid the change of ${when}`, // new wording, owner has not reviewed
-  changeMainNoUndo: 'To undo this, change the main back in Settings.', // new wording, owner has not reviewed
+  changeMainNoUndo: "To undo this, change the main back on the version's page.", // Settings has no Change main any more; new wording, owner has not reviewed
   undone: 'Undone', // new wording, owner has not reviewed (MOTION "Brought back, 9 Dec" reads as a second event)
   showInFileManager: () => `Show in ${fileManager()}`,
   undoTitle: 'Undo this change?', // CLARITY fix 11

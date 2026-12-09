@@ -12,6 +12,19 @@ afterEach(cleanup);
 // FLOW 2.1 banned words, plus "share" in every form: one verb, link.
 const BANNED = /\b(share|shared|sharing|shares|junction|symlink|savedvariables|wtf|master|slave|sync)\b|battle\.net account/i;
 
+const ACCOUNTS = 'Choose accounts to link';
+const COPY = 'Choose what to copy';
+/** The link flow's stage marked as the current one. */
+const stage = () => screen.getByRole('list', { name: 'Steps' }).querySelector('[aria-current="step"]')?.textContent;
+/** From "Choose accounts to link" on to "Choose what to copy". */
+async function toCopy(user: ReturnType<typeof userEvent.setup>) {
+  await screen.findByRole('heading', { name: ACCOUNTS });
+  await user.click(screen.getByRole('button', { name: 'Continue' }));
+  await screen.findByRole('heading', { name: COPY });
+}
+/** The row of one thing on "Choose what to copy". */
+const thingRow = (name: string) => screen.getByRole('switch', { name: new RegExp(`^${name}`) }).closest('li') as HTMLElement;
+
 async function start(name: ScenarioName, fail: MockFailure[] = [], opts: { lookOnly?: boolean } = {}) {
   const backend = new MockBackend(name, { speed: 0, fail, ...opts });
   const view = render(<App backend={backend} now={() => new Date()} />);
@@ -34,10 +47,22 @@ describe('first run', () => {
     await start('firstRun');
     await screen.findByRole('heading', { name: 'Which account is your main?' });
     expect(screen.getByRole('radio', { name: /WoW1/ }).getAttribute('aria-checked')).toBe('true');
+    // One decision per page: the stages in order, the current one marked.
+    expect(within(screen.getByRole('list', { name: 'Steps' })).getAllByRole('listitem').map((li) => li.textContent)).toEqual(['Main', 'Accounts', 'What to copy']);
+    expect(stage()).toBe('Main');
     await user.click(screen.getByRole('button', { name: 'Continue' }));
-    await screen.findByRole('heading', { name: "Here's what will change" });
-    expect(screen.getByText(/3 accounts will be linked to WoW1\. They'll use its addon settings, keybinds, macros and HUD layout\./)).toBeTruthy();
+    await screen.findByRole('heading', { name: ACCOUNTS });
+    expect(stage()).toBe('Accounts');
+    expect(screen.getByText('3 accounts will be linked to WoW1.')).toBeTruthy();
     expect(screen.getByText('Not linking (1)')).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'Continue' }));
+    await screen.findByRole('heading', { name: COPY });
+    expect(stage()).toBe('What to copy');
+    expect(screen.getByText(/3 accounts will be linked to WoW1\. They'll use its addon settings, keybinds, macros and HUD layout\./)).toBeTruthy();
+    // Back goes to the page before.
+    await user.click(screen.getByRole('button', { name: 'Back' }));
+    await screen.findByRole('heading', { name: ACCOUNTS });
+    await toCopy(user);
     await user.click(screen.getByRole('button', { name: 'Link now' }));
     await screen.findByText("Linked. 3 accounts now use WoW1's setup.", undefined, { timeout: 10000 });
     expect(screen.getAllByText('Linked').length).toBe(3);
@@ -60,7 +85,7 @@ describe('first run', () => {
     await screen.findByRole('heading', { name: 'Which account is your main?' });
     (document.activeElement as HTMLElement | null)?.blur();
     await user.keyboard('{Enter}');
-    await screen.findByRole('heading', { name: "Here's what will change" });
+    await screen.findByRole('heading', { name: ACCOUNTS });
     await user.keyboard('{Escape}');
     await screen.findByRole('heading', { name: 'Which account is your main?' });
   });
@@ -69,6 +94,7 @@ describe('first run', () => {
     const user = userEvent.setup();
     await start('oneFails');
     await user.click(await screen.findByRole('button', { name: 'Continue' }));
+    await toCopy(user);
     await user.click(await screen.findByRole('button', { name: 'Link now' }));
     await screen.findByText('3 of 4 linked.', undefined, { timeout: 10000 });
     await screen.findByText(/something is using its files or its folder/, undefined, { timeout: 10000 });
@@ -131,9 +157,10 @@ describe('a rejected command', () => {
     await start('firstRun', [{ command: 'applyPlan', code: 'notAvailableYet' }]);
     await user.click(await screen.findByRole('radio', { name: /WoW2/ }));
     await user.click(screen.getByRole('button', { name: 'Continue' }));
+    await toCopy(user);
     await user.click(await screen.findByRole('button', { name: 'Link now' }));
     await screen.findByText('This copy of Linkstone can only look. It changes nothing.', undefined, { timeout: 4000 });
-    expect(screen.getByRole('heading', { name: "Here's what will change" })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: COPY })).toBeTruthy();
     // The pick is kept.
     expect(screen.getByText(/linked to WoW2\./)).toBeTruthy();
     expect(document.body.textContent).not.toMatch(/Nothing was changed|stopped before finishing|went wrong/);
@@ -204,8 +231,10 @@ describe('the look-only build (AppInfo.lookOnly)', () => {
     await screen.findByRole('heading', { name: 'Which account is your main?' });
     expect(screen.getByText(PREVIEW)).toBeTruthy();
     await user.click(screen.getByRole('button', { name: 'Continue' }));
-    // An honest title: the preview can only say what would change.
-    await screen.findByRole('heading', { name: "Here's what would change" });
+    // Honest words: the preview can only say what would change.
+    await screen.findByRole('heading', { name: ACCOUNTS });
+    expect(screen.getByText('3 accounts would be linked to WoW1.')).toBeTruthy();
+    await toCopy(user);
     expect(screen.getByText(/3 accounts would be linked to WoW1/)).toBeTruthy();
     expect(screen.getAllByText(PREVIEW).length).toBe(1);
     expect(screen.queryByRole('button', { name: 'Link now' })).toBeNull();
@@ -243,16 +272,17 @@ describe('what the core answers', () => {
     const user = userEvent.setup();
     await start('planChanged');
     await user.click(await screen.findByRole('button', { name: 'Continue' }));
+    await toCopy(user);
     await user.click(await screen.findByRole('button', { name: 'Link now' }));
     await screen.findByText(/Something in the WoW folder changed since this was checked/, undefined, { timeout: 4000 });
-    expect(screen.getByRole('heading', { name: "Here's what will change" })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: COPY })).toBeTruthy();
     expect(document.body.textContent).not.toMatch(/Nothing was changed\.|stopped before finishing/);
     // Focus is on what changed, and a press already on its way does nothing: never re-sent on its own.
     expect(document.activeElement?.textContent).toMatch(/Something in the WoW folder changed/);
     const button = screen.getByRole('button', { name: 'Link now' });
     expect(button.getAttribute('aria-disabled')).toBe('true');
     await user.click(button);
-    expect(screen.getByRole('heading', { name: "Here's what will change" })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: COPY })).toBeTruthy();
     // Then a fresh, deliberate press runs the rebuilt plan.
     await waitFor(() => expect(screen.getByRole('button', { name: 'Link now' }).getAttribute('aria-disabled')).not.toBe('true'), { timeout: 3000 });
     await user.click(screen.getByRole('button', { name: 'Link now' }));
@@ -264,7 +294,7 @@ describe('what the core answers', () => {
     const { backend } = await start('planChangedUpdate');
     const apply = vi.spyOn(backend, 'applyPlan');
     await user.click(await screen.findByRole('button', { name: /^Update/ }));
-    await screen.findByRole('heading', { name: "Here's what will change" }, { timeout: 6000 });
+    await screen.findByRole('heading', { name: COPY }, { timeout: 6000 });
     await screen.findByText(/Something in the WoW folder changed since this was checked/);
     expect(apply).toHaveBeenCalledTimes(1);
     // Every account here is already linked, so the review's button says Update.
@@ -317,13 +347,18 @@ describe('what the core answers', () => {
     const { backend } = await start('reviewNotes');
     const build = vi.spyOn(backend, 'buildPlan');
     await user.click(await screen.findByRole('button', { name: 'Continue' }));
-    const line = await screen.findByText(/read-only on this account and will be left alone/);
+    // Nothing about a copied thing on the accounts page.
+    await screen.findByRole('heading', { name: ACCOUNTS });
+    expect(screen.queryByText(/read-only/)).toBeNull();
+    await toCopy(user);
+    // Under the thing it is about, naming the account.
+    const line = within(thingRow('Keybinds')).getByText("WoW5's keybinds are read-only and will be left alone.");
     // Not a question: Link now is available.
     expect(screen.getByRole('button', { name: 'Link now' }).getAttribute('aria-disabled')).not.toBe('true');
     await user.click(within(line).getByRole('button', { name: 'Replace anyway' }));
     // The plan is rebuilt with it listed, and the line says what will happen, with the way back.
-    await screen.findByText(/will be replaced, though/);
-    expect(build.mock.calls.at(-1)![0].replaceReadOnly).toHaveLength(1);
+    await within(thingRow('Keybinds')).findByText("WoW5's keybinds will be replaced, though they are read-only.");
+    expect(build.mock.calls.at(-1)![0].replaceReadOnly).toEqual([{ accountId: '314159265#5', thing: 'keybinds' }]);
     await user.click(screen.getByRole('button', { name: 'Link now' }));
     await waitFor(() => expect(build.mock.calls.at(-1)![0].replaceReadOnly).toHaveLength(1));
   });
@@ -334,6 +369,7 @@ describe('what the core answers', () => {
     const { backend } = await start('reviewNotes');
     const build = vi.spyOn(backend, 'buildPlan');
     await user.click(await screen.findByRole('button', { name: 'Continue' }));
+    await toCopy(user);
     await user.click(await screen.findByRole('button', { name: 'Link now' }));
     await waitFor(() => expect(build.mock.calls.some((c) => c[0].include.length > 0)).toBe(true));
     expect(build.mock.calls.at(-1)![0].replaceReadOnly).toBeUndefined();
@@ -345,6 +381,7 @@ describe('what the core answers', () => {
     const user = userEvent.setup();
     await start('reviewNotes');
     await user.click(await screen.findByRole('button', { name: 'Continue' }));
+    await toCopy(user);
     await screen.findByText(/will be replaced, though/);
   });
 
@@ -359,7 +396,7 @@ describe('History', () => {
     const user = userEvent.setup();
     await start('linked');
     await user.click(await screen.findByRole('button', { name: 'History' }));
-    await screen.findByText('To undo this, change the main back in Settings.');
+    await screen.findByText("To undo this, change the main back on the version's page.");
     const undo = (await screen.findAllByRole('button', { name: 'Undo' }))[0];
     await user.click(undo);
     await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Undo' }));
@@ -406,6 +443,7 @@ describe('round three: what the final contract adds', () => {
     const user = userEvent.setup();
     await start('runAttention');
     await user.click(await screen.findByRole('button', { name: 'Continue' }));
+    await toCopy(user);
     await user.click(await screen.findByRole('button', { name: 'Link now' }));
     await screen.findByText("A copy of WoW3's keybinds file was left behind", undefined, { timeout: 10000 });
     expect(document.body.textContent).not.toMatch(BANNED);
@@ -415,13 +453,14 @@ describe('round three: what the final contract adds', () => {
     const user = userEvent.setup();
     await start('mainFolderChanged');
     await user.click(await screen.findByRole('button', { name: 'Continue' }));
+    await toCopy(user);
     await user.click(await screen.findByRole('button', { name: 'Link now' }));
     await screen.findByRole('heading', { name: "Stopped: your main's settings changed" }, { timeout: 10000 });
     expect(screen.getByText(/WoW3 was put back as it was, and the other accounts weren't touched/)).toBeTruthy();
     expect(screen.getAllByText('Not started').length).toBeGreaterThan(0);
     expect(screen.queryByText('Nothing was changed.')).toBeNull();
     await user.click(screen.getByRole('button', { name: 'Check again' }));
-    await screen.findByRole('heading', { name: "Here's what will change" });
+    await screen.findByRole('heading', { name: ACCOUNTS });
   });
 
   it('puts each plan note on one short line, amber only for a second main, and never a raw name', async () => {
@@ -554,7 +593,9 @@ describe('the independent review: fixes', () => {
     const user = userEvent.setup();
     await start('newAccount');
     await user.click(await screen.findByRole('button', { name: 'Link it' }));
-    await screen.findByRole('heading', { name: "Here's what will change" });
+    // Its version has a main: the flow opens at the accounts.
+    await screen.findByRole('heading', { name: ACCOUNTS });
+    expect(stage()).toBe('Accounts');
     // Leaving a screen opened from Home is "Back", on the pick and the review alike.
     expect(screen.getByRole('button', { name: 'Back' })).toBeTruthy();
   });
@@ -569,7 +610,7 @@ describe('the independent review: fixes', () => {
     await start('foundLinked');
     await screen.findByText("Linkstone found these accounts already linked. It can also bring their keybinds, macros and HUD layout into line with your main's.");
     await user.click(await screen.findByRole('button', { name: 'See what will change' }));
-    await screen.findByRole('heading', { name: "Here's what will change" });
+    await screen.findByRole('heading', { name: ACCOUNTS });
   });
 
   it('says "Couldn\'t copy" when the report is empty', async () => {
@@ -615,48 +656,120 @@ describe('copy switches and a main that looks reset (COPY-OPTIONS 6)', () => {
     const user = userEvent.setup();
     await start('firstRun');
     await user.click(await screen.findByRole('button', { name: 'Continue' }));
-    await user.click(await screen.findByRole('button', { name: 'Camera' }));
-    expect((await screen.findAllByText(/settings? changes?/)).length).toBeGreaterThan(0);
+    await toCopy(user);
+    await user.click(screen.getByRole('switch', { name: /^Camera/ }));
+    // Under Camera's row, a count for each account, never a settings browser.
+    await within(thingRow('Camera')).findByText(/^\d+ settings? changes? on WoW\d/);
   });
 });
 
-describe("what's copied, always showing on the review (the owner's decision 1)", () => {
-  async function review() {
+describe('"Choose what to copy": its own page, one set of choices with Settings', () => {
+  async function copyPage(name: ScenarioName = 'firstRun') {
     const user = userEvent.setup();
-    const r = await start('firstRun');
+    const r = await start(name);
     await user.click(await screen.findByRole('button', { name: 'Continue' }));
-    await screen.findByRole('heading', { name: "Here's what will change" });
+    await toCopy(user);
     return { user, ...r };
   }
+  const checked = (name: string) => screen.getByRole('switch', { name: new RegExp(`^${name}`) }).getAttribute('aria-checked');
+  const FILES = ['Keybinds', 'Macros', 'HUD layout'];
+  const OPTIONS = ['Camera', 'Nameplates', 'Chat options', 'Gameplay options'];
 
-  it('shows every thing as a pressed or unpressed button, with addon settings always on', async () => {
-    await review();
-    const group = screen.getByRole('group', { name: "What's copied" });
-    const pressed = (name: string) => within(group).getByRole('button', { name }).getAttribute('aria-pressed');
-    for (const name of ['Addon settings', 'Keybinds', 'Macros', 'HUD layout']) expect(pressed(name)).toBe('true');
-    for (const name of ['Camera', 'Nameplates', 'Chat options', 'Gameplay options']) expect(pressed(name)).toBe('false');
-    expect(within(group).getByText('Game options')).toBeTruthy();
-    // Linking is the addon settings: there is nothing to turn off.
-    expect(within(group).getByRole('button', { name: 'Addon settings' }).hasAttribute('disabled')).toBe(true);
-    // Nothing is folded away any more.
-    expect(screen.queryByRole('button', { name: "What's copied" })).toBeNull();
-    expect(screen.getByRole('button', { name: 'Back up everything first' })).toBeTruthy();
+  it("shows Settings' rows, says addon settings are always linked, and has no switch for them", async () => {
+    await copyPage();
+    screen.getByText('Addon settings are always linked. These are copied from your main as well.');
+    for (const name of FILES) expect(checked(name)).toBe('true');
+    for (const name of OPTIONS) expect(checked(name)).toBe('false');
+    expect(screen.queryByRole('switch', { name: /^Addon settings/ })).toBeNull();
+    screen.getByText('Game options');
   });
 
-  it('changes the summary and the plan request, and leaves Settings as it was', async () => {
-    const { user, backend } = await review();
+  it('"Select all" turns every switch on and becomes "Clear all", which never touches addon settings', async () => {
+    const { user, backend } = await copyPage();
+    await user.click(screen.getByRole('button', { name: 'Select all' }));
+    await waitFor(() => expect(checked('Gameplay options')).toBe('true'));
+    for (const name of [...FILES, ...OPTIONS]) expect(checked(name)).toBe('true');
+    await user.click(screen.getByRole('button', { name: 'Clear all' }));
+    await waitFor(() => expect(checked('Keybinds')).toBe('false'));
+    for (const name of [...FILES, ...OPTIONS]) expect(checked(name)).toBe('false');
+    expect((await backend.getSettings()).link).toMatchObject({ addonSettings: true, keybinds: false, camera: false });
+    screen.getByRole('button', { name: 'Select all' });
+  });
+
+  it('writes the saved setting, so Settings shows exactly what was chosen, and the plan request follows', async () => {
+    const { user, backend } = await copyPage();
     const build = vi.spyOn(backend, 'buildPlan');
-    await user.click(screen.getByRole('button', { name: 'Macros' }));
-    await user.click(screen.getByRole('button', { name: 'Camera' }));
-    expect(screen.getByRole('button', { name: 'Macros' }).getAttribute('aria-pressed')).toBe('false');
+    await user.click(screen.getByRole('switch', { name: /^Macros/ }));
+    await user.click(screen.getByRole('switch', { name: /^Camera/ }));
+    await waitFor(() => expect(checked('Camera')).toBe('true'));
+    expect((await backend.getSettings()).link).toMatchObject({ macros: false, camera: true, keybinds: true });
     expect(screen.getByText(/They'll use its addon settings, keybinds, HUD layout and camera\./)).toBeTruthy();
-    // When game options are on, the line that says when they take effect.
-    expect(screen.getByText(/take effect the next time you log in/)).toBeTruthy();
+    // The plan is built again for what is switched on now, before Link now can run it.
+    await waitFor(() => expect(build.mock.calls.at(-1)![0].link).toMatchObject({ macros: false, camera: true }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Link now' }).getAttribute('aria-disabled')).not.toBe('true'));
     await user.click(screen.getByRole('button', { name: 'Link now' }));
-    await waitFor(() => expect(build.mock.calls.some((c) => c[0].include.length > 0)).toBe(true));
+    await waitFor(() => expect(build.mock.calls.some((c) => c[0].include.length > 0 && c[0].include.length < 4)).toBe(true));
     expect(build.mock.calls.at(-1)![0].link).toMatchObject({ macros: false, camera: true, keybinds: true });
-    // The run's own choice: the saved switches are unchanged.
-    expect((await backend.getSettings()).link).toMatchObject({ macros: true, camera: false });
+    cleanup();
+    // Settings is the same set of choices.
+    const again = userEvent.setup();
+    const backend2 = new MockBackend('firstRun', { speed: 0 });
+    await backend2.setSettings({ ...(await backend2.getSettings()), link: (await backend.getSettings()).link });
+    render(<App backend={backend2} now={() => new Date()} />);
+    await again.click(await screen.findByRole('button', { name: 'Do this later' }));
+    await again.click(await screen.findByRole('button', { name: 'Settings' }));
+    await screen.findByText('What Linkstone copies');
+    expect(checked('Macros')).toBe('false');
+    expect(checked('Camera')).toBe('true');
+  });
+
+  it('says so in plain words when the choice cannot be saved, as Settings does', async () => {
+    const user = userEvent.setup();
+    await start('firstRun', [{ command: 'setSettings', code: 'unknown' }]);
+    await user.click(await screen.findByRole('button', { name: 'Continue' }));
+    await toCopy(user);
+    await user.click(screen.getByRole('switch', { name: /^Camera/ }));
+    await screen.findByText("Linkstone couldn't save that. Try again, or copy the report.");
+    expect(checked('Camera')).toBe('false');
+  });
+
+  it('never lets Link now run against a plan the page has not shown yet', async () => {
+    const { user, backend } = await copyPage();
+    const real = backend.buildPlan.bind(backend);
+    const apply = vi.spyOn(backend, 'applyPlan');
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((r) => (release = r));
+    vi.spyOn(backend, 'buildPlan').mockImplementation(async (req) => {
+      await held;
+      return real(req);
+    });
+    await user.click(screen.getByRole('switch', { name: /^Camera/ }));
+    await waitFor(() => expect(checked('Camera')).toBe('true'));
+    // The plan for the new switches is still being built: the button is there, and does nothing.
+    const button = screen.getByRole('button', { name: 'Link now' });
+    expect(button.getAttribute('aria-disabled')).toBe('true');
+    await user.click(button);
+    expect(apply).not.toHaveBeenCalled();
+    expect(screen.getByRole('heading', { name: COPY })).toBeTruthy();
+    release();
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Link now' }).getAttribute('aria-disabled')).not.toBe('true'));
+  });
+
+  it('keeps the accounts switched off on the accounts page off when the switches change', async () => {
+    const user = userEvent.setup();
+    const { backend } = await start('firstRun');
+    const build = vi.spyOn(backend, 'buildPlan');
+    await user.click(await screen.findByRole('button', { name: 'Continue' }));
+    await screen.findByRole('heading', { name: ACCOUNTS });
+    await user.click(screen.getByRole('switch', { name: 'Link WoW3' }));
+    await toCopy(user);
+    screen.getByText(/^2 accounts will be linked to WoW1/);
+    await user.click(screen.getByRole('switch', { name: /^Camera/ }));
+    await waitFor(() => expect(build.mock.calls.at(-1)![0].link.camera).toBe(true));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Link now' }).getAttribute('aria-disabled')).not.toBe('true'));
+    screen.getByText(/^2 accounts will be linked to WoW1/);
+    await user.click(screen.getByRole('button', { name: 'Link now' }));
+    await waitFor(() => expect(build.mock.calls.at(-1)![0].include).toEqual(['314159265#2', '314159265#4']));
   });
 });
 
@@ -681,8 +794,9 @@ describe('last batch: order, first copy, unlinked by choice', () => {
     const user = userEvent.setup();
     await start('firstCopyFewer');
     await user.click(await screen.findByRole('button', { name: 'Continue' }));
-    // Unanswered, the review row says it quietly.
-    await screen.findByText('Keybinds not copied: your main has far fewer');
+    await toCopy(user);
+    // Unanswered, it is said quietly under keybinds, naming the account.
+    within(thingRow('Keybinds')).getByText('Keybinds not copied to WoW3: your main has far fewer');
     await user.click(screen.getByRole('button', { name: 'Link now' }));
     const dialog = await screen.findByRole('dialog');
     const text = within(dialog).getByText(/^Your main has 2 keybinds; WoW3 has 200\. Copy your main's keybinds to it anyway\?$/);
@@ -708,6 +822,7 @@ describe('last batch: order, first copy, unlinked by choice', () => {
     const user = userEvent.setup();
     await start('linkNotRecreated');
     await user.click(await screen.findByRole('button', { name: /^Link/ }));
+    await toCopy(user);
     await user.click(await screen.findByRole('button', { name: 'Link now' }));
     await user.click(await screen.findByRole('button', { name: /left alone|left as/i }, { timeout: 10000 }));
     await screen.findByText("An old link in WoW3's settings folder led nowhere, so it wasn't put back.");
@@ -813,8 +928,12 @@ describe('a game settings file kept read-only on purpose', () => {
     const user = userEvent.setup();
     await start('lockedGameSettings');
     await user.click(await screen.findByRole('button', { name: 'Continue' }));
-    await screen.findByText("Game options left alone: this account's game settings file is read-only.");
-    expect(screen.getByRole('button', { name: 'Link now' }).getAttribute('aria-disabled')).not.toBe('true');
+    await toCopy(user);
+    // Said under the game options once one of them is copied, naming the account.
+    expect(screen.queryByText(/game settings file is read-only/)).toBeNull();
+    await user.click(screen.getByRole('switch', { name: /^Camera/ }));
+    await screen.findByText("Game options left alone: WoW3's game settings file is read-only.");
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Link now' }).getAttribute('aria-disabled')).not.toBe('true'));
     await user.click(screen.getByRole('button', { name: 'Link now' }));
     await user.click(await screen.findByRole('button', { name: /left alone/ }, { timeout: 10000 }));
     await screen.findByText("Game options left alone: WoW3's game settings file is read-only.");
@@ -837,9 +956,13 @@ describe('blocking questions are asked, never failed', () => {
     const user = userEvent.setup();
     await start('moreRowNotes');
     await user.click(await screen.findByRole('button', { name: 'Continue' }));
-    await screen.findByText("Macros not copied: your main's look reset");
-    screen.getByText("An old link in WoW2's settings folder leads to D:/Addons/Shared.lua, which isn't a folder, so it's left as it is.");
+    // About the accounts themselves: on their rows.
+    await screen.findByText("An old link in WoW2's settings folder leads to D:/Addons/Shared.lua, which isn't a folder, so it's left as it is.");
     screen.getByText("WoW3 uses the same settings folder as another account, so it's left out.");
+    expect(screen.queryByText(/not copied/)).toBeNull();
+    // About the main's macros: under macros.
+    await toCopy(user);
+    within(thingRow('Macros')).getByText("Macros not copied: your main's look reset");
   });
 
   it('asks on the review when the others already use another main, with the safe choice first', async () => {
@@ -850,8 +973,8 @@ describe('blocking questions are asked, never failed', () => {
     await user.click(screen.getByRole('button', { name: 'Continue' }));
     await screen.findByText("Your accounts already use WoW1's addon settings");
     screen.getByText("Making WoW2 the main replaces what they all use; WoW1's are kept as a backup.");
-    // Link now is not available until it is answered, and the footer says what is needed.
-    expect(screen.getByRole('button', { name: 'Link now' }).getAttribute('aria-disabled')).toBe('true');
+    // The flow does not go on until it is answered, and the footer says what is needed.
+    expect(screen.getByRole('button', { name: 'Continue' }).getAttribute('aria-disabled')).toBe('true');
     screen.getByRole('button', { name: 'Choose which account is the main first.' });
     await user.click(screen.getByRole('button', { name: 'Keep WoW1 as the main' }));
     await screen.findByRole('heading', { name: 'Which account is your main?' });
@@ -865,6 +988,7 @@ describe('blocking questions are asked, never failed', () => {
     await user.click(screen.getByRole('button', { name: 'Continue' }));
     await user.click(await screen.findByRole('button', { name: 'Make WoW2 the main' }));
     await screen.findByText(/WoW2 will be the main\. WoW1's addon settings are kept as a backup\./);
+    await toCopy(user);
     await user.click(screen.getByRole('button', { name: 'Link now' }));
     await screen.findByText(/^Linked\./, undefined, { timeout: 10000 });
   });
@@ -891,6 +1015,7 @@ describe('blocking questions are asked, never failed', () => {
     const user = userEvent.setup();
     await start('tempItemLeft');
     await user.click(await screen.findByRole('button', { name: 'Continue' }));
+    await toCopy(user);
     await user.click(await screen.findByRole('button', { name: 'Link now' }));
     await screen.findByText(/One of Linkstone's working folders wasn't empty, so it was left in place/, undefined, { timeout: 10000 });
     expect(screen.queryByText('Nothing was lost.')).toBeNull();
@@ -925,7 +1050,7 @@ describe('accounts found already linked (the owner, 2026-12-09)', () => {
     const user = userEvent.setup();
     const r = await start('foundLinkedMixed');
     await user.click(await screen.findByRole('button', { name: 'See what will change' }));
-    await screen.findByRole('heading', { name: "Here's what will change" });
+    await screen.findByRole('heading', { name: ACCOUNTS });
     return { user, ...r };
   }
 
@@ -944,20 +1069,28 @@ describe('accounts found already linked (the owner, 2026-12-09)', () => {
   });
 
   it('says they are already linked, says once what every row loses, and offers Update', async () => {
-    await review();
-    expect(screen.getByText('6 accounts are already linked to WoW1. This copies its keybinds, macros and HUD layout to them.')).toBeTruthy();
-    expect(screen.getByText('On each account, only macros are replaced, and kept in a backup.')).toBeTruthy();
-    expect(screen.queryByText(/^Replaced, and kept in a backup/)).toBeNull();
+    const { user } = await review();
+    expect(screen.getByText('6 accounts are already linked to WoW1.')).toBeTruthy();
+    // The accounts page says nothing about what is copied or replaced.
+    expect(screen.queryByText(/kept in a backup|changed more recently|keybinds|macros/)).toBeNull();
     // The quiet tag replaces the old sentence on every row.
     expect(screen.queryByText('Already linked to your main.')).toBeNull();
     expect(screen.getAllByText('Linked').length).toBe(6);
-    expect(screen.getByText("WoW2's macros were changed more recently than your main's.")).toBeTruthy();
     // Another login: headed once, not warned on its row. The older login says so beside its name and,
     // being linked already, carries no warning: it is never called "a different Battle.net login".
     expect(screen.getByRole('heading', { name: 'Another Battle.net login' })).toBeTruthy();
     expect(screen.getByText("Only link it if it's yours.")).toBeTruthy();
     expect(screen.queryByText(t.differentLoginRow)).toBeNull();
     expect(screen.getByText(/^Older WoW login · /)).toBeTruthy();
+    await toCopy(user);
+    expect(
+      screen.getByText(
+        '6 accounts are already linked to WoW1. This copies its keybinds, macros and HUD layout to them. On each account, only macros are replaced, and kept in a backup.',
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByText(/^Replaced/)).toBeNull();
+    // Under macros, naming the account.
+    within(thingRow('Macros')).getByText("WoW2's macros were changed more recently than your main's.");
     expect(screen.getByRole('button', { name: 'Update 6 accounts' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Link now' })).toBeNull();
   });
@@ -966,16 +1099,17 @@ describe('accounts found already linked (the owner, 2026-12-09)', () => {
     const { user } = await review();
     // An already linked account's switch is "Update": it decides what is copied, never whether it stays linked.
     await user.click(screen.getByRole('switch', { name: 'Update WoW3' }));
-    expect(screen.getByText('5 accounts are already linked to WoW1. This copies its keybinds, macros and HUD layout to them.')).toBeTruthy();
+    expect(screen.getByText('5 accounts are already linked to WoW1.')).toBeTruthy();
     expect(screen.getByText('Left as it is. It stays linked.')).toBeTruthy();
-    // The shared line is worked out from every row, so it stays.
-    expect(screen.getByText('On each account, only macros are replaced, and kept in a backup.')).toBeTruthy();
+    await toCopy(user);
+    expect(screen.getByText(/^5 accounts are already linked to WoW1\. This copies its keybinds, macros and HUD layout to them\. On each account, only macros/)).toBeTruthy();
   });
 
   it('runs as an update, in the order the review showed, and an undo says what is true after it', async () => {
     const { user, backend } = await review();
     const apply = vi.spyOn(backend, 'applyPlan');
     const build = vi.spyOn(backend, 'buildPlan');
+    await toCopy(user);
     await user.click(screen.getByRole('button', { name: 'Update 6 accounts' }));
     const list = await screen.findByRole('list', { name: 'Updating 6 accounts' });
     expect(order(list)).toEqual(['WoW2', 'WoW3', 'WoW5', 'WoW8', 'EMBERWICK', 'WoW1 (other login)']);
@@ -999,6 +1133,7 @@ describe('what an undo says is true', () => {
     const user = userEvent.setup();
     await start('firstRun');
     await user.click(await screen.findByRole('button', { name: 'Continue' }));
+    await toCopy(user);
     await user.click(await screen.findByRole('button', { name: 'Link now' }));
     await user.click(await screen.findByRole('button', { name: 'Undo' }, { timeout: 10000 }));
     const dialog = await screen.findByRole('dialog');
@@ -1096,10 +1231,11 @@ describe('Back up everything now', () => {
     await screen.findByText(/has no settings yet, so there's nothing to back up/);
   });
 
-  it('offers it once, quietly, on the review', async () => {
+  it('offers it once, quietly, beside Link now', async () => {
     const user = userEvent.setup();
     await start('firstRun');
     await user.click(await screen.findByRole('button', { name: 'Continue' }));
+    await toCopy(user);
     await user.click(await screen.findByRole('button', { name: 'Back up everything first' }));
     await screen.findByText(/^Backed up 3,310 files/, {}, { timeout: 5000 });
     expect(screen.queryByRole('button', { name: 'Back up everything first' })).toBeNull();
@@ -1135,16 +1271,22 @@ describe('reconciled with the generated contract', () => {
   });
 });
 
-describe('one review for every version (the owner\'s decision 3)', () => {
+describe('the link flow for every version (the owner\'s decision 3)', () => {
   const ALL = 'Link all versions';
 
-  async function open(name: ScenarioName) {
+  async function open(name: ScenarioName, lookOnly = false) {
     const user = userEvent.setup();
-    const r = await start(name);
+    const r = await start(name, [], { lookOnly });
     await user.click(await screen.findByRole('button', { name: ALL }));
-    await screen.findByRole('heading', { name: "Here's what will change" });
+    await screen.findByRole('list', { name: 'Steps' });
     return { user, ...r };
   }
+  /** The version a main page is about (its eyebrow). */
+  const pickFor = async (version: string) => {
+    await screen.findByRole('heading', { name: 'Which account is your main?' });
+    expect(stage()).toBe('Main');
+    expect(screen.getByText(version, { selector: 'span' })).toBeTruthy();
+  };
 
   it('is offered on Home only when two or more versions have something to link', async () => {
     await start('linkAllTwo');
@@ -1160,36 +1302,74 @@ describe('one review for every version (the owner\'s decision 3)', () => {
     expect(screen.queryByRole('button', { name: ALL })).toBeNull();
   });
 
-  it('shows each version with its main and switch, what is copied once, and the other login left off', async () => {
+  it('asks for a main only for a version without one, then the accounts, then what to copy', async () => {
     const { user } = await open('linkAllTwo');
+    // Retail has a saved main and skips its main page; Forever has none.
+    await pickFor('Forever');
+    await user.click(screen.getByRole('button', { name: 'Continue' }));
+    await screen.findByRole('heading', { name: ACCOUNTS });
+    expect(stage()).toBe('Accounts');
+    // Back goes to the page before, and from the first page to where the flow was opened.
+    await user.click(screen.getByRole('button', { name: 'Back' }));
+    await pickFor('Forever');
+    await user.click(screen.getByRole('button', { name: 'Back' }));
+    await screen.findByRole('button', { name: ALL });
+    cleanup();
+    // Every version has a main: the flow opens at the accounts.
+    await open('linkAllFails');
+    await screen.findByRole('heading', { name: ACCOUNTS });
+    expect(stage()).toBe('Accounts');
+    expect(screen.queryByRole('heading', { name: 'Which account is your main?' })).toBeNull();
+  });
+
+  it('shows each version with its main and switch, nothing about what is copied, and the other login left off', async () => {
+    const { user } = await open('linkAllTwo');
+    await pickFor('Forever');
+    await user.click(screen.getByRole('button', { name: 'Continue' }));
     await screen.findByText("6 accounts on 2 versions will use WoW1's setup.");
-    expect(screen.getAllByRole('group', { name: "What's copied" })).toHaveLength(1);
+    expect(screen.queryByText(/kept in a backup|changed more recently|copies/)).toBeNull();
     const retail = screen.getByRole('region', { name: 'Retail' });
     within(retail).getByText('Main: WoW1');
-    within(retail).getByText('5 accounts are already linked. On each account, only macros are replaced, and kept in a backup.');
+    within(retail).getByText('5 accounts are already linked.');
     expect(within(retail).getByRole('switch', { name: 'Update Retail' }).getAttribute('aria-checked')).toBe('true');
     // Another Battle.net login is never switched on here.
     await user.click(within(retail).getByRole('button', { name: 'Not linking (1)' }));
     expect(within(retail).getByRole('switch', { name: 'Update WoW1 (other login)' }).getAttribute('aria-checked')).toBe('false');
-    // Forever has no main saved: the suggestion the pick screen would preselect.
     const forever = screen.getByRole('region', { name: 'Forever' });
     within(forever).getByText('Main: WoW1');
     within(forever).getByText('1 account will be linked.');
-    within(forever).getByText("WoW2's keybinds and macros were changed more recently than your main's.");
     // Leaving a version out says so, and the summary follows.
     await user.click(within(forever).getByRole('switch', { name: 'Link Forever' }));
     within(forever).getByText('Forever is left out this time.');
-    screen.getByText('5 accounts on Retail are already linked to WoW1. This copies its keybinds, macros and HUD layout to them.');
+    screen.getByText('5 accounts on Retail are already linked to WoW1.');
+    await user.click(screen.getByRole('button', { name: 'Continue' }));
+    await screen.findByRole('heading', { name: COPY });
+    screen.getByText(/^5 accounts on Retail are already linked to WoW1\. This copies its keybinds, macros and HUD layout to them\./);
     expect(screen.getByRole('button', { name: 'Update 5 accounts' })).toBeTruthy();
     // Nothing but addon settings: nothing to copy to accounts already linked.
-    for (const name of ['Keybinds', 'Macros', 'HUD layout']) await user.click(screen.getByRole('button', { name }));
+    await user.click(screen.getByRole('button', { name: 'Select all' }));
+    await user.click(await screen.findByRole('button', { name: 'Clear all' }));
+    await screen.findByText('Turn on something to copy.');
     expect(screen.getByRole('button', { name: 'Link now' }).getAttribute('aria-disabled')).toBe('true');
-    screen.getByText("Turn on something to copy under What's copied.");
   });
 
-  it('keeps a version that needs a closer look off, says why, and opens its own review with Back to here', async () => {
+  it('puts what is true of a copied thing under it, naming the account and the version', async () => {
+    const { user } = await open('linkAllTwo');
+    await pickFor('Forever');
+    await user.click(screen.getByRole('button', { name: 'Continue' }));
+    await toCopy(user);
+    within(thingRow('Keybinds')).getByText("On Forever, WoW2's keybinds were changed more recently than your main's.");
+    within(thingRow('Macros')).getByText("On Retail, WoW2's macros were changed more recently than your main's.");
+    within(thingRow('Macros')).getByText("On Forever, WoW2's macros were changed more recently than your main's.");
+    expect(within(thingRow('HUD layout')).queryByText(/changed more recently/)).toBeNull();
+  });
+
+  it('keeps a version that needs a closer look off, says why, and opens its own flow with Back to here', async () => {
     readOnlyChoices.clear();
     const { user } = await open('linkAllLook');
+    // Two mains on the Anniversary realm: its main page, which can be skipped.
+    await pickFor('Burning Crusade Anniversary');
+    await user.click(screen.getByRole('button', { name: 'Skip Burning Crusade Anniversary' }));
     await screen.findByText("1 account on Classic Era will use WoW1's setup.");
     const retail = screen.getByRole('region', { name: 'Retail' });
     within(retail).getByText('Something on Retail needs your answer first.');
@@ -1200,14 +1380,17 @@ describe('one review for every version (the owner\'s decision 3)', () => {
     const anniversary = screen.getByRole('region', { name: 'Burning Crusade Anniversary' });
     within(anniversary).getByText('Pick a main for Burning Crusade Anniversary first.');
     expect(within(anniversary).queryByText(/^Main:/)).toBeNull();
-    // Its own review, where the question is asked; Back comes here again.
+    // Its own flow, where the question is asked; Back comes here again.
     await user.click(within(retail).getByRole('button', { name: 'Review Retail' }));
-    await screen.findByText(/read-only on this account and will be left alone/);
+    await toCopy(user);
+    await screen.findByText(/read-only and will be left alone/);
+    await user.click(screen.getByRole('button', { name: 'Back' }));
+    await screen.findByRole('heading', { name: ACCOUNTS });
     await user.click(screen.getByRole('button', { name: 'Back' }));
     await screen.findByRole('region', { name: 'Retail' });
     // A main picked from here comes back with the pick.
     await user.click(within(screen.getByRole('region', { name: 'Burning Crusade Anniversary' })).getByRole('button', { name: 'Pick a main' }));
-    await screen.findByRole('heading', { name: 'Which account is your main?' });
+    await pickFor('Burning Crusade Anniversary');
     await user.click(screen.getByRole('radio', { name: /WoW2/ }));
     await user.click(screen.getByRole('button', { name: /^(Continue|Use WoW2 anyway)$/ }));
     const back = await screen.findByRole('region', { name: 'Burning Crusade Anniversary' });
@@ -1216,7 +1399,10 @@ describe('one review for every version (the owner\'s decision 3)', () => {
 
   it('runs the versions in the order shown, each its own run, and finishes with each one and its Undo', async () => {
     const { user, backend } = await open('linkAllTwo');
-    await screen.findByText("6 accounts on 2 versions will use WoW1's setup.");
+    await pickFor('Forever');
+    await user.click(screen.getByRole('button', { name: 'Continue' }));
+    await toCopy(user);
+    screen.getByText(/^6 accounts on 2 versions will use WoW1's setup\./);
     const build = vi.spyOn(backend, 'buildPlan');
     const apply = vi.spyOn(backend, 'applyPlan');
     await user.click(screen.getByRole('button', { name: 'Link now' }));
@@ -1241,6 +1427,7 @@ describe('one review for every version (the owner\'s decision 3)', () => {
   it('stops at a version that is refused, starts none after it, says so, and Try again carries on', async () => {
     const { user, backend } = await open('linkAllFails');
     await screen.findByText("6 accounts on 3 versions will use WoW1's setup.");
+    await toCopy(user);
     const apply = vi.spyOn(backend, 'applyPlan');
     await user.click(screen.getByRole('button', { name: 'Link now' }));
     await screen.findByRole('heading', { name: '1 of 3 versions done.' }, { timeout: 15000 });
@@ -1258,12 +1445,44 @@ describe('one review for every version (the owner\'s decision 3)', () => {
   }, 40000);
 
   it('shows the look-only build a preview with no button to press', async () => {
-    const user = userEvent.setup();
-    await start('linkAllTwo', [], { lookOnly: true });
-    await user.click(await screen.findByRole('button', { name: ALL }));
-    await screen.findByRole('heading', { name: "Here's what would change" });
+    const { user } = await open('linkAllTwo', true);
+    await pickFor('Forever');
+    await user.click(screen.getByRole('button', { name: 'Continue' }));
     await screen.findByText(/would use WoW1's setup\./);
+    await toCopy(user);
     expect(screen.queryByRole('button', { name: /^(Link now|Update \d+ accounts)$/ })).toBeNull();
     screen.getByText('A preview: nothing here changes your game.');
+  });
+});
+
+describe('Settings: the same page whichever version was last open', () => {
+  it('has no version card and no Change main; the main is changed on the version page', async () => {
+    const user = userEvent.setup();
+    await start('linked');
+    await user.click(await screen.findByRole('button', { name: 'Settings' }));
+    await screen.findByText('What Linkstone copies');
+    expect(screen.queryByRole('button', { name: 'Change main' })).toBeNull();
+    expect(screen.queryByText(/^Main: /)).toBeNull();
+    expect(screen.queryByRole('heading', { name: 'Retail' })).toBeNull();
+  });
+});
+
+describe('old installs, under the version list', () => {
+  it('says how many are hidden, shows them there and then, and hides them again from the same place', async () => {
+    const user = userEvent.setup();
+    const { backend } = await start('oldInstall');
+    const nav = await screen.findByRole('navigation', { name: 'Game versions' });
+    within(nav).getByText('1 old install hidden');
+    const before = within(nav).getAllByRole('button').length;
+    await user.click(within(nav).getByRole('button', { name: 'Show 1 old install' }));
+    await within(nav).findByRole('button', { name: 'Hide 1 old install' });
+    // The same setting as Settings' switch.
+    expect((await backend.getSettings()).showHiddenVersions).toBe(true);
+    expect(within(nav).getAllByRole('button').length).toBe(before + 1);
+    await user.click(within(nav).getByRole('button', { name: 'Settings' }));
+    expect((await screen.findByRole('switch', { name: /Show hidden versions/ })).getAttribute('aria-checked')).toBe('true');
+    await user.click(within(nav).getByRole('button', { name: 'Hide 1 old install' }));
+    await within(nav).findByText('1 old install hidden');
+    expect((await backend.getSettings()).showHiddenVersions).toBe(false);
   });
 });

@@ -62,9 +62,9 @@ name is used in every row, card, message and History line. The folder name
 
 Inside one version, from the main account to each other account (`COPY-OPTIONS.md`
 section 6). The switches are one app-wide set, in Settings ("What Linkstone copies"); they
-apply to every version and are used the next time the user links or updates. The review
-shows the same things as a row of buttons under "What's copied", always showing; pressing one
-there changes that run only, never the saved switches.
+apply to every version and are used the next time the user links or updates. The link
+flow's last page, "Choose what to copy", shows the same rows; a switch there changes the
+saved switches, so there is one set of choices and Settings shows what was chosen there.
 
 | Thing | How | Default |
 |---|---|---|
@@ -87,14 +87,15 @@ files and settings groups by content and says when they have changed.
 
 **A main that looks wiped** (`IMPROVEMENTS.md` 1.3). Keybinds and macros reach Blizzard's
 servers at the next logout, so a wiped main must never spread. Linkstone asks before any
-run, on the review and before a one-press Update or Fix:
+run, when "Link now" is pressed and before a one-press Update or Fix:
 
 - After an earlier copy, when the main holds far less than what the accounts got last
   time: "Your main's macros look reset (53 before, none now). Copy them to your other
   accounts anyway?", with "Skip macros this time" first and default, and "Copy anyway".
 - On a first link, when the main holds far less than an account's own: "Your main has 2
   keybinds; WoW3 has 200. Copy your main's keybinds to it anyway?". Only the accounts at
-  risk are held back; the others get the copy, and the review row says what was held back.
+  risk are held back; the others get the copy, and "Choose what to copy" says under that
+  thing what was held back, naming the account.
 - Whenever the main's file holds none at all while an account has some, it always asks.
 - The same for a chosen game-options group the main's file lacks.
 
@@ -102,9 +103,9 @@ Unanswered, that thing is left out and the rest goes ahead. Very small sets (und
 keybinds or 3 macros) are below the guard's floor and are copied without a question.
 
 **Read-only files** are never a blocking question. A read-only keybinds, macros or layout
-file on an account shows a quiet line on its review row ("Keybinds are read-only on this
-account and will be left alone.") with "Replace anyway"; it is replaced only if the user
-presses that. A read-only game options file is always left alone, with a line saying so.
+file on an account shows a quiet line under that thing on "Choose what to copy" ("WoW5's
+keybinds are read-only and will be left alone.") with "Replace anyway"; it is replaced only
+if the user presses that. A read-only game options file is always left alone, with a line saying so.
 
 ## Version names and icons
 
@@ -156,16 +157,25 @@ states are plain lines, not cards.
    button relabels itself ("Use WoW4 anyway"). "Do this later" bottom left on the first open; opened from Home, "Back" at the bottom
    right instead. "Is it safe?"
    one click away.
-3. **"Here's what will change."** One sentence naming the main and what the accounts will
-   use, "What's copied" (one button per thing, always showing, for this run only; addon
-   settings are always on), then only the accounts that will change, each
-   with what it loses ("Replaced, and kept in a backup: ..."; game options show a count,
-   "7 settings change"). Accounts left out are a quiet group, folded behind "Not linking
-   (n)" when there are more than three. A quiet link "Back up everything first". Main
-   button "Link now".
-4. **Linking.** Rows turn into progress: Waiting, Backing up, Linking, Checking, then a tick
+   The link flow has one decision per page, with a quiet line of its three stages at the
+   top ("Main", "Accounts", "What to copy", the current one marked; never numbered).
+3. **"Choose accounts to link."** One sentence ("3 accounts will be linked to WoW1."), then
+   the accounts with their switches, and only what is about each account itself (the
+   Linked tag, another login, an unexpected file, why it is left out). Accounts left out are
+   a quiet group, folded behind "Not linking (n)" when there are more than three. Nothing
+   about what is copied. Main button "Continue".
+4. **"Choose what to copy."** "Addon settings are always linked. These are copied from your
+   main as well.", one summary sentence (how many accounts, the main, what they will use,
+   and what is replaced and kept in a backup when that is the same for all), then
+   Settings' own rows with "Select all" (or "Clear all"). Under a thing, only when it
+   applies, what is true of it on the accounts, naming them: changed more recently than
+   the main's, held back, read-only with "Replace anyway", what is replaced when it differs
+   between accounts, a count of game options that change. A switch here is the saved
+   setting. A quiet link "Back up everything first". Main button "Link now" (or "Update N
+   accounts"), off while the plan for the switches just changed is still being built.
+5. **Linking.** Rows turn into progress: Waiting, Backing up, Linking, Checking, then a tick
    and Linked. Waiting screens carry Cancel and "Nothing has changed yet."
-5. **Linked.** The ticked rows stay as the proof, with the headline, the mark's closing
+6. **Linked.** The ticked rows stay as the proof, with the headline, the mark's closing
    rings and at most three guidance lines ("Log in on each account once, then log out
    normally, so the game keeps the new keybinds and macros."). "Next: Forever" when another
    version is waiting; Undo bottom left.
@@ -185,18 +195,22 @@ unanswered one is refused by name, never guessed:
   what's there?" with "Bring back what's there" or "Don't bring it back".
 
 An undo with several questions asks them in turn ("Question 1 of 2"). If anything changed
-on disk after the review, the new plan is shown again and needs a fresh press.
+on disk after "Choose what to copy" was shown, the new plan is shown there again and needs a
+fresh press.
 
 ### Home: a version's page
 
 - **Left rail:** each installed version's icon and name in a fixed order. A dot appears only
   when a version needs the user (never for a test version or one put off). At the bottom:
-  History, Settings, and "1 old install hidden" when there is one.
+  History and Settings. Under the version list, "1 old install hidden" with "Show", which
+  shows it there and then (the same setting as Settings' switch); once shown, "Hide 1 old
+  install" in the same place.
 - **Under the title, one status line** when nothing needs doing ("3 accounts linked to WoW1",
   then "Checked just now" and "Check again"); counts never include the main. When something
   needs doing, one action card with one button; Update and Fix run in one press and the card
   says what the press does ("Copies your main's keybinds to 3 accounts. Backed up first.").
-  Linking from Home always goes through the review. At most one info card.
+  Linking from Home always goes through the link flow, from the accounts page when the
+  version has a main. At most one info card.
 - **Accounts:** "Main" (with a quiet "Change" beside it), "Linked accounts", "Not linked
   (n)". Rows show the display name and up to three recent characters with "and N more";
   they keep licence order and are never re-sorted by status. A version with no main yet
@@ -215,19 +229,21 @@ on disk after the review, the new plan is shown again and needs a fresh press.
   three buttons, Cancel moves to the left or the buttons stack with the main one first.
 - **Link all versions:** a quiet entry under the version list in the rail, shown only when
   two or more versions have something to link (accounts not linked, no main yet, or accounts
-  found already linked that the copy switches can still bring into line). It opens one
-  "Here's what will change" for all of them: "What's copied" once, then a card per version
-  with its main ("Main: WoW1", "Change" opens that version's pick screen and comes back), its
-  own switch, and its accounts as the single review shows them. A version that needs an
-  answer (a question its own review asks), has no safe main yet, or is blocked (the game
-  open) is off there and says why in one line, with "Review Retail" or "Pick a main" where
-  that helps. "Link now" runs the versions one after another, each its own change in History
+  found already linked that the copy switches can still bring into line). It opens the link
+  flow for all of them: "Which account is your main?" for each version with no saved main,
+  one after another (each can be skipped), then "Choose accounts to link" with a card per
+  version (its main, "Change" back to that version's main page, its own switch, its
+  accounts as one version's accounts page shows them), then "Choose what to copy" once for
+  all of them, naming the version beside an account when more than one is in the run. A
+  version that needs an answer (a question its own flow asks), has no main yet, or is
+  blocked (the game open) is off and says why in one line, with "Review Retail" or "Pick a
+  main" where that helps. "Link now" runs the versions one after another, each its own change in History
   with its own Undo; the first that is refused or fails stops the rest, and the finished
   screen says which were done, where it stopped and why, and which were not started.
 - **Take over another tool's setup:** where an account's addon settings point somewhere
-  other than the main, the card offers "Let Linkstone manage this", through the review.
+  other than the main, the card offers "Let Linkstone manage this", through the link flow.
   Accounts another tool already linked correctly are "Linked"; when that tool linked only
-  the addon settings, the review can bring the rest into line.
+  the addon settings, the link flow can bring the rest into line.
 
 ### Unlinking
 
@@ -309,10 +325,10 @@ followed.
 
 ### Settings
 
-- **The selected version:** its main ("Main: WoW1") with "Change main", and the line
-  "Linked accounts use your main's addon settings. Keybinds, macros and HUD layout are
-  copied when you link or update."
-- **What Linkstone copies:** the switches above, one per row, for every version.
+- **The same page whichever version was last open:** no version card. A version's main is
+  changed with "Change" beside the main on its own page.
+- **What Linkstone copies:** the switches above, one per row, for every version; the same
+  set "Choose what to copy" changes.
 - **Linkstone:** "Show hidden versions", "Include old accounts", "Add a folder by hand".
   "Tell me if a game update breaks a link" is designed but not built, so neither the
   switch nor the finished screen's offer is shown.
@@ -325,7 +341,7 @@ Two different things show the same calm, look-only face:
 
 - **The look-only build** (a testing build since 2026-12-09, when the exe people use became
   the one that changes files; `ARCHITECTURE.md` 6.9). It shows real
-  installs, accounts, characters and statuses, and the review shows what *would* change,
+  installs, accounts, characters and statuses, and the link flow shows what *would* change,
   but nothing that cannot work looks pressable: change buttons are absent, with the reason
   said once ("This copy of Linkstone can only look. It changes nothing."). "Back up
   everything now" works here.
@@ -385,7 +401,7 @@ The scenario switcher and icon sheet exist only in development builds and never 
   which.
 - The main's settings folder is pinned for the whole run: if it changes mid-run, the run
   stops, the current account is put back, and the screen says so.
-- The plan shown is the plan run: if anything changed since the review screen, nothing is
+- The plan shown is the plan run: if anything changed since "Choose what to copy" showed it, nothing is
   done and the new plan is shown.
 
 ## Messages
@@ -400,11 +416,11 @@ The situation and the gist; the exact words are in `src/text/en.ts`. Refusals le
 | Game running | "Close World of Warcraft (Retail) to continue. This carries on by itself once it's closed." |
 | Battle.net updating (designed, not built) | "Battle.net is updating Retail. This carries on when it finishes." |
 | Only one account | "Only one account found for Retail, so there's nothing to link yet. Bought another licence? Log in on it once, then come back." |
-| Other account has its own addon settings (review row) | Replaced, and kept in a backup |
+| What is replaced ("Choose what to copy") | Said once in the summary when it is the same for every account ("On each account, only macros are replaced, and kept in a backup."); otherwise under each thing ("Replaced on WoW2 and WoW3, and kept in a backup.") |
 | Main looks wiped | "Your main's macros look reset (53 before, none now). Copy them to your other accounts anyway?" + "Skip macros this time", "Copy anyway" |
 | Main has far less on a first link | "Your main has 2 keybinds; WoW3 has 200. Copy your main's keybinds to it anyway?" |
-| Copy held back (review row) | "Keybinds not copied: your main has far fewer" or "...: your main's look reset" |
-| Read-only file (review row) | "Keybinds are read-only on this account and will be left alone." + "Replace anyway" |
+| Copy held back (under the thing, "Choose what to copy") | "Keybinds not copied to WoW3: your main has far fewer" (no name when it is every account) or "Macros not copied: your main's look reset" |
+| Read-only file (under the thing, "Choose what to copy") | "WoW5's keybinds are read-only and will be left alone." + "Replace anyway" |
 | Read-only game options file | "Game options left alone: this account's game settings file is read-only." |
 | Options file can't be read as settings | Game options left alone, with the reason |
 | Others already use another main | "Your accounts already use WoW1's addon settings" + "Keep WoW1 as the main", "Make WoW3 the main" |
@@ -418,8 +434,8 @@ The situation and the gist; the exact words are in `src/text/en.ts`. Refusals le
 | Ransomware protection | "Windows security blocked Linkstone from changing your WoW folder." + the steps and "Open Windows Security" |
 | Not enough space | Says how much is needed and how much is free on that drive |
 | Not enough space to unlink | "Unlinking 4 accounts needs 480 MB, so each keeps its own copy. Drive C: has 210 MB free." |
-| Already linked (review row) | The two-ring mark and "Linked" beside the name; no sentence |
-| Different login (review) | Its own group, "Another Battle.net login", with "Only link these if they're yours." under the heading |
+| Already linked (accounts page row) | The two-ring mark and "Linked" beside the name; no sentence |
+| Different login (accounts page) | Its own group, "Another Battle.net login", with "Only link these if they're yours." under the heading |
 | Link broke | "WoW2's link broke. The folder it used has moved or gone." + what is at stake + "Fix now" |
 | Linked to an unplugged drive | "WoW2 is linked to addon settings on drive E:, which isn't connected. Link it to your main instead?" |
 | Played while unlinked | "WoW2 was played while it was unlinked, so it saved its own addon settings." + what fixing does |
@@ -429,9 +445,9 @@ The situation and the gist; the exact words are in `src/text/en.ts`. Refusals le
 | Main's settings folder missing | "WoW1's addon settings folder is missing. Pick another main or bring back a backup." |
 | Account folder joined by another tool (Details) | "Another tool has joined this account's whole folder to another account. Linkstone leaves it alone." |
 | Settings moved by another tool | "Retail's settings have been moved to another place by another tool. ..." |
-| Unexpected file (review row) | "WoW2 has an unexpected file where its addon settings go. It will be moved into the backup." |
+| Unexpected file (accounts page row) | "WoW2 has an unexpected file where its addon settings go. It will be moved into the backup." |
 | Case-sensitive folder | "Left out: its folder treats capital letters as different, which Linkstone can't link safely." |
-| Other accounts use this folder (review row) | "2 other accounts use WoW3's settings now, as if it were a main. They will use your main's instead." |
+| Other accounts use this folder (accounts page row) | "2 other accounts use WoW3's settings now, as if it were a main. They will use your main's instead." |
 | Backup folder moved | "Linkstone's backup folder for Retail has been moved. Put it back in the game folder to make changes." |
 | Settings were reset | "It looks like Retail's settings were reset. Your old ones are still in the game folder. Link your accounts again?" |
 | Main has no macros (finished) | "Your main has no saved macros yet, so other accounts' macros were left as they are." |
@@ -441,7 +457,7 @@ The situation and the gist; the exact words are in `src/text/en.ts`. Refusals le
 | Unlinked one | "Unlinked WoW3. It keeps its own copy now." or "WoW3 has what it had before <date>." |
 | Undo from before a main change | Says which account was the main then; change the main back to undo it |
 | Main's folder changed mid-run | "Stopped: your main's settings changed" + who was put back |
-| Plan changed since the review | "Something in the WoW folder changed since this was checked, so nothing was done yet. This is what will change now." |
+| Plan changed since "Choose what to copy" was shown | "Something in the WoW folder changed since this was checked, so nothing was done yet. This is what will change now." |
 | Backup destination inside the game | "Linkstone won't save a backup inside a World of Warcraft folder. Choose a folder somewhere else." |
 | Backup stopped early | "Stopped before the end. N files were copied to ..., kept and listed in History as unfinished." |
 | Closing during a change | "Linkstone is finishing a change. It will close when it is done." |

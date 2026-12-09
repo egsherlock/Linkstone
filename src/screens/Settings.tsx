@@ -1,9 +1,8 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { FolderPlus, ShieldCheck } from 'lucide-react';
-import type { UiError, VersionDetail, VersionSummary } from '../api/types';
 import { ActionNotice } from '../components/Failure';
-import { VersionIcon } from '../components/VersionIcon';
-import { errorReport, toUiError } from '../logic/failure';
+import { errorReport } from '../logic/failure';
+import { useSavePreference } from '../logic/useSavePreference';
 import { UPDATE_NOTICE_BUILT } from '../logic/features';
 import { useApp } from '../state/app';
 import { Button } from '../components/Button';
@@ -12,8 +11,6 @@ import { CopySwitches } from '../components/CopySwitches';
 import { CopyReportButton } from '../components/CopyReport';
 import { SafePanel } from '../components/SafePanel';
 import { InlineNote } from '../components/Notice';
-import { displayNames } from '../logic/accounts';
-import { labelOf } from '../logic/versions';
 import { t } from '../text/en';
 
 function Group({ title, children, id, className = '' }: { title: string; children: ReactNode; id: string; className?: string }) {
@@ -44,75 +41,25 @@ function ActionRow({ label, hint, action }: { label: ReactNode; hint?: ReactNode
 }
 
 /**
- * Settings (FLOW 7.5, CLARITY fix 10): this version as a card headed by the
- * version itself, then what is copied for every version, Linkstone and Help.
- * Unlinking lives on each version's page now, with its own dialog.
+ * Settings (FLOW 7.5, CLARITY fix 10): the same page whichever version was last open. What is
+ * copied for every version, Linkstone and Help. A version's main is changed on its own page
+ * ("Change" beside the main); unlinking lives there too, with its own dialog.
  */
-export function SettingsPage({
-  version,
-  canChange,
-  onChangeMain,
-  autoOpen,
-}: {
-  version: VersionSummary;
-  /** False when the version is look-only or has no main yet. */
-  canChange: boolean;
-  onChangeMain: () => void;
-  /** Dev only: open a dialog on arrival. */
-  autoOpen?: 'safe';
-}) {
+export function SettingsPage({ autoOpen }: { /** Dev only: open a dialog on arrival. */ autoOpen?: 'safe' }) {
   const { backend, settings, setSettings, refreshScan, info } = useApp();
   const [safe, setSafe] = useState(autoOpen === 'safe');
   const [added, setAdded] = useState(false);
-  const [detail, setDetail] = useState<VersionDetail | null>(null);
-  const [error, setError] = useState<UiError | null>(null);
-  const versionId = version.id;
-  const label = labelOf(version);
-
   // Saving a preference: a rejection is shown once at the top, in plain words.
-  const save = async (fn: () => Promise<unknown>) => {
-    setError(null);
-    try {
-      await fn();
-    } catch (e) {
-      setError(toUiError(e));
-    }
-  };
-
-  useEffect(() => {
-    // Only for the main's name; without it the line is simply left out.
-    backend.versionDetail({ versionId }).then(setDetail, () => undefined);
-    // Only on arrival.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  const mainName = detail?.main ? (displayNames(detail.accounts).get(detail.main) ?? '') : '';
-
+  const { save, error, setError } = useSavePreference();
 
   return (
     <div className="fade-in">
       <h1 className="text-display leading-tight font-semibold tracking-[-0.012em] text-ink">{t.settings}</h1>
       {info.platform === 'macos' && <InlineNote className="mt-3">{t.macPreview}</InlineNote>}
-      {error && <ActionNotice plain className="mt-4" error={error} version={label} onDismiss={() => setError(null)} />}
-
-      {/* This version: a card of its own, headed by the version itself, so it reads apart from the app-wide settings below. */}
-      <section aria-labelledby="settings-version" className="mt-6 overflow-hidden rounded-card border border-line bg-surface">
-        <div className="flex items-center gap-3.5 px-4 py-3.5">
-          <VersionIcon code={version.code} size={24} />
-          <div className="min-w-0 flex-1">
-            <h2 id="settings-version" className="text-title font-semibold text-ink">
-              {label}
-            </h2>
-            {mainName && <p className="text-small text-ink-2">{t.mainIs(mainName)}</p>}
-          </div>
-          <Button size="sm" disabled={!canChange} onClick={onChangeMain}>
-            {t.changeMain}
-          </Button>
-        </div>
-      </section>
+      {error && <ActionNotice plain className="mt-4" error={error} onDismiss={() => setError(null)} />}
 
       {/* One value for every version (Settings.link), so it never sits inside one version's card (IMPROVEMENTS 1.5). */}
-      <section aria-labelledby="settings-copies" className="mt-9">
+      <section aria-labelledby="settings-copies" className="mt-6">
         <h2 id="settings-copies" className="mb-2 text-small font-medium text-ink-2">
           {t.copiesHeading}
         </h2>

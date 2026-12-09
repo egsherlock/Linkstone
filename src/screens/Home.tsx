@@ -5,6 +5,7 @@ import type { AccountView, Attention, UiError, VersionDetail, VersionSummary } f
 import { AttentionNotice } from '../components/AttentionNotice';
 import { ActionNotice, ReadFailed } from '../components/Failure';
 import { toUiError } from '../logic/failure';
+import { useSavePreference } from '../logic/useSavePreference';
 import { useApp } from '../state/app';
 import { AppMark } from '../components/AppMark';
 import { Button, TextButton } from '../components/Button';
@@ -62,12 +63,30 @@ export function Shell({
   onDismissBanner: (id: string) => void;
   children: ReactNode;
 }) {
-  const { scan } = useApp();
+  const { scan, settings, setSettings, refreshScan } = useApp();
   const showRail = scan.versions.length > 1;
+  // The rail's old installs: shown or hidden there and then, the same way Settings' switch does it.
+  const { save, error, setError } = useSavePreference();
+  const shownOld = settings.showHiddenVersions ? scan.versions.filter((v) => v.oldInstall).length : 0;
+  const setShowHidden = (on: boolean) =>
+    void save(async () => {
+      await setSettings({ ...settings, showHiddenVersions: on });
+      await refreshScan();
+    });
   return (
     <div className="flex h-full bg-canvas">
       {showRail && (
-        <Rail versions={scan.versions} hidden={scan.hiddenOldInstalls} current={versionId} section={section} onSelect={onSelectVersion} onSection={onSection} onLinkAll={onLinkAll} />
+        <Rail
+          versions={scan.versions}
+          hidden={settings.showHiddenVersions ? 0 : scan.hiddenOldInstalls}
+          shownOld={shownOld}
+          onShowHidden={setShowHidden}
+          current={versionId}
+          section={section}
+          onSelect={onSelectVersion}
+          onSection={onSection}
+          onLinkAll={onLinkAll}
+        />
       )}
       <main className="flex min-w-0 flex-1 flex-col">
         {!showRail && (
@@ -85,8 +104,10 @@ export function Shell({
             </nav>
           </div>
         )}
-        <div className="min-h-0 flex-1 overflow-y-auto" data-scroll-body>
+        {/* The scrollbar's room is kept whether a page scrolls or not, so a long page (Settings) never moves sideways as it opens. */}
+        <div className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]" data-scroll-body>
           <div className={`mx-auto w-full max-w-[760px] px-8 pb-10 max-[940px]:px-6 ${showRail ? 'pt-7' : 'pt-2'}`}>
+            {error && <ActionNotice plain className="mb-6" error={error} onDismiss={() => setError(null)} />}
             {/* On a version's page the notices sit under its title (POLISH 4.14); elsewhere, here. */}
             {section !== 'version' && banners[0] && (
               <InfoCard
@@ -127,6 +148,8 @@ function TopLink({ active, icon, children, onClick }: { active: boolean; icon: R
 function Rail({
   versions,
   hidden,
+  shownOld,
+  onShowHidden,
   current,
   section,
   onSelect,
@@ -134,7 +157,11 @@ function Rail({
   onLinkAll,
 }: {
   versions: VersionSummary[];
+  /** Old installs hidden from the list. */
   hidden: number;
+  /** Old installs in the list because they were shown. */
+  shownOld: number;
+  onShowHidden: (on: boolean) => void;
   current: string;
   section: Section;
   onSelect: (id: string) => void;
@@ -187,6 +214,23 @@ function Rail({
             </button>
           </li>
         )}
+        {/* Old installs, where the versions are: shown there and then, and hidden again from the same place. */}
+        {(hidden > 0 || shownOld > 0) && (
+          <li className="mt-1.5 px-2.5 py-1 text-caption text-ink-3 max-[700px]:hidden">
+            {hidden > 0 ? (
+              <span className="flex flex-wrap items-baseline gap-x-2">
+                <span>{t.oldInstallsHidden(hidden)}</span>
+                <TextButton className="text-caption" aria-label={t.showOldInstalls(hidden)} onClick={() => onShowHidden(true)}>
+                  {t.show}
+                </TextButton>
+              </span>
+            ) : (
+              <TextButton className="text-caption" onClick={() => onShowHidden(false)}>
+                {t.hideOldInstalls(shownOld)}
+              </TextButton>
+            )}
+          </li>
+        )}
       </ul>
       <div className="flex shrink-0 flex-col gap-0.5 border-t border-line px-2.5 py-2.5">
         {(['history', 'settings'] as const).map((s) => (
@@ -196,11 +240,6 @@ function Rail({
             <span className="text-body max-[700px]:sr-only">{s === 'history' ? t.history : t.settings}</span>
           </button>
         ))}
-        {hidden > 0 && (
-          <button type="button" onClick={() => onSection('settings')} className="press link-button mt-1 self-start rounded-sm px-2.5 py-1 text-caption text-ink-3 hover:text-ink-2 max-[700px]:hidden">
-            {t.oldInstallsHidden(hidden)}
-          </button>
-        )}
       </div>
     </nav>
   );

@@ -646,6 +646,17 @@ Home
 Two screens before anything changes. The review cannot be skipped: it is where the user
 sees, per account, what will be replaced.
 
+*As built 2026-12-09 (the owner's picture): screen 3 is two pages, one decision on each.
+"Choose accounts to link" (the accounts and their switches, nothing about what is copied,
+main button "Continue"), then "Choose what to copy" (Settings' copy switches, which it
+saves, with what applies to each thing under it, main button "Link now"). A quiet line of
+three stages sits at the top of every page: Main, Accounts, What to copy. The flow opens at
+the accounts when the version already has a main. "Link all versions" runs the same flow
+for several versions: a main page for each without one, one accounts page with a card per
+version, one "Choose what to copy". `POLISH.md` 8.6. Section 6.5 below is the original
+single page; what it says about rows, groups and the footer stands for the accounts page,
+and what it says about loses and notes per thing now lives on "Choose what to copy".*
+
 There is no welcome screen. The pick-your-main screen opens with a one-line explanation
 of the app, so the first thing a new user sees is their own accounts, which is both the
 welcome and the first decision.
@@ -831,6 +842,8 @@ sensible main; the screen is still shown (the user must see which account is the
 before the review names it), but it needs one click.
 
 ### 6.5 Screen 3: Check what will change
+
+*Split into two pages as built: see the note in 6.1 and `POLISH.md` 8.6.*
 
 Purpose: show, per account, what will be replaced before anything changes; let the user
 leave accounts out.
@@ -1035,11 +1048,17 @@ Purpose: confirm, say the one thing to do next, offer the next version.
 | [F] Forever         ●  |
 |                        |
 |                        |
+| 1 old install hidden   |
+|   Show                 |
+|                        |
 | History                |
 | Settings               |
-| 1 old install hidden   |
 +------------------------+
 ```
+
+*As built 2026-12-09: the old installs line sits under the version list and shows them
+there and then ("Show"; once shown, "Hide 1 old install" in the same place). It used to
+open Settings, which did nothing when Settings was already open.*
 
 - Icon and name only, per 3.2 and 3.3.
 - Dot at the right only when the version needs the user: amber for "Needs update" or "Not
@@ -1138,6 +1157,11 @@ with no flag. "Back up everything now" stays at the top right of the page (it is
 action, not a footer). Undo buttons stay at each line's right.
 
 ### 7.5 Settings
+
+*As built 2026-12-09: Settings is the same page whichever version was last open. There is
+no version group: "Change main" is "Change" beside the main on the version's own page,
+unlinking lives there too, and what is copied is one app-wide group that the link flow's
+"Choose what to copy" also changes.*
 
 - Remove the "Advanced" heading (it is the only section; a heading over everything says
   nothing).

@@ -53,15 +53,16 @@ type View =
       back?: View;
       /** Coming back from a run the look-only build could not do: the pick is kept and a quiet note shows. */
       main?: string;
+      /** Coming back from a run: the accounts that were switched on, and the answer about another main. */
+      include?: string[];
+      replaceShared?: string;
       previewOnly?: boolean;
       /** Back from a run whose plan went stale: the review is built again, with a calm line. */
       planChanged?: boolean;
       /** The rebuilt plan a plan-changed refusal carried: the review shows it instead of building one. */
       rebuilt?: Plan;
-      /** The pick alone, for the review of every version (`back`): Continue goes back there with the pick. */
-      pickOnly?: boolean;
     }
-  /** One review for every version with something to link (the owner's decision 3). */
+  /** The link flow for every version with something to link (the owner's decision 3). */
   | { name: 'linkAll'; memo?: LinkAllMemo; back: View }
   /** Its run: the versions one after another, then one finished screen for all of them. */
   | { name: 'linkAllRun'; items: LinkAllItem[]; back: View }
@@ -90,6 +91,12 @@ function devParams() {
   return { screen: p.get('screen') ?? undefined, version: p.get('version') ?? undefined, account: p.get('account') ?? undefined };
 }
 
+
+/** What a run going back to its flow carries: the main, the accounts switched on, the answer about another main. */
+function carried(job: Job): { main?: string; include?: string[]; replaceShared?: string } {
+  if (job.kind === 'undo') return {};
+  return { main: job.req.main ?? undefined, include: job.req.include, replaceShared: job.req.replaceShared ?? undefined };
+}
 
 function recoveryText(report: RecoveryReport, nameOf: (versionId: string, accountId: string) => string): string | null {
   const parts = [
@@ -195,25 +202,25 @@ export function App({ backend, now = () => new Date() }: { backend: Backend; now
       // Linking replaces an account's own settings: it always goes through the review, where
       // each account shows what it loses (IMPROVEMENTS 1.2). Update and Fix stay one press.
       case 'linkNew':
-        if (d.card.kind === 'newAccount') setView({ name: 'firstRun', versionId, step: 'review', scope: [d.card.accountId], back: here });
+        if (d.card.kind === 'newAccount') setView({ name: 'firstRun', versionId, step: 'accounts', scope: [d.card.accountId], back: here });
         return;
       case 'linkRest': {
         // Never an account the user unlinked, whoever's preferences are loaded.
         const ids = d.accounts.filter((a: AccountView) => !a.isMain && a.include && !a.unlinkedByChoice && a.conditions.includes('notLinked')).map((a) => a.id);
-        setView({ name: 'firstRun', versionId, step: 'review', scope: ids, back: here });
+        setView({ name: 'firstRun', versionId, step: 'accounts', scope: ids, back: here });
         return;
       }
       case 'linkOne':
         // "Link WoW3" in Details: the review, scoped to that account.
-        if (accountId) setView({ name: 'firstRun', versionId, step: 'review', scope: [accountId], back: here });
+        if (accountId) setView({ name: 'firstRun', versionId, step: 'accounts', scope: [accountId], back: here });
         return;
       case 'linkAll':
         // Every other account offered on the review, switched on (after "Unlink all", all are off).
-        setView({ name: 'firstRun', versionId, step: 'review', scope: d.accounts.filter((a: AccountView) => !a.isMain).map((a) => a.id), back: here });
+        setView({ name: 'firstRun', versionId, step: 'accounts', scope: d.accounts.filter((a: AccountView) => !a.isMain).map((a) => a.id), back: here });
         return;
       case 'reviewLinked':
         // "See what would change" on the found-linked note: the normal review for every account.
-        setView({ name: 'firstRun', versionId, step: 'review', back: here });
+        setView({ name: 'firstRun', versionId, step: 'accounts', back: here });
         return;
       case 'notNow':
         if (d.card.kind === 'newAccount') await backend.setAccountPrefs({ versionId, accountId: d.card.accountId, include: false });
@@ -225,7 +232,7 @@ export function App({ backend, now = () => new Date() }: { backend: Backend; now
         return;
       case 'manage': {
         const id = accountId ?? questionAccount;
-        if (id) setView({ name: 'firstRun', versionId, step: 'review', scope: [id], takeOver: [id], back: here });
+        if (id) setView({ name: 'firstRun', versionId, step: 'accounts', scope: [id], takeOver: [id], back: here });
         return;
       }
       case 'changeMain':
@@ -258,8 +265,8 @@ export function App({ backend, now = () => new Date() }: { backend: Backend; now
       setView({ name: 'linkAll', back: { name: 'shell', versionId: v.id, section: 'version' } });
       return true;
     }
-    if (screen === 'pick' || screen === 'review') {
-      setView({ name: 'firstRun', versionId: v.id, step: screen });
+    if (screen === 'pick' || screen === 'review' || screen === 'accounts' || screen === 'copy') {
+      setView({ name: 'firstRun', versionId: v.id, step: screen === 'review' ? 'accounts' : screen });
       return true;
     }
     if (screen === 'working' && first && v.id === first.id) {
@@ -480,17 +487,14 @@ export function App({ backend, now = () => new Date() }: { backend: Backend; now
             takeOver={view.takeOver}
             notice={recovered && !back ? { text: recovered.text, onDismiss: () => setBanners((b) => b.filter((x) => x.id !== 'recovered')) } : null}
             initialMain={view.main}
+            initialInclude={view.include}
+            initialReplaceShared={view.replaceShared}
             previewOnly={view.previewOnly}
             planChanged={view.planChanged}
             rebuilt={view.rebuilt}
             onStart={(job) => start(job, view)}
             onLater={async () => goHome(await refreshScan(), view.versionId)}
             onCancel={back ? () => setView(back) : undefined}
-            onPicked={
-              view.pickOnly && back?.name === 'linkAll'
-                ? (main) => setView({ ...back, memo: back.memo && { ...back.memo, mains: { ...back.memo.mains, [view.versionId]: main } } })
-                : undefined
-            }
           />
         );
       }
@@ -499,10 +503,7 @@ export function App({ backend, now = () => new Date() }: { backend: Backend; now
           <LinkAll
             memo={view.memo}
             onBack={() => setView(view.back)}
-            onPickMain={(versionId, current, memo) =>
-              setView({ name: 'firstRun', versionId, step: 'pick', main: current ?? undefined, pickOnly: true, back: { ...view, memo } })
-            }
-            onReview={(versionId, main, memo) => setView({ name: 'firstRun', versionId, step: 'review', main, back: { ...view, memo } })}
+            onReview={(versionId, main, memo) => setView({ name: 'firstRun', versionId, step: 'accounts', main, back: { ...view, memo } })}
             onStart={(items, memo) => setView({ name: 'linkAllRun', items, back: { ...view, memo } })}
           />
         );
@@ -515,7 +516,7 @@ export function App({ backend, now = () => new Date() }: { backend: Backend; now
             onDone={async () => goHome(await refreshScan().catch(() => s), first)}
             onUndo={(job) => start(job, { name: 'shell', versionId: job.versionId, section: 'version' })}
             onHistory={() => setView({ name: 'shell', versionId: home.versionId, section: 'history' })}
-            onReview={(versionId, main) => setView({ name: 'firstRun', versionId, step: 'review', main, back: { name: 'shell', versionId, section: 'version' } })}
+            onReview={(versionId, main) => setView({ name: 'firstRun', versionId, step: 'accounts', main, back: { name: 'shell', versionId, section: 'version' } })}
           />
         );
       }
@@ -532,7 +533,7 @@ export function App({ backend, now = () => new Date() }: { backend: Backend; now
               const back = view.back;
               if (back.name === 'firstRun') {
                 const job = view.job;
-                setView({ ...back, step: 'review', main: job.kind !== 'undo' ? (job.req.main ?? undefined) : undefined, previewOnly: true });
+                setView({ ...back, step: 'copy', ...carried(job), previewOnly: true });
               } else {
                 setBanners((b) => [...b.filter((x) => x.id !== 'preview'), { id: 'preview', tone: 'info', text: t.previewOnly, dismissible: true }]);
                 setView(back);
@@ -543,13 +544,13 @@ export function App({ backend, now = () => new Date() }: { backend: Backend; now
               const back = view.back;
               const job = view.job;
               if (back.name === 'firstRun') {
-                setView({ ...back, step: 'review', main: job.kind !== 'undo' ? (job.req.main ?? undefined) : undefined, planChanged: true, previewOnly: false, rebuilt });
+                setView({ ...back, step: 'copy', ...carried(job), planChanged: true, previewOnly: false, rebuilt });
               } else if (job.kind !== 'undo') {
                 // The one-press Update or Fix never retries: the review opens on what would change now,
                 // for the same accounts, and waits for a fresh press of its main button.
                 void refreshScan()
                   .catch(() => undefined)
-                  .then(() => setView({ name: 'firstRun', versionId: job.versionId, step: 'review', scope: jobAccounts(job), back, planChanged: true, rebuilt: rebuilt?.kind === 'link' ? rebuilt : undefined }));
+                  .then(() => setView({ name: 'firstRun', versionId: job.versionId, step: 'copy', scope: jobAccounts(job), back, planChanged: true, rebuilt: rebuilt?.kind === 'link' ? rebuilt : undefined }));
               } else {
                 setBanners((b) => [...b.filter((x) => x.id !== 'planChanged'), { id: 'planChanged', tone: 'info', text: t.planChangedHome, dismissible: true }]);
                 void refreshScan()
@@ -563,7 +564,7 @@ export function App({ backend, now = () => new Date() }: { backend: Backend; now
               void refreshScan()
                 .catch(() => undefined)
                 .then(() =>
-                  setView(back.name === 'firstRun' ? { ...back, step: 'review', main: job.kind !== 'undo' ? (job.req.main ?? undefined) : undefined } : back),
+                  setView(back.name === 'firstRun' ? { ...back, step: 'accounts', ...carried(job) } : back),
                 );
             }}
             onHistory={() => setView({ name: 'shell', versionId: view.job.versionId, section: 'history' })}
@@ -593,7 +594,6 @@ export function App({ backend, now = () => new Date() }: { backend: Backend; now
         );
       case 'shell': {
         const current = s.versions.find((v) => v.id === view.versionId) ?? s.versions[0];
-        const canChange = !info?.lookOnly && current.card.kind !== 'lookOnly' && current.firstRunState !== 'needsPick' && current.firstRunState !== 'putOff' && current.card.kind !== 'onlyOneAccount' && current.card.kind !== 'neverPlayed';
         return (
           <Shell
             versionId={current.id}
@@ -631,15 +631,7 @@ export function App({ backend, now = () => new Date() }: { backend: Backend; now
                 />
               )}
               {view.section === 'settings' && (
-                <SettingsPage
-                  version={current}
-                  canChange={canChange}
-                  autoOpen={view.autoOpen}
-                  onChangeMain={() => {
-                    setMainMissing(new URLSearchParams(window.location.search).get('scenario') === 'changeMainMissing');
-                    setView({ name: 'changeMain', versionId: current.id });
-                  }}
-                />
+                <SettingsPage autoOpen={view.autoOpen} />
               )}
             </div>
           </Shell>

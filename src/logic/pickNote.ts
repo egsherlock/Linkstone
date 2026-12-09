@@ -26,15 +26,3 @@ export function pickNote(detail: VersionDetail, proposal: MainProposal, picked: 
     };
   return null;
 }
-
-/**
- * The main a version would link to without asking: the saved main, or else the suggestion the
- * pick screen preselects, but only when the pick screen would raise nothing about it (not two
- * mains, not another Battle.net login, not an account with few settings). Null: pick one first.
- */
-export function safeMain(detail: VersionDetail, proposal: MainProposal): AccountId | null {
-  if (detail.main) return detail.main;
-  if (proposal.twoMains) return null;
-  if (!detail.accounts.some((a) => a.id === proposal.accountId)) return null;
-  return pickNote(detail, proposal, proposal.accountId, (id) => id)?.tone === 'warn' ? null : proposal.accountId;
-}
