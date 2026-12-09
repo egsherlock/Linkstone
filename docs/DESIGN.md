@@ -152,7 +152,8 @@ states are plain lines, not cards.
    settings, keybinds, macros and HUD layout."), a quiet safety line ("Nothing changes until
    you press Link now. Everything replaced is backed up first."), the suggestion
    preselected, old accounts folded away. Warnings are a line under the list, and the main
-   button relabels itself ("Use WoW4 anyway"). "Do this later" bottom left. "Is it safe?"
+   button relabels itself ("Use WoW4 anyway"). "Do this later" bottom left on the first open; opened from Home, "Back" at the bottom
+   right instead. "Is it safe?"
    one click away.
 3. **"Here's what will change."** One sentence naming the main and what the accounts will
    use, "What's copied" (the switches above), then only the accounts that will change, each
@@ -404,8 +405,8 @@ The situation and the gist; the exact words are in `src/text/en.ts`. Refusals le
 | Ransomware protection | "Windows security blocked Linkstone from changing your WoW folder." + the steps and "Open Windows Security" |
 | Not enough space | Says how much is needed and how much is free on that drive |
 | Not enough space to unlink | "Unlinking 4 accounts needs 480 MB, so each keeps its own copy. Drive C: has 210 MB free." |
-| Already linked (review row) | "Already linked to your main." |
-| Different login (review row) | "Looks like a different Battle.net login. Only link it if it's yours." |
+| Already linked (review row) | The two-ring mark and "Linked" beside the name; no sentence |
+| Different login (review) | Its own group, "Another Battle.net login", with "Only link these if they're yours." under the heading |
 | Link broke | "WoW2's link broke. The folder it used has moved or gone." + what is at stake + "Fix now" |
 | Linked to an unplugged drive | "WoW2 is linked to addon settings on drive E:, which isn't connected. Link it to your main instead?" |
 | Played while unlinked | "WoW2 was played while it was unlinked, so it saved its own addon settings." + what fixing does |

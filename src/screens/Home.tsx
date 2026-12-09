@@ -17,6 +17,7 @@ import { Expander } from '../components/Expander';
 import { Spinner } from '../components/Spinner';
 import { summaryCard, type CardAction } from '../logic/card';
 import { displayNames, isEmptyAccount } from '../logic/accounts';
+import { beyondAddons, thingsText } from '../logic/loses';
 import { groupAccounts } from '../logic/groups';
 import { accountStatus, linkedOnDisk, versionDot, versionState, type Tone } from '../logic/status';
 import { UnlinkDialog } from './Unlink';
@@ -252,7 +253,7 @@ export function VersionPage({
   /** Dev only: open this account's Details on arrival. */
   openAccount?: string;
 }) {
-  const { backend, scan, refreshScan, now, info } = useApp();
+  const { backend, scan, refreshScan, now, info, settings } = useApp();
   const lookOnly = !!info.lookOnly;
   const [previewSeen, setPreviewSeen] = useState(false);
   const [noticeKey, setNoticeKey] = useState(0);
@@ -398,7 +399,8 @@ export function VersionPage({
         </>
       }
     >
-      {t.foundLinkedShort}
+      {/* What else the copy switches bring, beyond the addon settings these accounts already use. */}
+      {t.foundLinkedShort(beyondAddons(settings.link).length ? thingsText(beyondAddons(settings.link)) : null)}
     </InfoCard>
   ) : banners[0] ? (
     <InfoCard actions={banners[0].dismissible ? <Button size="sm" variant="quiet" onClick={() => onDismissBanner?.(banners[0].id)}>{t.gotIt}</Button> : undefined}>
@@ -510,7 +512,7 @@ export function VersionPage({
             ) : (
               <Expander key={versionId} label={t.sectionNotLinked(notLinked.length)} defaultOpen={needsUser}>
                 <div className="pt-2">
-                  <AccountList accounts={notLinked} render={row} />
+                  <AccountSections accounts={notLinked} render={row} />
                 </div>
               </Expander>
             ))}
@@ -580,18 +582,31 @@ function splitHeadline(sentence: string): { head: string; rest?: string } {
   return m ? { head: m[1], rest: m[2] } : { head: sentence.replace(/\.$/, '') };
 }
 
-/** A part of the list; with more than one Battle.net login, one labelled list group per login (POLISH 5.5.8). */
-function AccountSections({ label, accounts, render }: { label: string; accounts: AccountView[]; render: (a: AccountView) => ReactNode }) {
+/**
+ * A part of the list, one list group per Battle.net login (POLISH 5.5.8): this login's accounts
+ * (older WoW logins among them, marked on their rows) under the part's own label, then each other
+ * login under "Another Battle.net login". Without a label (inside "Not linked (n)") this login's
+ * group has no heading.
+ */
+function AccountSections({ label, accounts, render }: { label?: string; accounts: AccountView[]; render: (a: AccountView) => ReactNode }) {
   const groups = groupAccounts(accounts);
-  return (
+  const heading = (g: (typeof groups)[number], i: number) =>
+    g.kind === 'yours' ? (i === 0 ? label : g.title) : i === 0 && label ? `${label} · ${g.title}` : g.title;
+  const body = groups.map((g, i) => {
+    const h = heading(g, i);
+    return (
+      <div key={g.key}>
+        {h && <h2 className="mb-2 text-small font-medium text-ink-2">{h}</h2>}
+        <AccountList accounts={g.items} render={render} />
+      </div>
+    );
+  });
+  return label ? (
     <section aria-label={label} className="flex flex-col gap-6">
-      {groups.map((g, i) => (
-        <div key={g.key}>
-          <h2 className="mb-2 text-small font-medium text-ink-2">{groups.length > 1 ? (i === 0 ? `${label} · ${g.title}` : g.title) : label}</h2>
-          <AccountList accounts={g.items} render={render} />
-        </div>
-      ))}
+      {body}
     </section>
+  ) : (
+    <div className="flex flex-col gap-6">{body}</div>
   );
 }
 

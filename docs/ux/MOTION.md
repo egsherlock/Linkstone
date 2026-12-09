@@ -215,7 +215,12 @@ does now, with `preventScroll`), so screen readers are never kept waiting for an
 | Footer | Buttons that keep their slot crossfade their label (120 out, 160 in). New buttons fade in 160 ms at 80 ms. | Same |
 | Reduced | Crossfade only: out 120 ms, in 200 ms from 80 ms. No travel. | Same |
 
-`motion`: `AnimatePresence mode="popLayout" custom={direction}` around the step content,
+*Corrected 2026-12-09: not `mode="popLayout"`. That mode adds a style element, which the
+app's content security policy blocks, so in the real app the arriving step was drawn under
+the leaving one and jumped. The two steps are stacked in one grid cell instead
+(`FocusedLayout` in `src/components/Layout.tsx`; `docs/DECISIONS.md`).*
+
+`motion`: `AnimatePresence custom={direction}` around the step content, both steps in one grid cell,
 variants `{ enter: d => ({ opacity: 0, x: 16 * d }), center: { opacity: 1, x: 0 }, exit:
 d => ({ opacity: 0, x: -16 * d }) }`, `transition={t.enter}` and `exit` transition
 `t.exit`, incoming `delay: 0.08`.

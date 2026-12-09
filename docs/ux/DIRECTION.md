@@ -64,7 +64,11 @@ built.
 8. **Finished screen.** Keep the ticked account rows from the progress screen in place as
    the proof (compact), with the headline, the Linkstone mark's closing rings (MOTION) and
    at most three short guidance lines. FLOW's "Next: {version}" and bottom-left Undo stand.
-9. **"Do this later"** stays on the pick screen as a quiet text button, bottom left.
+9. **"Do this later"** stays on the pick screen as a quiet text button, bottom left, on the
+   first open only. *Updated 2026-12-09 (the owner, after his first real run): opened from
+   Home, the pick screen has "Back" instead, at the bottom right beside Continue; there is
+   somewhere to go back to, so that is the word. The review opened from Home says "Back"
+   too, not "Cancel": one word for leaving a screen that Home opened.*
 10. **Every card that asks for something carries the button for it** or a short numbered
     how-to (CLARITY fix 2). Waiting screens get Cancel and "Nothing has changed yet."
     (fix 7). Refusals lead with "Nothing was changed." (fix 8).
@@ -93,6 +97,51 @@ built.
     *Updated 2026-12-09: the data is there (`docs/CHARACTERS.md` section 8), and class
     colours on character names are built (`POLISH.md` 3.6).*
 17. **Dev-only things** (scenario switcher, icon sheet) never appear in a production build.
+
+## Rulings from the owner's first real run (2026-12-09)
+
+The owner ran the real app on Retail and Forever and sent screenshots and recordings.
+These are the overseer's answers to what he said, built the same day; they override the
+specs where they differ, and each waits for his look like the rest of the interface.
+
+18. **One mark for "linked", the same everywhere.** A small two-ring glyph beside the word
+    "Linked": in Home's status column, and as a quiet tag on the title line of a review
+    row whose account is already linked. The review no longer spends a line per row on
+    "Already linked to your main."
+19. **Battle.net logins: one rule on every screen.** The main list carries no login
+    heading. Accounts on a different Battle.net login are their own group, headed "Another
+    Battle.net login", on Home, the pick screen and the review alike; the review says
+    "Only link these if they're yours." once under that heading instead of on each row.
+    An old-style account is not a group: it sits in the main list and says "Older WoW
+    login" beside its name, where "Played 8 days ago" is. Home, the review and the running
+    list show accounts in the same order.
+20. **No emails on login groups, for now.** The owner asked whether each login could show
+    its email. Not built, and the overseer advises against it: research found nothing on
+    disk that ties an account folder's number to an email, so a label would be a guess,
+    and reading the launcher's files would break the promise that Linkstone handles no
+    personal details. Character names are what tell logins apart. The owner has not ruled.
+21. **Accounts found already linked.** The note on Home says what Linkstone can still do
+    for them (bring keybinds, macros and HUD layout into line) and its button says where
+    it goes: "See what will change". On the review, accounts that are already linked are
+    never described as about to be linked: the summary says they already are and what
+    will be copied; when every account on the list is already linked the caption over the
+    switches is "Update", the main button is "Update N accounts" and the run is worded as
+    an update; a switched-off row says "Left as it is. It stays linked."; and with nothing
+    but addon settings switched on the button is off, because nothing would change.
+22. **Say a thing once.** When every row of the review would carry the same "Replaced,
+    and kept in a backup" line, it is said once above the list ("On each account, only
+    macros are replaced, and kept in a backup."; "only" when other things are copied
+    without replacing anything). An account's "changed more recently" notes are one line,
+    not one per thing.
+23. **After an undo, say why things look the way they do.** The finished screen says
+    "Undone." and then, for accounts that are linked afterwards, that they are linked to
+    the main as they were before that change (true whether the change undone was a link
+    over accounts already linked, or an unlink). Nothing is claimed for an account whose
+    undo failed or that is no longer there.
+24. **Steps never draw on top of each other.** The step change stacks the leaving and
+    arriving steps in one place; it must not depend on anything the app's content
+    security policy blocks (an injected style element is what caused the flicker in the
+    real app, which the dev browser never showed). A test keeps `popLayout` out.
 
 ## For the owner to confirm when he sees it
 

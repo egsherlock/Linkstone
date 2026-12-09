@@ -267,7 +267,8 @@ describe('what the core answers', () => {
     await screen.findByRole('heading', { name: "Here's what will change" }, { timeout: 6000 });
     await screen.findByText(/Something in the WoW folder changed since this was checked/);
     expect(apply).toHaveBeenCalledTimes(1);
-    expect(screen.getByRole('button', { name: 'Link now' }).getAttribute('aria-disabled')).toBe('true');
+    // Every account here is already linked, so the review's button says Update.
+    expect(screen.getByRole('button', { name: /^Update \d accounts$/ }).getAttribute('aria-disabled')).toBe('true');
   });
 
   it('refuses answers that name something else (the mock, like the core)', async () => {
@@ -554,7 +555,8 @@ describe('the independent review: fixes', () => {
     await start('newAccount');
     await user.click(await screen.findByRole('button', { name: 'Link it' }));
     await screen.findByRole('heading', { name: "Here's what will change" });
-    expect(screen.getByRole('button', { name: 'Cancel' })).toBeTruthy();
+    // Leaving a screen opened from Home is "Back", on the pick and the review alike.
+    expect(screen.getByRole('button', { name: 'Back' })).toBeTruthy();
   });
 
   it('says what one press of Update will do, and that it is backed up', async () => {
@@ -562,10 +564,11 @@ describe('the independent review: fixes', () => {
     await screen.findByText(/^Copies your main's .* to \d accounts\. Backed up first\.$/);
   });
 
-  it('offers "Review what\'s linked" on the found-linked note', async () => {
+  it('offers "See what will change" on the found-linked note', async () => {
     const user = userEvent.setup();
     await start('foundLinked');
-    await user.click(await screen.findByRole('button', { name: "Review what's linked" }));
+    await screen.findByText("Linkstone found these accounts already linked. It can also bring their keybinds, macros and HUD layout into line with your main's.");
+    await user.click(await screen.findByRole('button', { name: 'See what will change' }));
     await screen.findByRole('heading', { name: "Here's what will change" });
   });
 
@@ -872,6 +875,132 @@ describe('blocking questions are asked, never failed', () => {
     const dialog = (await screen.findAllByRole('dialog')).at(-1)!;
     await within(dialog).findByText(/would now lead into the game folder/);
     expect(within(dialog).getAllByRole('button').map((b) => b.textContent)).toEqual(['Cancel', 'Undo anyway', 'Leave WoW2 as it is']);
+  });
+});
+
+describe('accounts found already linked (the owner, 2026-12-09)', () => {
+  /** The account names in a list, in the order shown. */
+  const order = (list: HTMLElement) => within(list).getAllByRole('listitem').map((li) => /^(WoW\d( \(other login\))?|EMBERWICK)/.exec(li.textContent ?? '')?.[0]);
+
+  async function review() {
+    const user = userEvent.setup();
+    const r = await start('foundLinkedMixed');
+    await user.click(await screen.findByRole('button', { name: 'See what will change' }));
+    await screen.findByRole('heading', { name: "Here's what will change" });
+    return { user, ...r };
+  }
+
+  it('groups Home by login: this one (older login marked on its row), then another login, and marks Linked with the glyph', async () => {
+    await start('foundLinkedMixed');
+    const linked = await screen.findByRole('region', { name: 'Linked accounts' });
+    expect(within(linked).queryByText(/This Battle.net login/)).toBeNull();
+    expect(within(linked).getByRole('heading', { name: 'Another Battle.net login' })).toBeTruthy();
+    expect(within(linked).queryByRole('heading', { name: 'Older WoW login' })).toBeNull();
+    expect(within(linked).getByText(/^Older WoW login · /)).toBeTruthy();
+    const lists = within(linked).getAllByRole('list');
+    expect(order(lists[0])).toEqual(['WoW2', 'WoW3', 'WoW5', 'WoW8', 'EMBERWICK']);
+    expect(order(lists[1])).toEqual(['WoW1 (other login)']);
+    // Every Linked row carries the same small glyph.
+    expect(within(linked).getAllByText('Linked').every((el) => el.querySelector('svg'))).toBe(true);
+  });
+
+  it('says they are already linked, says once what every row loses, and offers Update', async () => {
+    await review();
+    expect(screen.getByText('6 accounts are already linked to WoW1. This copies its keybinds, macros and HUD layout to them.')).toBeTruthy();
+    expect(screen.getByText('On each account, only macros are replaced, and kept in a backup.')).toBeTruthy();
+    expect(screen.queryByText(/^Replaced, and kept in a backup/)).toBeNull();
+    // The quiet tag replaces the old sentence on every row.
+    expect(screen.queryByText('Already linked to your main.')).toBeNull();
+    expect(screen.getAllByText('Linked').length).toBe(6);
+    expect(screen.getByText("WoW2's macros were changed more recently than your main's.")).toBeTruthy();
+    // Another login: headed once, not warned on its row. The older login says so beside its name and,
+    // being linked already, carries no warning: it is never called "a different Battle.net login".
+    expect(screen.getByRole('heading', { name: 'Another Battle.net login' })).toBeTruthy();
+    expect(screen.getByText("Only link it if it's yours.")).toBeTruthy();
+    expect(screen.queryByText(t.differentLoginRow)).toBeNull();
+    expect(screen.getByText(/^Older WoW login · /)).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Update 6 accounts' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Link now' })).toBeNull();
+  });
+
+  it('says how many will be linked and how many already are when one is switched off and back', async () => {
+    const { user } = await review();
+    // An already linked account's switch is "Update": it decides what is copied, never whether it stays linked.
+    await user.click(screen.getByRole('switch', { name: 'Update WoW3' }));
+    expect(screen.getByText('5 accounts are already linked to WoW1. This copies its keybinds, macros and HUD layout to them.')).toBeTruthy();
+    expect(screen.getByText('Left as it is. It stays linked.')).toBeTruthy();
+    // The shared line is worked out from every row, so it stays.
+    expect(screen.getByText('On each account, only macros are replaced, and kept in a backup.')).toBeTruthy();
+  });
+
+  it('runs as an update, in the order the review showed, and an undo says what is true after it', async () => {
+    const { user, backend } = await review();
+    const apply = vi.spyOn(backend, 'applyPlan');
+    const build = vi.spyOn(backend, 'buildPlan');
+    await user.click(screen.getByRole('button', { name: 'Update 6 accounts' }));
+    const list = await screen.findByRole('list', { name: 'Updating 6 accounts' });
+    expect(order(list)).toEqual(['WoW2', 'WoW3', 'WoW5', 'WoW8', 'EMBERWICK', 'WoW1 (other login)']);
+    // The request is a link, as before.
+    expect(build.mock.calls.at(-1)![0].kind).toBe('link');
+    await screen.findByText("Updated. 6 accounts now have your main's latest setup.", undefined, { timeout: 10000 });
+    expect(apply).toHaveBeenCalledTimes(1);
+    expect(screen.getAllByText('Updated').length).toBe(6);
+    // Undo from the finished screen: the dialog says they stay linked, and so does the result.
+    await user.click(screen.getByRole('button', { name: 'Undo' }));
+    const dialog = await screen.findByRole('dialog');
+    await within(dialog).findByText('All 6 accounts were already linked before this change, so they stay linked.');
+    await user.click(within(dialog).getByRole('button', { name: 'Undo' }));
+    await screen.findByText('Undone. 6 accounts are as they were before.', undefined, { timeout: 10000 });
+    await screen.findByText('All 6 accounts are linked to your main, as they were before that change.');
+  });
+});
+
+describe('what an undo says is true', () => {
+  it('says the accounts use their own settings again after undoing a first link', async () => {
+    const user = userEvent.setup();
+    await start('firstRun');
+    await user.click(await screen.findByRole('button', { name: 'Continue' }));
+    await user.click(await screen.findByRole('button', { name: 'Link now' }));
+    await user.click(await screen.findByRole('button', { name: 'Undo' }, { timeout: 10000 }));
+    const dialog = await screen.findByRole('dialog');
+    await within(dialog).findByText(/go back to what they had before/);
+    expect(within(dialog).queryByText(/stay linked/)).toBeNull();
+    await user.click(within(dialog).getByRole('button', { name: 'Undo' }));
+    await screen.findByText('Undone. 3 accounts are as they were before.', undefined, { timeout: 10000 });
+    await screen.findByText('WoW2, WoW3 and WoW4 use their own settings again.');
+  });
+
+  it('words the after-undo lines for one account, some, and all', () => {
+    expect(t.undoneTitle(1)).toBe('Undone. 1 account is as it was before.');
+    expect(t.ownSettingsAgain('WoW3', false)).toBe('WoW3 uses its own settings again.');
+    expect(t.stillLinkedAfterUndo('WoW3', false)).toBe('WoW3 is linked to your main, as it was before that change.');
+    expect(t.undoNames(['WoW2', 'WoW3', 'WoW4', 'WoW5'], 8)).toBe('4 accounts');
+    expect(t.undoNames(['WoW2', 'WoW3', 'WoW4', 'WoW5'], 4)).toBe('All 4 accounts');
+    expect(t.undoNames(['WoW2', 'WoW3'], 8)).toBe('WoW2 and WoW3');
+  });
+});
+
+describe('the pick screen opened from Home', () => {
+  it('offers Back beside Continue, and Escape goes back, instead of "Do this later"', async () => {
+    const user = userEvent.setup();
+    const { backend } = await start('settingsReset');
+    const putOff = vi.spyOn(backend, 'putOffFirstRun');
+    await user.click(await screen.findByRole('button', { name: 'Link again' }));
+    await screen.findByRole('heading', { name: 'Which account is your main?' });
+    expect(screen.queryByRole('button', { name: 'Do this later' })).toBeNull();
+    const buttons = within(screen.getAllByRole('contentinfo').at(-1)!).getAllByRole('button').map((b) => b.textContent);
+    expect(buttons).toEqual(['Back', 'Continue']);
+    (document.activeElement as HTMLElement | null)?.blur();
+    await user.keyboard('{Escape}');
+    await screen.findByRole('button', { name: 'Link again' });
+    expect(putOff).not.toHaveBeenCalled();
+  });
+
+  it('keeps "Do this later" on the true first open', async () => {
+    await start('firstRun');
+    await screen.findByRole('heading', { name: 'Which account is your main?' });
+    expect(screen.getByRole('button', { name: 'Do this later' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Back' })).toBeNull();
   });
 });
 

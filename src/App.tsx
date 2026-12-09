@@ -204,7 +204,7 @@ export function App({ backend, now = () => new Date() }: { backend: Backend; now
         setView({ name: 'firstRun', versionId, step: 'review', scope: d.accounts.filter((a: AccountView) => !a.isMain).map((a) => a.id), back: here });
         return;
       case 'reviewLinked':
-        // "Review what's linked" on the found-linked note: the normal review for every account.
+        // "See what would change" on the found-linked note: the normal review for every account.
         setView({ name: 'firstRun', versionId, step: 'review', back: here });
         return;
       case 'notNow':

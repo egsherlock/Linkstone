@@ -9,6 +9,11 @@ export type Job =
       plan: Plan;
       req: BuildPlanRequest;
       firstRun?: boolean;
+      /**
+       * Display only: every account in a link run was already linked, so the run is worded as an
+       * update ("Updating 8 accounts", "Updated."). The request sent is unchanged (`kind: 'link'`).
+       */
+      wording?: 'update';
       /** Started from the review: where its account list stood, so the run carries on from there (MOTION.md 2). */
       continued?: {
         /** The top of the review's account list, in window coordinates. */
@@ -16,6 +21,8 @@ export type Job =
         /** Rows that were in that list but are switched off: shown for a moment, then closed. */
         dropped: AccountId[];
         detail: VersionDetail;
+        /** The review said once, above its list, what every row loses: the carried rows show no line of their own. */
+        sharedLoses?: boolean;
       };
     }
   | {

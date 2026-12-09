@@ -49,10 +49,18 @@ export function AccountTitle({ account, name, old, className = '' }: { account: 
   );
 }
 
-/** Beside the title: when it was played, or for an account with nothing to show, that it never was here. */
+/**
+ * Beside the title: when it was played, or for an account with nothing to show, that it never
+ * was here. An older WoW login says so first ("Older WoW login · Not played on this PC"): it is
+ * listed with this login's accounts, not as a group of its own.
+ */
 function titleMeta(a: AccountView, now: Date): string {
-  if (isEmptyAccount(a)) return a.lastPlayed.kind === 'notOnThisPc' ? t.notPlayedHere() : `${t.noCharactersYet} · ${playedWords(a.lastPlayed, now)}`;
-  return playedWords(a.lastPlayed, now);
+  const played = isEmptyAccount(a)
+    ? a.lastPlayed.kind === 'notOnThisPc'
+      ? t.notPlayedHere()
+      : `${t.noCharactersYet}${SEP}${playedWords(a.lastPlayed, now)}`
+    : playedWords(a.lastPlayed, now);
+  return a.loginGroup.kind === 'legacy' ? `${t.groupLegacy}${SEP}${played}` : played;
 }
 
 const Dot = () => (
@@ -151,6 +159,7 @@ export function AccountLine({
   right,
   under,
   dim,
+  tag,
 }: {
   /** A dimmed account ("Not linking"): names in plain muted text, so dimming still reads as dimming. */
   dim?: boolean;
@@ -163,6 +172,8 @@ export function AccountLine({
   right?: ReactNode;
   /** Lines after the characters: what it loses, notes. */
   under?: ReactNode;
+  /** A quiet tag after the played time on the title line ("Linked" on the review). Never wraps the name. */
+  tag?: ReactNode;
 }) {
   const old = accountIsOld(account, now);
   return (
@@ -171,6 +182,7 @@ export function AccountLine({
         {/* The name never gives way: the played time truncates first when the row is narrow (larger text). */}
         <AccountTitle account={account} name={name} old={old} className="max-w-[70%] shrink-0 text-body font-semibold" />
         <span className="min-w-0 truncate text-small text-ink-3">{titleMeta(account, now)}</span>
+        {tag && <span className="flex shrink-0 items-center text-small text-ink-2">{tag}</span>}
         {right && <span className="ml-auto flex shrink-0 items-center pl-3">{right}</span>}
       </div>
       <CharacterLine account={account} now={now} fit={row} dim={dim} className="mt-0.5 text-small" />
@@ -180,7 +192,7 @@ export function AccountLine({
 }
 
 /** Card size: the same line, characters free to wrap (pick, review, working). */
-export function AccountCard(props: { account: AccountView; name: string; now: Date; under?: ReactNode; right?: ReactNode; dim?: boolean }) {
+export function AccountCard(props: { account: AccountView; name: string; now: Date; under?: ReactNode; right?: ReactNode; dim?: boolean; tag?: ReactNode }) {
   return <AccountLine {...props} />;
 }
 

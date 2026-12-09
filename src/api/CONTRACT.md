@@ -229,7 +229,7 @@ Priority when several apply: `neverPlayed`, `lookOnly`, `onlyOneAccount`, `setti
 |---|---|---|
 | `accountId` | `AccountId` | |
 | `include` | boolean | |
-| `alreadyLinked` | boolean | Addon settings already the main's: "Already linked to your main." |
+| `alreadyLinked` | boolean | Addon settings already the main's: the row shows the "Linked" mark, and the review's summary and main button are worded for accounts that are already linked. |
 | `loses` | `LinkThing[]` | What it holds that the main's will replace (before the user's switches are applied). Empty: "Nothing to replace". |
 | `notes` | `PlanNote[]` | `differentLogin`, `unexpectedFile`, `{kind:'changedMoreRecently', thing}`, `{kind:'readOnly', thing}`, `takesOverOtherTool`, and every note the engine has: `alreadyLinked`, `{mainFileMissing, thing}`, `{mainFileEmpty, thing}`, `savedWhileUnlinked`, `emptyFolder`, `copyOfMain`, `{olderBackups, count}`, `{sharedWithAccount, accountId?, chain}`, `sharedOutside`, `{broken, osError?}`, `{charactersKeepOwn, count}`, `{linksInsideSkipped, count}`, `linksInside`, `{targetNotAFile, thing}`, `notLinked`, `accountFolderIsLink`, `backupMissing`, `{backupPartial, have, total}`, `linkTargetGone`, `isMain`, `nothingCopied`, `{usedByOthers, count}`, `caseSensitiveFolder`, `resetByGameUpdate`, `{linksInsideKept, count}`; a kind a newer engine adds arrives as `{other, name}`. The interface may show only some; none is dropped on the way. |
 | `leftOutReason` | `StatusReason` or null | Why it starts in "Not linking" (another login, not played for a year, turned off). Null: starts switched on. |

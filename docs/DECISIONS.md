@@ -8,6 +8,58 @@ fills in the detail. Everything here stands until the owner overturns it. Entrie
 From 2026-12-09 evening the newest sections are placed first, newest at the top; the
 sections after them run oldest first, as they were written.
 
+## 2026-12-09, late: after the owner's first real run (the interface)
+
+The owner ran the real app: Retail (eight accounts the old script had already linked;
+Linkstone took them over and copied macros, and he then pressed Undo) and Forever (pick
+and review, recorded). He sent six screenshots, two recordings and a list of what was
+unclear. What was built in answer is in `docs/ux/DIRECTION.md`, rulings 18 to 24 and the
+note on ruling 9. Recorded here: the one real fault, and what was asked for but not built.
+
+1. **The flicker between steps was a fault in the real app only.** The step change used
+   the motion library's `popLayout`, which lifts the leaving step out of the page by
+   adding a style element. The app's content security policy (`style-src 'self'`) blocks
+   that, so in the real window the arriving step was drawn under the leaving one for a
+   moment and then jumped up. The dev browser has no such policy, so no test or
+   screenshot showed it. Fixed by stacking both steps in one grid cell; a test keeps
+   `popLayout` out of `src/`. Lesson: anything that adds styles at run time must be tried
+   under the app's policy, not only in the dev browser.
+2. **Not built, waiting for the owner: "use this account's keybinds for everyone".** He
+   asked for a way, when the review says an account's keybinds or macros were changed
+   more recently than the main's, to make that account's set the one every account uses.
+   Read-only study of the engine: it fits as one more ordinary unit, run first, that
+   replaces the main's one file with the other account's (the main's old file into a
+   restore point), with the other accounts then copying from that set. Two things make it
+   the owner's call: it is the first time a link or update would write into the main's
+   folder (FAILURE-MODES CP-05 says the main's file is unchanged at the end), and for it
+   to be undoable the rule that an undo never brings back the main's own account (H-1,
+   second review) must be narrowed to allow whole files only. Medium size; it would need
+   its own independent review before a real run.
+3. **Not built: telling "default" keybinds from real ones.** The note compares modified
+   times only, once the contents differ (`plan.rs`, CP-03). Nothing measured or published
+   says what an account that never changed a keybind has on disk, so "looks like the
+   game's defaults" cannot be claimed yet. What can be said truthfully is a count on each
+   side ("your main has 203 keybinds, WoW2 has 114"), which the engine already measures
+   for its first-copy guard. One supervised look at a fresh licence's files would settle
+   it; that needs the owner's word.
+4. **Not built, waiting for the owner: linking every version in one go.** DIRECTION
+   ruling 16 left an all-versions flow out "until someone asks"; he has now asked. Every
+   version's accounts must still be shown before anything is replaced, so it is one
+   review with a part per version and one "Link now", then the versions run one after
+   another. Interface work only; the engine runs each version as it does today.
+5. **Emails on login groups: advised against** (DIRECTION ruling 20).
+6. **Not built, waiting for the owner: choosing what is copied while linking, per version
+   and per account.** Asked the same evening. Per run it exists already: the review's
+   "What's copied" switches apply to that run only (one version), but they sit folded
+   away, so he did not see them as part of the flow. The design shows them as an open row
+   of chips on the review. Per account is new: the plan request carries one set of
+   switches for the whole run, so "this account keeps its own keybinds" needs a
+   per-account set in the request and the engine (IMPROVEMENTS 3.4 costed it as medium).
+   It belongs with item 2: one control per account and thing, with three answers (your
+   main's, keep its own, use this one's for everyone). Graphics and sound need no copying:
+   the game keeps them in one file per install, already used by every account on it
+   (`docs/COPY-OPTIONS.md`).
+
 ## 2026-12-09, afternoon: one exe (the owner's decision)
 
 1. **One exe, and it is the app that links.** `npm run app:build` builds

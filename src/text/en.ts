@@ -39,6 +39,8 @@ export function plural(n: number, one: string, many: string): string {
   return `${n} ${n === 1 ? one : many}`;
 }
 const accounts = (n: number) => plural(n, 'account', 'accounts');
+/** "Both" for two, "All 5" for more. */
+const allOf = (n: number) => (n === 2 ? 'Both' : `All ${n}`);
 
 export const thingName: Record<LinkThing, string> = {
   addonSettings: 'addon settings',
@@ -196,10 +198,12 @@ export const t = {
     `Your accounts are linked to two different mains, ${a} and ${b}. Pick one. The other's addon settings are kept and can be brought back.`,
   noteOtherLogin: (name: string) => `${name} looks like it's on a different Battle.net login. Only pick it if it's yours.`,
 
-  // Battle.net login groups (FLOW 6.4)
+  // Battle.net login groups (FLOW 6.4). This login's group has no title where it comes first;
+  // an older WoW login is marked on its row, not given a group of its own.
   groupYours: 'This Battle.net login',
   groupOther: 'Another Battle.net login',
   groupLegacy: 'Older WoW login',
+  differentLoginGroup: (n: number) => (n === 1 ? "Only link it if it's yours." : "Only link these if they're yours."), // new wording, owner has not reviewed
 
   // Is it safe? (CLARITY feature 12; four lines, new wording, owner has not reviewed)
   safeTitle: 'Is it safe?',
@@ -218,17 +222,38 @@ export const t = {
   reviewSummaryPreview: (n: number, main: string, things: string) =>
     `${n === 1 ? '1 account would' : `${n} accounts would`} be linked to ${main}. ${n === 1 ? 'It would' : 'They would'} use its ${things}.`, // new wording, owner has not reviewed
   reviewSummaryNone: 'No accounts will be linked yet.', // new wording, owner has not reviewed
+  // Every account switched on is already linked: what the run still copies (`things` null: nothing more).
+  reviewSummaryLinked: (n: number, main: string, things: string | null) =>
+    `${n === 1 ? '1 account is' : `${n} accounts are`} already linked to ${main}. ${
+      things ? `This copies its ${things} to ${n === 1 ? 'it' : 'them'}.` : 'Nothing more will be copied.'
+    }`, // new wording, owner has not reviewed
+  reviewSummaryLinkedPreview: (n: number, main: string, things: string | null) =>
+    `${n === 1 ? '1 account is' : `${n} accounts are`} already linked to ${main}. ${
+      things ? `This would copy its ${things} to ${n === 1 ? 'it' : 'them'}.` : 'Nothing more would be copied.'
+    }`, // new wording, owner has not reviewed
+  // Some switched-on accounts are already linked, some are not.
+  reviewSummarySome: (toLink: number, already: number, main: string, things: string) =>
+    `${toLink === 1 ? '1 account will' : `${toLink} accounts will`} be linked to ${main} (${already} already ${already === 1 ? 'is' : 'are'}). ${allOf(toLink + already)} will use its ${things}.`, // new wording, owner has not reviewed
+  reviewSummarySomePreview: (toLink: number, already: number, main: string, things: string) =>
+    `${toLink === 1 ? '1 account would' : `${toLink} accounts would`} be linked to ${main} (${already} already ${already === 1 ? 'is' : 'are'}). ${allOf(toLink + already)} would use its ${things}.`, // new wording, owner has not reviewed
   change: 'Change',
   linkToggle: 'Link',
+  updateToggle: 'Update', // over the switches when every account listed is already linked; new wording, owner has not reviewed
+  leftAsItIs: 'Left as it is. It stays linked.', // an already linked account switched off on the review; new wording, owner has not reviewed
+  nothingToCopy: "Turn on something to copy under What's copied.", // new wording, owner has not reviewed
   losesNothing: 'Nothing to replace',
   loses: (things: string) => `Replaced, and kept in a backup: ${things}`,
-  alreadyLinked: 'Already linked to your main.',
+  // Every row of the list would lose the same: said once above it (`many`: "are", else "is").
+  // `only`: other things are copied too, and nothing of theirs is replaced.
+  eachLoses: (things: string, many: boolean, only: boolean) =>
+    `On each account, ${only ? 'only ' : ''}${things} ${many ? 'are' : 'is'} replaced, and kept in a backup.`, // new wording, owner has not reviewed
   notLinking: (n: number) => `Not linking (${n})`,
   differentLoginRow: "Looks like a different Battle.net login. Only link it if it's yours.",
   unexpectedFile: (name: string) =>
     `${name} has an unexpected file where its addon settings go. It will be moved into the backup.`, // CLARITY
-  changedMoreRecently: (name: string, thing: string) =>
-    `${name}'s ${thing} were changed more recently than your main's.`,
+  // One line for every thing changed more recently (`many`: "were", else "was").
+  changedMoreRecently: (name: string, things: string, many: boolean) =>
+    `${name}'s ${things} ${many ? 'were' : 'was'} changed more recently than your main's.`,
   takesOverOtherTool:
     "Another tool linked this account. Linkstone backs up that setup, removes the other tool's link and links it to your main.", // new wording, owner has not reviewed
   readOnly: (name: string, thing: string) => `${name}'s ${thing} file is locked (read-only). Replace it anyway?`,
@@ -288,8 +313,14 @@ export const t = {
   partUpdated: (done: number, total: number) => `${done} of ${total} updated.`, // new wording, owner has not reviewed
   mainChangedDone: (name: string) => `${name} is now your main.`,
   unlinkedTitle: (n: number) => `Unlinked ${accounts(n)}. Each keeps its own copy now.`, // new wording, owner has not reviewed
-  broughtBackTitle: (n: number) => `Brought back ${accounts(n)}.`, // new wording, owner has not reviewed
-  nowTrue: (text: string) => `Now ${text}.`, // new wording, owner has not reviewed (DIRECTION ruling 15)
+  undoneTitle: (n: number) => `Undone. ${n === 1 ? '1 account is as it was' : `${n} accounts are as they were`} before.`, // new wording, owner has not reviewed
+  // What is true after an undo (DIRECTION ruling 15). `names` from `undoNames`; `many`: more than one account.
+  ownSettingsAgain: (names: string, many: boolean) => `${names} ${many ? 'use their' : 'uses its'} own settings again.`, // new wording, owner has not reviewed
+  stillLinkedAfterUndo: (names: string, many: boolean) =>
+    `${names} ${many ? 'are' : 'is'} linked to your main, as ${many ? 'they were' : 'it was'} before that change.`, // new wording, owner has not reviewed
+  /** Three names or fewer by name; otherwise "All 8 accounts" (every account in the undo) or "5 accounts". */
+  undoNames: (names: string[], total: number) =>
+    names.length <= 3 ? joinList(names) : names.length === total ? `All ${accounts(names.length)}` : accounts(names.length), // new wording, owner has not reviewed
   tipLogIn: 'Log in on each account once, then log out normally, so the game keeps the new keybinds and macros.', // new wording, owner has not reviewed
   tipInStep:
     'Addon settings stay in step by themselves. When you change keybinds, macros or HUD layout on your main, Linkstone offers to update the others.',
@@ -440,8 +471,10 @@ export const t = {
   noneLinkedTo: (main?: string) => (main ? `No accounts are linked to ${main}` : 'No accounts are linked'), // new wording, owner has not reviewed
   updateDoes: (things: string, n: number) => `Copies your main's ${things} to ${accounts(n)}. Backed up first.`, // new wording, owner has not reviewed
   fixDoes: (n: number) => `Links ${n === 1 ? 'it' : `the ${n} accounts`} to your main again. Backed up first.`, // new wording, owner has not reviewed
-  reviewLinked: "Review what's linked",
-  foundLinkedShort: 'Linkstone found these accounts already linked.', // POLISH 5.5.3; new wording, owner has not reviewed
+  reviewLinked: 'See what will change', // new wording, owner has not reviewed
+  // `things`: what else the copy switches bring (null when only addon settings are on).
+  foundLinkedShort: (things: string | null) =>
+    `Linkstone found these accounts already linked.${things ? ` It can also bring their ${things} into line with your main's.` : ''}`, // POLISH 5.5.3; new wording, owner has not reviewed
   unlinkOne: 'Unlink one account', // new wording, owner has not reviewed
   unlinkOneHint: 'Choose an account, then keep a copy or put back what it had.', // new wording, owner has not reviewed
   changeShort: 'Change', // beside the "Main" label (POLISH 8.3)
@@ -842,6 +875,8 @@ export const t = {
   accountNow: (name: string, now: AccountNow) =>
     now === 'linkedToMain' ? `${name} is linked to your main` : now === 'ownSettings' ? `${name} uses its own settings` : `${name} isn't linked`,
   alsoUndoesNewer: 'Newer changes to these accounts will also be undone.', // CLARITY fix 11
+  undoStaysLinked: (names: string, many: boolean) =>
+    `${names} ${many ? 'were' : 'was'} already linked before this change, so ${many ? 'they stay' : 'it stays'} linked.`, // new wording, owner has not reviewed
   undoKeepsCopy: 'Your current setup is backed up first, so you can undo this too.', // CLARITY
   backupMissing: "This backup is missing. It may have been moved or deleted, so this change can't be undone from here.",
   backupPartial: (missing: number, total: number) =>

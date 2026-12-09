@@ -69,6 +69,8 @@ const shots = [
   ['38-home-eight-linked', 'scenario=eightLinked', 1500],
   ['39-home-forever', 'scenario=linked&version=wowf', 1500],
   ['40-home-found-linked', 'scenario=foundLinked', 1500],
+  ['40-home-found-linked-mixed', 'scenario=foundLinkedMixed', 1500],
+  ['40-review-found-linked-mixed', 'scenario=foundLinkedMixed&screen=review', 2400],
   ['41-home-not-linked-yet', 'scenario=testVersions&version=wowt', 1500],
   ['42-home-real-machine', 'scenario=realMachine', 1500],
   ['43-real-machine-classic-era', 'scenario=realMachine&version=wow_classic_era', 1500],

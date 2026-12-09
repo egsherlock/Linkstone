@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { AnimatePresence, motion, useIsPresent } from 'motion/react';
 import { CircleAlert, Clock, Info, ShieldCheck } from 'lucide-react';
@@ -33,29 +33,59 @@ export function FocusedLayout({
   dir?: number;
 }) {
   const [slot, setSlot] = useState<HTMLDivElement | null>(null);
+  const body = useRef<HTMLElement>(null);
   // One top-aligned layout for every screen, blocked and empty ones included (POLISH 5.12). `center` is kept
   // for callers but no longer centres: a calm screen starts where every other one does.
   void center;
   const column = <div className={`${COLUMN} pt-4 pb-8 [@media(max-height:640px)]:pt-2`}>{children}</div>;
+  // A new step starts at its top, wherever the last one was scrolled to.
+  useLayoutEffect(() => {
+    if (step !== undefined && body.current) body.current.scrollTop = 0;
+  }, [step]);
   return (
     <div className="flex h-full flex-col bg-canvas">
       <header className="flex h-14 shrink-0 items-center px-6 [@media(max-height:640px)]:h-12">
         <AppMark />
       </header>
-      <main className="relative min-h-0 flex-1 overflow-x-hidden overflow-y-auto" data-scroll-body>
+      <main ref={body} className="relative min-h-0 flex-1 overflow-x-hidden overflow-y-auto" data-scroll-body>
         {step === undefined ? (
           column
         ) : (
-          <AnimatePresence mode="popLayout" custom={dir} initial={false}>
-            <motion.div key={step} custom={dir} variants={stepVariants} initial="enter" animate="center" exit="exit">
-              <FooterSlot.Provider value={slot}>{column}</FooterSlot.Provider>
-            </motion.div>
-          </AnimatePresence>
+          // The leaving and arriving steps share one grid cell, so the new step is drawn where the old one
+          // is, never underneath it. Not AnimatePresence's pop-layout mode: that injects a <style> element, which the app's
+          // CSP (style-src 'self') blocks, and the arriving step then jumps up when the old one goes.
+          // The wrapper fades in once, as the flow first appears (CSS only, no movement).
+          <div key="steps" className="fade-in grid">
+            <AnimatePresence custom={dir} initial={false}>
+              <Step key={step} dir={dir}>
+                <FooterSlot.Provider value={slot}>{column}</FooterSlot.Provider>
+              </Step>
+            </AnimatePresence>
+          </div>
         )}
       </main>
       {footer}
       <div ref={setSlot} className="contents" />
     </div>
+  );
+}
+
+/** One step in the shared cell: on its way out it takes no input and is hidden from screen readers. */
+function Step({ dir, children }: { dir: number; children: ReactNode }) {
+  const present = useIsPresent();
+  return (
+    <motion.div
+      custom={dir}
+      variants={stepVariants}
+      initial="enter"
+      animate="center"
+      exit="exit"
+      className={`col-start-1 row-start-1 min-w-0 ${present ? '' : 'pointer-events-none'}`}
+      aria-hidden={present ? undefined : true}
+      inert={!present}
+    >
+      {children}
+    </motion.div>
   );
 }
 

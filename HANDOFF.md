@@ -9,9 +9,25 @@ keeps the original research in its `docs/account-link-tool.md`).
 
 ## Where it stands
 
-Linkstone is built. It has not been released. As of 2026-12-09 afternoon it had not changed
-a real game folder: the owner was about to make his first real link, on Forever. **Ask him
-how it went and update this paragraph.**
+Linkstone is built. It has not been released. **The owner has run it for real** (2026-12-09,
+about 15:00, his own doing, on the exe built that afternoon). What his recordings and
+message show, and no more: on Retail he opened the review from the "found already linked"
+note and pressed Link now on eight accounts the old script had linked; the run finished
+("Linked. 8 accounts now use the main's setup", one thing left alone, macros replaced and
+backed up); he then pressed Undo, which reported done, and Home showed all eight still
+linked, as they were before Linkstone touched them. On Forever he recorded the pick and
+the review (one account) and nothing shows whether he pressed Link now. **Still to ask
+him:** whether anything looked wrong in game afterwards, whether Forever was linked, and
+whether he wants Retail linked again.
+
+**After that run he sent a list of what was unclear, and the interface was changed the
+same evening** (`docs/ux/DIRECTION.md` rulings 18 to 24, `docs/DECISIONS.md` top section):
+the flicker between steps (a real fault, only in the real window), "Back" on the pick
+screen, the "found already linked" note and its review, one "Linked" mark, Battle.net
+login groups, what the screen says after an undo, a calmer review. **None of that has been
+seen in the real window yet:** the exe on disk is the afternoon's until `npm run app:build`
+is run again, and the flicker fix in particular can only be proved there (the dev browser
+never showed the fault).
 
 - **One exe, the app that links:** `target/release/linkstone.exe` (from `npm run app:build`,
   built with the `changes` feature). The owner asked for one exe on 2026-12-09, after he
@@ -46,7 +62,8 @@ how it went and update this paragraph.**
   Finder's `.DS_Store` counted as a file in two places); all are fixed and pass there.
   The app has never been opened on a Mac or run against the game there.
 
-Nothing is in flight. Every agent's work is committed and pushed.
+Nothing is in flight. The evening's interface changes are committed locally and not
+pushed (pushing needs the owner's word).
 
 ## What the owner can do today
 
@@ -129,6 +146,16 @@ check for it.
 
 ## Decisions waiting for the owner
 
+- **Four things he asked for on 2026-12-09 that are designed, not built** (`docs/DECISIONS.md`,
+  top section, items 2 to 6). He was shown mockups and has not answered:
+  1. "Use this account's keybinds (or macros) for everyone" when the review says an
+     account's are newer than the main's. Needs his yes because it is the first time a
+     link would write one file into the main's folder, and undoing it means narrowing the
+     rule that an undo never touches the main (H-1). Engine work plus a fifth review.
+  2. Linking every version in one go: one review with a part per version. Interface only.
+  3. Emails on Battle.net login groups: advised against (no reliable source, personal data).
+  4. Choosing what is copied while linking: the per-run switches shown openly on the
+     review (interface only), and a per-account choice (engine work, goes with 1).
 - The rebuilt interface as a whole, and every string marked for review in `src/text/en.ts`.
 - "WoW2" as an account's title; "Linked" as the status word; Classic named by expansion.
 - The Linkstone mark, and the pace of the linking sequence.
@@ -149,7 +176,10 @@ check for it.
 
 `docs/ARCHITECTURE.md` section 11 is the full list. The ones that matter most:
 
-- No build has changed a real game folder.
+- The only real runs are the owner's own on 2026-12-09 (above): one link and one undo on
+  Retail over accounts that were already linked. A first link of an account that was not
+  linked before, an update, a fix, an unlink and a change of main have never run for real.
+- The evening's interface changes in the real window (above).
 - Whether the game accepts an edited `config-cache.wtf` (the test above).
 - macOS: the app has never been opened on a Mac and never run against the game there;
   whether the Mac game saves addon settings through a symlinked folder is unproven;
@@ -199,8 +229,11 @@ types pushed ahead of the interface that uses them broke CI.
 
 ## Next steps, in order
 
-1. The owner looks at the app and the wording.
-2. The first real run (checklist above), then the in-game test.
+1. The owner rebuilds (`npm run app:build`), looks at the evening's changes in the real
+   window, and answers the three waiting designs.
+2. The rest of the first real run (checklist above: he went straight to Retail and all
+   eight accounts, so steps 6 to 9 on one account that was not linked before are still
+   worth doing), then the in-game test.
 3. Fix what those find. Then decide: signing, the first release, who tests on a Mac.
 4. Smaller things left open on purpose: the scan crate still reports copied game options
    as one "game settings" thing internally (the app translates it); the tester's Mac

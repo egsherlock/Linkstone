@@ -52,6 +52,20 @@ export function UndoConfirmBody({
   const [detail, setDetail] = useState<VersionDetail | null>(null);
   const [error, setError] = useState<UiError | null>(null);
   const [attempt, setAttempt] = useState(0);
+  // Accounts this change found already linked (another tool's link): an undo leaves them linked.
+  // From the entry when the caller has it; otherwise looked up quietly (a failure just leaves the line out).
+  const [found, setFound] = useState<string[] | null>(entry ? (entry.adopted ?? []) : null);
+  useEffect(() => {
+    if (entry) return;
+    let live = true;
+    backend.history({ versionId }).then(
+      (r) => live && setFound(r.entries.find((e) => e.id === historyId)?.adopted ?? []),
+      () => live && setFound([]),
+    );
+    return () => {
+      live = false;
+    };
+  }, [backend, entry, historyId, versionId]);
 
   useEffect(() => {
     let live = true;
@@ -99,12 +113,14 @@ export function UndoConfirmBody({
   const nameOf = (id: string) => names.get(id) ?? id;
   const when = entry ? dayAndTime(entry.when, now()) : at ? dayAndTime(at, now()) : '';
   const comes = preview.comesBack.map(nameOf);
+  const staying = preview.comesBack.filter((id) => found?.includes(id)).map(nameOf);
 
   return (
     <div className="fade-in flex flex-col gap-3">
       <p className="text-ink">
         {when ? (comes.length === 1 ? t.undoComesBackOne(comes[0], when) : t.undoComesBack(joinList(comes), when)) : t.undoComesBack(joinList(comes), 'this change')}
       </p>
+      {staying.length > 0 && <p className="text-small text-ink-2">{t.undoStaysLinked(t.undoNames(staying, comes.length), staying.length > 1)}</p>}
       {preview.perAccountNow.length > 0 && (
         <div className="text-small">
           <p className="text-ink-3">{t.rightNow}</p>

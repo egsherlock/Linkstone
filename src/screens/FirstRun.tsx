@@ -23,8 +23,9 @@ import { AccountCard } from '../components/Account';
 import { RadioCard } from '../components/RadioCard';
 import { SafePanel } from '../components/SafePanel';
 import { accountIsOld, compareAccountsByPlay, displayNames } from '../logic/accounts';
-import { losesLine, summaryLine, thingOrder } from '../logic/loses';
-import { groupByLogin } from '../logic/groups';
+import { beyondAddons, losesLine, sharedLosesLine, summaryLine, thingOrder, thingsArePlural, thingsText } from '../logic/loses';
+import { groupByLogin, loginKey } from '../logic/groups';
+import { LinkedTag } from '../components/Status';
 import { labelOf } from '../logic/versions';
 import { joinList, reasonText, t, thingName } from '../text/en';
 import { tr } from '../ui/motion';
@@ -109,7 +110,7 @@ export function FirstRun({
           <Footer
             left={
               <Button variant="quiet" className="-ml-3" onClick={onCancel ?? onLater}>
-                {onCancel ? t.cancel : t.doThisLater}
+                {onCancel ? t.back : t.doThisLater}
               </Button>
             }
           />
@@ -138,6 +139,8 @@ export function FirstRun({
           onPick={setMainId}
           notice={notice ?? null}
           onContinue={() => go('review')}
+          // Opened from Home: the way out is plainly Back, and nothing is put off.
+          onBack={onCancel}
           onLater={async () => {
             // Putting it off is only a preference: if it cannot be saved, Home still opens.
             await backend.putOffFirstRun({ versionId }).catch(() => undefined);
@@ -153,7 +156,7 @@ export function FirstRun({
           openChange={initialStep === 'change'}
           // Opened straight on the review from Home (scoped, or "Review what's linked"): back is Cancel.
           onBack={scope || (initialStep === 'review' && onCancel) ? (onCancel ?? onLater) : () => go('pick')}
-          backLabel={scope || (initialStep === 'review' && onCancel) ? t.cancel : t.back}
+          backLabel={t.back}
           onStart={onStart}
           previewOnly={!!previewOnly}
           planChanged={!!planChanged}
@@ -178,6 +181,7 @@ function Pick({
   notice,
   onContinue,
   onLater,
+  onBack,
 }: {
   detail: VersionDetail;
   proposal: MainProposal;
@@ -186,6 +190,8 @@ function Pick({
   notice: { text: string; onDismiss: () => void } | null;
   onContinue: () => void;
   onLater: () => void;
+  /** Opened from Home: "Back" beside Continue (and Escape) instead of "Do this later". */
+  onBack?: () => void;
 }) {
   const { now, info } = useApp();
   const [safe, setSafe] = useState(false);
@@ -200,7 +206,7 @@ function Pick({
   const old = sorted.filter(isOldAcc);
   const pick = detail.accounts.find((a) => a.id === picked)!;
   const suggestionGroup = detail.accounts.find((a) => a.id === proposal.accountId)?.loginGroup;
-  const firstKey = suggestionGroup ? (suggestionGroup.kind === 'other' ? `other-${suggestionGroup.n}` : suggestionGroup.kind) : undefined;
+  const firstKey = suggestionGroup ? loginKey(suggestionGroup) : undefined;
 
   // The one note under the list, which follows the pick (FLOW 6.4).
   const richest = detail.accounts.filter((a) => a.addonDataSize === 'normal').sort((a, b) => b.characterCount - a.characterCount)[0];
@@ -225,9 +231,10 @@ function Pick({
 
   const radios = (list: AccountView[]) => {
     const groups = groupByLogin(list, (a) => a.loginGroup, firstKey);
-    return groups.map((g) => (
+    // Another login is always headed; this login's list only when it is not first.
+    return groups.map((g, i) => (
       <div key={g.key} className="mt-4 first:mt-0">
-        {groups.length > 1 && <h2 className="mb-2 text-small font-medium text-ink-2">{g.title}</h2>}
+        {(g.kind === 'other' || i > 0) && <h2 className="mb-2 text-small font-medium text-ink-2">{g.title}</h2>}
         <div className="flex flex-col gap-2">
           {g.items.map((a) => (
             <PickCard key={a.id} account={a} name={nameOf(a.id)} selected={a.id === picked} onSelect={() => onPick(a.id)} />
@@ -241,11 +248,15 @@ function Pick({
     <>
       <StepFooter>
         <Footer
+          onEscape={onBack}
           left={
-            <Button variant="quiet" className="-ml-3" onClick={onLater}>
-              {t.doThisLater}
-            </Button>
+            onBack ? undefined : (
+              <Button variant="quiet" className="-ml-3" onClick={onLater}>
+                {t.doThisLater}
+              </Button>
+            )
           }
+          companion={onBack ? <Button onClick={onBack}>{t.back}</Button> : undefined}
           main={
             <Button variant="primary" main onClick={onContinue}>
               {anyway ? t.useAnyway(nameOf(pick.id)) : t.continue}
@@ -475,8 +486,23 @@ function Review({
   if (!plan) return null;
   const planOf = (id: string): AccountPlan | undefined => plan.accounts.find((a) => a.accountId === id);
   const on = others.filter((a) => include[a.id]);
+  // Accounts already linked to the main: the summary and the button say so, never "linked" again.
+  const alreadyOn = on.filter((a) => planOf(a.id)?.alreadyLinked).length;
+  const allAlready = on.length > 0 && alreadyOn === on.length;
   const firstList = others.filter((a) => startedOn.has(a.id));
   const offList = others.filter((a) => !startedOn.has(a.id));
+  // Both lists grouped by Battle.net login, as Home and the working screen show them.
+  const firstGroups = groupByLogin(firstList, (a) => a.loginGroup);
+  const offGroups = groupByLogin(offList, (a) => a.loginGroup);
+  // Every row of the list would lose the same: said once, above it.
+  const sharedLosesText = sharedLosesLine(
+    firstList.map((a) => ({ loses: planOf(a.id)?.loses ?? [], settingChanges: planOf(a.id)?.settingChanges })),
+    link,
+  );
+  // Rows keep their shape whatever is switched on; the line itself is not shown over a list with nothing on.
+  const sharedLoses = sharedLosesText && on.length > 0 ? sharedLosesText : null;
+  // Every row of the list is already linked: its switches decide what is updated, not what is linked.
+  const listAlready = firstList.length > 0 && firstList.every((a) => planOf(a.id)?.alreadyLinked);
   const nothingOn = !thingOrder.some((x) => link[x]);
   const hard = blockers.filter((b) => b.kind !== 'gameRunning' && b.kind !== 'battleNetUpdating');
   const soft = blockers.filter((b) => b.kind === 'gameRunning' || b.kind === 'battleNetUpdating');
@@ -490,7 +516,10 @@ function Review({
         ? t.turnOnOne
         : nothingOn
           ? t.nothingToLink
-          : null;
+          : // Already linked, and nothing but addon settings switched on: the run would change nothing.
+            allAlready && beyondAddons(link).length === 0
+            ? t.nothingToCopy
+            : null;
 
   const goToQuestion = () => {
     const el = shared && !replaceShared ? sharedRef.current : null;
@@ -547,7 +576,16 @@ function Review({
     }
     // The run carries on from this list (MOTION.md 2): it starts where these rows are now.
     const top = listRef.current?.getBoundingClientRect().top;
-    onStart({ versionId: detail.version.id, kind: 'link', plan: final, req, firstRun: !scope, continued: top === undefined ? undefined : { listTop: top, dropped: firstList.filter((a) => !include[a.id]).map((a) => a.id), detail } });
+    onStart({
+      versionId: detail.version.id,
+      kind: 'link',
+      plan: final,
+      req,
+      firstRun: !scope,
+      // Every account on was already linked: the run is worded as an update (the request is unchanged).
+      ...(allAlready ? { wording: 'update' as const } : {}),
+      continued: top === undefined ? undefined : { listTop: top, dropped: firstList.filter((a) => !include[a.id]).map((a) => a.id), detail, sharedLoses: !!sharedLosesText },
+    });
   };
 
   const resetDialog = resetAsk && (
@@ -563,7 +601,7 @@ function Review({
     />
   );
 
-  const row = (a: AccountView) => (
+  const row = (a: AccountView, opts: { inOtherLogin?: boolean; hideLoses?: boolean } = {}) => (
     <ReviewRow
       key={a.id}
       account={a}
@@ -571,6 +609,8 @@ function Review({
       plan={planOf(a.id)}
       on={!!include[a.id]}
       link={link}
+      inOtherLogin={opts.inOtherLogin}
+      hideLoses={opts.hideLoses}
       onToggle={(v) => setInclude((s) => ({ ...s, [a.id]: v }))}
       readOnlyLeft={(plan?.questions ?? []).flatMap((q) => (q.kind === 'replaceReadOnly' && q.accountId === a.id ? [q.thing] : []))}
       readOnlyReplaced={replaceRO.filter((r) => r.accountId === a.id).map((r) => r.thing)}
@@ -610,7 +650,7 @@ function Review({
                 // Never runs on a press that began before the new review was shown.
                 onClick={() => armed && void start()}
               >
-                {t.linkNow}
+                {allAlready ? t.updateN(on.length) : t.linkNow}
               </Button>
             )
           }
@@ -621,7 +661,7 @@ function Review({
       {/* The look-only preview says what would change: it cannot change anything. */}
       <ScreenTitle>{lookOnly ? t.reviewTitlePreview : t.reviewTitle}</ScreenTitle>
       <p className="mt-2 max-w-[60ch] text-lead text-ink-2">
-        <span className="text-ink">{summaryLine(on.length, nameOf(mainId), link, lookOnly)}</span>
+        <span className="text-ink">{summaryLine(on.length, nameOf(mainId), link, lookOnly, alreadyOn)}</span>
       </p>
       {/* What's copied, as words above and as the same switches as Settings here (POLISH 8.4). */}
       {/* What's copied (the same switches as Settings, POLISH 8.4), and on the same line, once and quietly,
@@ -686,30 +726,42 @@ function Review({
       {actionError && (
         <ActionNotice key={noticeKey} className="mt-4" error={actionError} version={version} onDismiss={() => setActionError(null)} />
       )}
-      {firstList.length > 0 && (
-        <>
-        {/* One caption over the switch column, not the word on every row (POLISH 5.2.1). */}
-        <p aria-hidden="true" className="mt-5 mb-1.5 pr-4 text-right text-caption font-medium text-ink-3">
-          {t.linkToggle}
-        </p>
-        <ul ref={listRef} className="overflow-hidden rounded-card border border-line bg-surface">
-          {firstList.map((a, i) => (
-            <li key={a.id} className={i > 0 ? 'border-t border-line' : ''}>
-              {row(a)}
-            </li>
-          ))}
-        </ul>
-        </>
-      )}
-      {offList.length > 0 && (
-        <Expander className="mt-5" label={t.notLinking(offList.length)} defaultOpen={offList.length <= 3}>
-          <ul className="mt-2 overflow-hidden rounded-card border border-line">
-            {offList.map((a, i) => (
+      {firstGroups.map((g, gi) => (
+        <div key={g.key} className={gi === 0 ? '' : 'mt-6'}>
+          {g.kind === 'other' && <OtherLoginHeading count={g.items.length} className={gi === 0 ? 'mt-5' : ''} />}
+          {gi === 0 && (
+            // One caption over the switch column, not the word on every row (POLISH 5.2.1); at its left, what
+            // every row would lose when that is the same for all of them.
+            <div className={`${g.kind === 'other' ? 'mt-3' : 'mt-5'} mb-1.5 flex items-end gap-4 pr-4`}>
+              <p className="min-w-0 flex-1 text-small text-ink-2">{sharedLoses}</p>
+              <p aria-hidden="true" className="shrink-0 text-caption font-medium text-ink-3">
+                {listAlready ? t.updateToggle : t.linkToggle}
+              </p>
+            </div>
+          )}
+          <ul ref={gi === 0 ? listRef : undefined} className="overflow-hidden rounded-card border border-line bg-surface">
+            {g.items.map((a, i) => (
               <li key={a.id} className={i > 0 ? 'border-t border-line' : ''}>
-                {row(a)}
+                {row(a, { inOtherLogin: g.kind === 'other', hideLoses: !!sharedLosesText })}
               </li>
             ))}
           </ul>
+        </div>
+      ))}
+      {offList.length > 0 && (
+        <Expander className="mt-5" label={t.notLinking(offList.length)} defaultOpen={offList.length <= 3}>
+          {offGroups.map((g) => (
+            <div key={g.key}>
+              {g.kind === 'other' && <OtherLoginHeading count={g.items.length} className="mt-4" />}
+              <ul className={`${g.kind === 'other' ? '' : 'mt-2'} overflow-hidden rounded-card border border-line`}>
+                {g.items.map((a, i) => (
+                  <li key={a.id} className={i > 0 ? 'border-t border-line' : ''}>
+                    {row(a, { inOtherLogin: g.kind === 'other' })}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ))}
         </Expander>
       )}
     </>
@@ -726,6 +778,8 @@ function ReviewRow({
   readOnlyLeft,
   readOnlyReplaced,
   onReplaceReadOnly,
+  inOtherLogin,
+  hideLoses,
 }: {
   account: AccountView;
   name: string;
@@ -733,6 +787,10 @@ function ReviewRow({
   on: boolean;
   link: LinkSet;
   onToggle: (on: boolean) => void;
+  /** Under the "Another Battle.net login" heading, which already says what the row warning would. */
+  inOtherLogin?: boolean;
+  /** What it loses is said once above the list. */
+  hideLoses?: boolean;
   /** Read-only files the plan leaves alone (its `replaceReadOnly` questions for this account). */
   readOnlyLeft: LinkThing[];
   /** Read-only files the user agreed to replace. */
@@ -743,9 +801,9 @@ function ReviewRow({
   const notes = plan?.notes ?? [];
   const lines: ReactNode[] = [];
   if (on) {
-    if (plan?.alreadyLinked) lines.push(<p key="al" className="text-ink-2">{t.alreadyLinked}</p>);
+    // Already linked: the quiet tag on the title line says it, not a line of its own.
     const loses = plan ? losesLine(plan.loses, link, plan.settingChanges) : t.losesNothing;
-    if (!(plan?.alreadyLinked && loses === t.losesNothing)) lines.push(<p key="lo" className="text-ink-2">{loses}</p>);
+    if (!hideLoses && !(plan?.alreadyLinked && loses === t.losesNothing)) lines.push(<p key="lo" className="text-ink-2">{loses}</p>);
     // The main has far fewer than this account (a first copy, unanswered): said quietly, per thing.
     {
       // Things a guard held back for this account: `heldBack` notes (and `mainHasFarLess`), said quietly.
@@ -761,10 +819,17 @@ function ReviewRow({
       if (fewer.length) lines.push(<p key="lof" className="text-ink-3">{t.leftOutFewer(cap(joinList(fewer.map((x) => thingName[x]))))}</p>);
       if (reset.length) lines.push(<p key="lor" className="text-ink-3">{t.heldBackReset(cap(joinList(reset.map((x) => thingName[x]))))}</p>);
     }
+    // Everything changed more recently than the main's, in one line.
+    const newer = thingOrder.filter((x) => notes.some((n) => n.kind === 'changedMoreRecently' && n.thing === x));
     for (const n of notes) {
       if (n.kind === 'unexpectedFile') lines.push(<Warn key="uf">{t.unexpectedFile(name)}</Warn>);
-      if (n.kind === 'changedMoreRecently') lines.push(<Warn key={`cm${n.thing}`}>{t.changedMoreRecently(name, thingName[n.thing])}</Warn>);
-      if (n.kind === 'differentLogin') lines.push(<Warn key="dl">{t.differentLoginRow}</Warn>);
+      if (n.kind === 'changedMoreRecently' && n.thing === newer[0]) lines.push(<Warn key="cm">{t.changedMoreRecently(name, thingsText(newer), thingsArePlural(newer))}</Warn>);
+      // An older WoW login already says so beside its name: it is never called "a different Battle.net
+      // login", and once it is linked there is nothing left to warn about.
+      if (n.kind === 'differentLogin' && !inOtherLogin) {
+        if (account.loginGroup.kind !== 'legacy') lines.push(<Warn key="dl">{t.differentLoginRow}</Warn>);
+        else if (!plan?.alreadyLinked) lines.push(<Warn key="dl">{t.differentLoginGroup(1)}</Warn>);
+      }
       if (n.kind === 'takesOverOtherTool') lines.push(<p key="to" className="text-ink-2">{t.takesOverOtherTool}</p>);
       // A second account was acting as a main: the one line here where the user should stop and think.
       if (n.kind === 'usedByOthers') lines.push(<Warn key="ubo">{t.usedByOthers(n.count, name)}</Warn>);
@@ -783,7 +848,7 @@ function ReviewRow({
     const caseSensitive = notes.some((n) => n.kind === 'caseSensitiveFolder');
     lines.push(
       <p key="why" className="text-ink-3">
-        {caseSensitive ? t.caseSensitiveFolder : reasonText[plan?.leftOutReason ?? 'turnedOff']}
+        {caseSensitive ? t.caseSensitiveFolder : plan?.alreadyLinked && !plan.leftOutReason ? t.leftAsItIs : reasonText[plan?.leftOutReason ?? 'turnedOff']}
       </p>,
     );
   }
@@ -812,11 +877,22 @@ function ReviewRow({
           name={name}
           now={now()}
           dim={!on}
+          tag={on && plan?.alreadyLinked ? <LinkedTag /> : undefined}
           under={lines.length > 0 && <div className="mt-1 flex flex-col gap-1 text-small leading-5">{lines}</div>}
           right={
-            <Switch hideLabel label={`${t.linkToggle} ${name}`} checked={on} onChange={onToggle} />
+            <Switch hideLabel label={`${plan?.alreadyLinked ? t.updateToggle : t.linkToggle} ${name}`} checked={on} onChange={onToggle} />
           }
         />
+    </div>
+  );
+}
+
+/** Above another login's accounts on the review: says once what each row would otherwise warn. */
+function OtherLoginHeading({ count, className = '' }: { count: number; className?: string }) {
+  return (
+    <div className={className}>
+      <h2 className="text-small font-medium text-ink-2">{t.groupOther}</h2>
+      <p className="mt-0.5 mb-2 text-small text-ink-3">{t.differentLoginGroup(count)}</p>
     </div>
   );
 }

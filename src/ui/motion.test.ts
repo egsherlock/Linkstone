@@ -27,6 +27,25 @@ describe('motion tokens', () => {
   });
 });
 
+describe('no injected style elements', () => {
+  // `AnimatePresence mode="popLayout"` takes the leaving child out of the flow by injecting a <style>
+  // element. The app's Content-Security-Policy is `style-src 'self'` (src-tauri/tauri.conf.json), which
+  // blocks it in the real app (the dev browser has no CSP), so the arriving step was drawn under the
+  // leaving one and then jumped. Steps share one grid cell instead (FocusedLayout).
+  const sources: string[] = [];
+  const walk = (dir: string) => {
+    for (const f of readdirSync(dir)) {
+      const p = join(dir, f);
+      if (statSync(p).isDirectory()) walk(p);
+      else if (/\.(tsx?|css)$/.test(f) && !/\.test\.tsx?$/.test(f)) sources.push(p);
+    }
+  };
+  walk(root);
+  it('never uses popLayout', () => {
+    expect(sources.filter((file) => readFileSync(file, 'utf8').includes('popLayout'))).toEqual([]);
+  });
+});
+
 describe('no layout animation', () => {
   const files: string[] = [];
   const walk = (dir: string) => {

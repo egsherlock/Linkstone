@@ -17,10 +17,11 @@ import { losesLine } from '../logic/loses';
 import { initialProgress, nothingStarted, progressReducer } from '../logic/progress';
 import { present, type Phase } from '../logic/presenter';
 import { displayNames } from '../logic/accounts';
+import { groupedOrder } from '../logic/groups';
 import { errorText, needsReport } from '../logic/errors';
 import { actionOutcome, errorReport, toUiError } from '../logic/failure';
 import { labelOf } from '../logic/versions';
-import { joinList, reasonText, t, thingName } from '../text/en';
+import { reasonText, t, thingName } from '../text/en';
 import { dayMonth } from '../logic/time';
 import { Modal } from '../components/Dialog';
 import { UndoConfirmBody } from './UndoConfirm';
@@ -98,7 +99,9 @@ export function Working({
 }) {
   const { backend, settings, setSettings, now, scan, refreshScan } = useApp();
   const ids = jobAccounts(job);
-  const verb = job.kind === 'update' ? 'update' : job.kind === 'repair' ? 'fix' : job.kind === 'link' ? 'link' : 'change';
+  // How the run is worded: a link run whose accounts were all already linked reads as an update.
+  const shown: Job['kind'] = job.kind === 'link' && job.wording === 'update' ? 'update' : job.kind;
+  const verb = shown === 'update' ? 'update' : shown === 'repair' ? 'fix' : shown === 'link' ? 'link' : 'change';
   const [progress, dispatch] = useReducer(progressReducer, ids, initialProgress);
   const [startAt, setStartAt] = useState(() => clock());
   const [frozen, setFrozen] = useState<Record<string, Phase>>({});
@@ -259,6 +262,18 @@ export function Working({
         ),
   )];
   const accountOf = (id: string): AccountView | undefined => detail?.accounts.find((a) => a.id === id);
+  // The rows in the order the review and Home show them (grouped by Battle.net login), not the
+  // engine's; the run itself, and what is sent, keep the engine's order.
+  const dropped = continued?.dropped;
+  const shownIds = useMemo(() => {
+    const all = [...progress.order, ...(dropped ?? [])];
+    if (!detail) return all;
+    const inList = new Set(all);
+    const ordered = groupedOrder(detail.accounts.filter((a) => inList.has(a.id))).map((a) => a.id);
+    return [...ordered, ...all.filter((id) => !ordered.includes(id))];
+  }, [progress.order, dropped, detail]);
+  // The review said once what every row loses: the carried rows keep the shape they had there.
+  const hoisted = !!continued?.sharedLoses;
   const code = detail?.version.code;
   const version = detail ? labelOf(detail.version) : '';
   const total = ids.length;
@@ -290,7 +305,7 @@ export function Working({
 
   const mainName = job.kind !== 'undo' && job.req.main ? nameOf(job.req.main) : detail?.main ? nameOf(detail.main) : '';
   const runTitle =
-    job.kind === 'update'
+    shown === 'update'
       ? t.updatingTitle(total)
       : job.kind === 'repair'
         ? t.fixingTitle(total)
@@ -308,31 +323,35 @@ export function Working({
   let headline = runTitle;
   if (finished) {
     if (stoppedEarly) headline = t.mainFolderChangedTitle;
-    else if (anyFailed) headline = job.kind === 'repair' ? t.partFixed(doneCount, total) : job.kind === 'update' ? t.partUpdated(doneCount, total) : t.partLinked(doneCount, total);
+    else if (anyFailed) headline = job.kind === 'repair' ? t.partFixed(doneCount, total) : shown === 'update' ? t.partUpdated(doneCount, total) : t.partLinked(doneCount, total);
+    else if (shown === 'update') headline = t.updatedTitle(doneCount);
     else if (job.kind === 'link') headline = t.linkedTitle(doneCount, mainName);
     else if (job.kind === 'repair') headline = t.fixedTitle(doneCount);
-    else if (job.kind === 'update') headline = t.updatedTitle(doneCount);
     else if (job.kind === 'undo' && job.putBack && ids.length === 1) headline = t.putBackDone(nameOf(ids[0]), dayMonth(job.putBack.when, now()));
-    else if (job.kind === 'undo') headline = t.broughtBackTitle(doneCount);
+    else if (job.kind === 'undo') headline = t.undoneTitle(doneCount);
     else if (job.kind === 'unlink' && doneCount === 1) headline = t.unlinkedOne(nameOf(ids[0]));
     else if (job.kind === 'unlinkAll' || job.kind === 'unlink') headline = t.unlinkedTitle(doneCount);
     else if (job.kind === 'changeMain' && job.req.newMain) headline = t.mainChangedDone(nameOf(job.req.newMain));
   }
 
-  // DIRECTION ruling 15: one sentence after an undo saying what is now true.
+  // DIRECTION ruling 15: what is now true after an undo, from the state after it. An account that is
+  // linked afterwards says it was before that change too, so the undo never looks as if it failed.
   const nowTrue = useMemo(() => {
     if (job.kind !== 'undo' || !after || job.putBack) return null;
-    const own = job.accountIds.filter((id) => {
-      const a = after.accounts.find((x) => x.id === id);
-      return a && !(a.uses.length && a.include);
+    // Only accounts the undo finished and that are still there: nothing is claimed for the rest.
+    const failed = new Set((result?.failed ?? []).map((f) => f.accountId));
+    const found = job.accountIds.flatMap((id) => {
+      const a = failed.has(id) ? undefined : after.accounts.find((x) => x.id === id);
+      return a ? [a] : [];
     });
-    const linked = job.accountIds.filter((id) => !own.includes(id));
+    const own = found.filter((a) => !(a.uses.length && a.include)).map((a) => a.id);
+    const linked = found.filter((a) => a.uses.length && a.include).map((a) => a.id);
+    const nm = (list: string[]) => t.undoNames(list.map((id) => names.get(id) ?? id), job.accountIds.length);
     const parts: string[] = [];
-    const nm = (list: string[]) => joinList(list.map((id) => names.get(id) ?? id));
-    if (own.length) parts.push(`${nm(own)} ${own.length === 1 ? 'uses its' : 'use their'} own settings again`);
-    if (linked.length) parts.push(`${nm(linked)} ${linked.length === 1 ? 'is' : 'are'} linked to your main`);
-    return parts.length ? t.nowTrue(parts.join('; ')) : null;
-  }, [job, after, names]);
+    if (own.length) parts.push(t.ownSettingsAgain(nm(own), own.length > 1));
+    if (linked.length) parts.push(t.stillLinkedAfterUndo(nm(linked), linked.length > 1));
+    return parts.length ? parts.join(' ') : null;
+  }, [job, after, names, result]);
 
   const nextVersion = result?.nextVersion ? scan.versions.find((v) => v.id === result.nextVersion) : undefined;
   const tips: { icon: ReactNode; text: string }[] =
@@ -548,7 +567,7 @@ export function Working({
             </div>
 
             <ul ref={listRef} className="mt-5 overflow-hidden rounded-card border border-line bg-surface" aria-label={runTitle}>
-              {[...progress.order, ...(continued?.dropped ?? [])].map((id, i) => {
+              {shownIds.map((id, i) => {
                 const dropped = !progress.order.includes(id);
                 const row = presented.rows[id] ?? { phase: 'waiting', since: 0 };
                 const a = accountOf(id);
@@ -565,10 +584,11 @@ export function Working({
                       ? t.notStarted
                       : puttingBack
                         ? t.step.puttingBack
-                        : stepWord(row.phase, job.kind);
+                        : stepWord(row.phase, shown);
                 const plan = job.kind !== 'undo' ? job.plan.accounts.find((x) => x.accountId === id) : undefined;
                 // The review's line under each row, kept for a moment so the row does not change shape at once.
-                const carried = continued && job.kind !== 'undo' ? (dropped ? reasonText.turnedOff : plan ? losesLine(plan.loses, job.req.link) : null) : null;
+                // When the review said it once above the list, the rows carry no line of their own.
+                const carried = continued && job.kind !== 'undo' ? (dropped ? reasonText.turnedOff : plan && !hoisted ? losesLine(plan.loses, job.req.link) : null) : null;
                 const body = (
                   <div className="px-4 py-3">
                     {a ? (

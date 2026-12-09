@@ -298,6 +298,17 @@ const L1: Seed = {
   chars: { seed: 111, names: ['Quenwyn'], realms: ['Argent Dawn'], old: 1 },
 };
 
+/** An old-style account whose login is not known, played recently (the found-linked case). */
+const EMBERWICK: Seed = {
+  n: 1,
+  legacyName: 'EMBERWICK',
+  group: { kind: 'legacy' },
+  own: ['addonSettings', 'macros'],
+  chars: { seed: 121, names: ['Kestrelle', 'Brannigan'], realms: ['Argent Dawn'], recent: [5], earlier: 1 },
+};
+/** The same account, holding only addon settings and macros of its own. */
+const macrosOnly = (s: Seed): Seed => ({ ...s, own: ['addonSettings', 'macros'] });
+
 // Shaped like a real install seen on 2026-12-09 (every name invented): an old-style
 // account in capitals, WoW2 to WoW7, five of nine accounts with nothing to show, one
 // whose game list counts 19 characters but has no character folders here, and a
@@ -434,7 +445,13 @@ export const scenarios = {
         retailNew([
           fresh(R1),
           fresh(R2, { planNotes: [{ kind: 'unexpectedFile' }] }),
-          linked(R3, { conditions: ['notLinked'], planNotes: [{ kind: 'changedMoreRecently', thing: 'keybinds' }] }),
+          linked(R3, {
+            conditions: ['notLinked'],
+            planNotes: [
+              { kind: 'changedMoreRecently', thing: 'macros' },
+              { kind: 'changedMoreRecently', thing: 'keybinds' },
+            ],
+          }),
           fresh(R5, { planNotes: [{ kind: 'readOnly', thing: 'keybinds' }] }),
           off(B1, 'differentLogin'),
           off(B2, 'differentLogin'),
@@ -474,6 +491,28 @@ export const scenarios = {
     }),
   foundLinked: () =>
     base({ history: [], versions: [retail(retail5(), { foundLinkedNote: true }), forever()] }),
+  // The owner's case (2026-12-09): every other account already linked to the main by another tool,
+  // each losing only its macros; one on another Battle.net login, one older WoW login, and one whose
+  // macros were changed more recently than the main's.
+  foundLinkedMixed: () =>
+    base({
+      history: [],
+      versions: [
+        retail(
+          [
+            main(R1),
+            linked(macrosOnly(R2), { planNotes: [{ kind: 'changedMoreRecently', thing: 'macros' }] }),
+            linked(macrosOnly(R3)),
+            linked(macrosOnly(R5)),
+            linked(macrosOnly(R8)),
+            linked(macrosOnly(B1)),
+            linked(EMBERWICK),
+          ],
+          { foundLinkedNote: true },
+        ),
+        forever(),
+      ],
+    }),
   gameOpenReview: () => base({ history: [], versions: firstRunVersions(), gameRunningFor: { wow: 8 } }),
   finishNotes: () =>
     base({
@@ -959,7 +998,7 @@ export const scenarioNames = Object.keys(scenarios) as ScenarioName[];
 export const scenarioGroups: { title: string; names: ScenarioName[] }[] = [
   {
     title: 'First run',
-    names: ['firstRun', 'reviewNotes', 'alreadyLinkedMain', 'twoMainsFirstRun', 'eightLicences', 'foundLinked', 'gameOpenReview', 'finishNotes', 'noWow', 'oneAccount'],
+    names: ['firstRun', 'reviewNotes', 'alreadyLinkedMain', 'twoMainsFirstRun', 'eightLicences', 'foundLinked', 'foundLinkedMixed', 'gameOpenReview', 'finishNotes', 'noWow', 'oneAccount'],
   },
   {
     title: 'Home',

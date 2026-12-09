@@ -500,7 +500,8 @@ export class MockBackend implements Backend {
         req.kind === 'link' || req.kind === 'repair'
           ? things.filter((x) => a.ownThings.includes(x) && !(alreadyLinked && a.uses.includes(x) && x === 'addonSettings'))
           : [];
-      const leftOutReason = !a.include ? (a.reason ?? 'turnedOff') : a.loginGroup.kind !== 'yours' ? 'differentLogin' : null;
+      // Like the core (propose.rs): an account already linked to the main is offered whatever its login.
+      const leftOutReason = !a.include ? (a.reason ?? 'turnedOff') : a.loginGroup.kind !== 'yours' && !alreadyLinked ? 'differentLogin' : null;
       // Game-option groups are merged, not replaced: counts of what changes (COPY-OPTIONS 6).
       const seed = a.id.length + a.id.charCodeAt(a.id.length - 1);
       const settingChanges = (['camera', 'nameplates', 'chatOptions', 'gameplayOptions'] as const)
@@ -693,6 +694,16 @@ export class MockBackend implements Backend {
     if (doneIds.length) {
       const things = plan.kind === 'update' ? before.changedThings : enabledThings(req.link);
       historyId = this.addHistory(v.id, plan.kind === 'unlinkAll' || plan.kind === 'unlink' ? 'unlinkAll' : plan.kind, plan.kind === 'changeMain' && req.newMain ? [req.newMain] : doneIds, things, before, req.newMain);
+      // Like the core: a link over accounts another tool had already linked adopts them (an undo leaves them linked).
+      const adopted =
+        plan.kind === 'link'
+          ? doneIds.filter(
+              (id) =>
+                before.accounts.find((a) => a.id === id)?.uses.includes('addonSettings') &&
+                !this.historyList.some((h) => h.id !== historyId && h.versionId === v.id && h.accountIds.includes(id)),
+            )
+          : [];
+      if (adopted.length) this.historyList[0].adopted = adopted;
     }
     const notes: FinishNote[] = [];
     if (plan.kind === 'link' && !this.finishNotesShown) {
