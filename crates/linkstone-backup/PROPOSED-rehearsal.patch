@@ -1,0 +1,173 @@
+diff --git a/Cargo.toml b/Cargo.toml
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -15,6 +15,7 @@
+ linkstone-testkit = { path = "crates/linkstone-testkit" }
+ linkstone-scan = { path = "crates/linkstone-scan" }
+ linkstone-engine = { path = "crates/linkstone-engine" }
++linkstone-backup = { path = "crates/linkstone-backup" }
+ 
+ windows-sys = "0.101.0"
+ libc = "0.2.191"
+diff --git a/crates/linkstone-scan/Cargo.toml b/crates/linkstone-scan/Cargo.toml
+--- a/crates/linkstone-scan/Cargo.toml
++++ b/crates/linkstone-scan/Cargo.toml
+@@ -24,6 +24,7 @@
+ 
+ [dev-dependencies]
+ linkstone-testkit.workspace = true
++linkstone-backup.workspace = true
+ tempfile.workspace = true
+ insta.workspace = true
+ rstest.workspace = true
+diff --git a/crates/linkstone-scan/examples/rehearsal.rs b/crates/linkstone-scan/examples/rehearsal.rs
+--- a/crates/linkstone-scan/examples/rehearsal.rs
++++ b/crates/linkstone-scan/examples/rehearsal.rs
+@@ -301,7 +301,7 @@
+                 println!("        PROBLEM: {p}");
+             }
+         }
+-        if run.steps.len() < 12 {
++        if run.steps.len() < 13 {
+             failed = true;
+         }
+         surprises.extend(run.surprises.iter().map(|x| format!("{}: {x}", run.label)));
+@@ -311,7 +311,7 @@
+             passed,
+             run.steps.len(),
+             t.elapsed().as_secs_f64(),
+-            if run.steps.len() < 12 {
++            if run.steps.len() < 13 {
+                 " (stopped early)"
+             } else {
+                 ""
+diff --git a/crates/linkstone-scan/examples/rehearsal/steps.rs b/crates/linkstone-scan/examples/rehearsal/steps.rs
+--- a/crates/linkstone-scan/examples/rehearsal/steps.rs
++++ b/crates/linkstone-scan/examples/rehearsal/steps.rs
+@@ -424,6 +424,7 @@
+ 
+     /// Every step in order. Returns early only when the version cannot be read at all.
+     pub fn run_all(&mut self) {
++        self.step_backup();
+         if !self.step_a() {
+             return;
+         }
+@@ -440,6 +441,118 @@
+         self.step_k();
+     }
+ 
++    /// "Back up everything now" on the replica, through the replica's guarded platform,
++    /// into a folder beside it in the same temp folder; the backup is then compared with
++    /// a fresh listing of the replica's `WTF`, entry by entry.
++    fn step_backup(&mut self) {
++        use crate::source::{self, Kind};
++        let t = Instant::now();
++        let mut out = StepOutcome::new("0. back up everything, verify against the source listing");
++        struct GuardedTimes<'g>(&'g crate::replica::GuardedPlatform);
++        impl linkstone_backup::SetTimes for GuardedTimes<'_> {
++            fn set_modified(
++                &self,
++                p: &Path,
++                t: Timestamp,
++            ) -> Result<(), linkstone_core::platform::PlatformError> {
++                self.0.write_check(p);
++                linkstone_backup::NativeTimes.set_modified(p, t)
++            }
++        }
++        let version = self.path();
++        let reader = source::ReadOnlySource::new();
++        let before = source::list_tree(&reader, &version.join("WTF"));
++        let dest = self.replica.dir.join("Backups");
++        if !matches!(
++            self.platform.links.inspect(&dest),
++            Ok(Node::Directory { .. })
++        ) && let Err(e) = self.platform.fs.create_dir(&dest)
++        {
++            out.fail(format!("the backup folder could not be made: {:?}", e.kind));
++            self.finish(out, t);
++            return;
++        }
++        let times = GuardedTimes(&self.replica.guarded);
++        let parts = linkstone_backup::Parts::new(&self.platform, &times);
++        let req = linkstone_backup::Request {
++            version_folder: version.clone(),
++            destination_parent: dest,
++            label: self.label.clone(),
++            game_running: false,
++            account_labels: Vec::new(),
++        };
++        let p = linkstone_backup::plan(&parts, &req);
++        out.fact(format!(
++            "plan: {} folders, {} files ({:.1} MB), {} links, {} skipped, blockers {:?}",
++            p.folders,
++            p.files,
++            p.bytes as f64 / 1_048_576.0,
++            p.links.len(),
++            p.skipped.len(),
++            p.blockers
++        ));
++        let o = linkstone_backup::run(&parts, &p, &mut |_| {}, &|| false);
++        out.fact(format!(
++            "outcome {:?}: {} files ({:.1} MB) copied and verified, {} links recorded, {} files not copied",
++            o.end,
++            o.files_copied,
++            o.bytes_copied as f64 / 1_048_576.0,
++            o.links_recorded,
++            o.files_not_copied
++        ));
++        if !o.complete() || o.files_not_copied > 0 {
++            out.fail("the backup did not complete in full");
++        }
++        if let Some(folder) = o.folder.as_ref().filter(|_| o.complete()) {
++            let copy = source::list_tree(&reader, &folder.join("WTF"));
++            let linked: BTreeSet<PathBuf> = p.links.iter().map(|l| l.path.to_path_buf()).collect();
++            let mut problems: BTreeMap<&str, usize> = BTreeMap::new();
++            for (rel, e) in &before.entries {
++                let got = copy.entries.get(rel);
++                let problem = match (&e.kind, got) {
++                    (Kind::Link { .. }, None) if linked.contains(rel) => None,
++                    (Kind::Link { .. }, None) => Some("link not in the manifest"),
++                    (Kind::Link { .. }, Some(_)) => Some("link copied"),
++                    (Kind::Other { .. }, _) => None,
++                    (_, None) => Some("missing from the backup"),
++                    (k, Some(c)) if c.kind != *k => Some("size, content or kind differs"),
++                    (_, Some(c)) if c.modified != e.modified => Some("modified time differs"),
++                    _ => None,
++                };
++                if let Some(p) = problem {
++                    *problems.entry(p).or_default() += 1;
++                }
++            }
++            let extra = copy
++                .entries
++                .keys()
++                .filter(|k| !before.entries.contains_key(*k))
++                .count();
++            if extra > 0 {
++                *problems.entry("extra entry in the backup").or_default() += extra;
++            }
++            if problems.is_empty() {
++                out.fact(format!(
++                    "the backup matches the source listing: {} entries compared",
++                    before.entries.len()
++                ));
++            } else {
++                for (p, n) in problems {
++                    out.fail(format!("{p} ({n})"));
++                }
++            }
++        }
++        let after = source::list_tree(&reader, &version.join("WTF"));
++        let diffs = source::compare(&before, &after);
++        if !diffs.is_empty() {
++            out.fail(format!(
++                "the backup changed its source: {}",
++                source::summarise(&diffs)
++            ));
++        }
++        self.finish(out, t);
++    }
++
+     fn step_a(&mut self) -> bool {
+         let t = Instant::now();
+         let mut out = StepOutcome::new("a. scan and evaluate");

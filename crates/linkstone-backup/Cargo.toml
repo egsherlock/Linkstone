@@ -1,0 +1,20 @@
+[package]
+name = "linkstone-backup"
+description = "Linkstone's \"Back up everything now\": a complete, browsable copy of one game version's settings folder in a place the user picks, verified by hash, with a manifest and a plain \"How to put this back\" note. Reads game files only."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+linkstone-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+jiff.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+linkstone-testkit.workspace = true

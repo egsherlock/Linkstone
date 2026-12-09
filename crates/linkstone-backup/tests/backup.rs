@@ -1,0 +1,968 @@
+//! "Back up everything now" on fake installs built by the test kit in temp folders. The
+//! destination is always inside the same test folder, so the kit's guard applies.
+//!
+//! Windows only: the fixtures make real junctions.
+#![cfg(windows)]
+
+use std::cell::Cell;
+use std::collections::BTreeMap;
+use std::ffi::{OsStr, OsString};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+use jiff::Timestamp;
+use linkstone_backup::{
+    BackupOutcome, BackupPlan, Blocker, End, HOW_TO_FILE, LinkRole, MANIFEST_FILE, Manifest,
+    NativeTimes, Parts, Request, SetTimes, SkipReason, plan, run,
+};
+use linkstone_core::platform::{
+    CopiedFile, CreatedLink, DirEntry, FileDigest, FileIdentity, FileInfo, FileLock, Fs, LinkKind,
+    LinkOps, Native, Node, PlatformError, PlatformErrorKind, RecreatedLink, RemovedLink,
+    VolumeInfo, VolumeProbe,
+};
+use linkstone_testkit::tree::{junction, mkdir, write};
+use linkstone_testkit::{Account, FakeClock, FakeInstall, Fault, FaultyPlatform, Version, ops};
+
+// ---------------------------------------------------------------------------------------
+// Fixture
+
+struct Fx {
+    install: FakeInstall,
+    v: Version,
+    dest: PathBuf,
+}
+
+impl Fx {
+    fn new(build: impl FnOnce(&Version, &FakeInstall)) -> Fx {
+        let install = FakeInstall::new();
+        let v = install.version("_retail_", "wow", "Wow.exe");
+        build(&v, &install);
+        let dest = install.test_dir().join("Backups");
+        mkdir(install.guard(), &dest);
+        Fx { install, v, dest }
+    }
+
+    fn simple() -> Fx {
+        Fx::new(|v, _| {
+            let main = v.add_account("123456789#1");
+            main.add_character("Argent Dawn", "Zoë");
+            v.add_account("123456789#2");
+        })
+    }
+
+    fn request(&self) -> Request {
+        Request {
+            version_folder: self.v.path().to_path_buf(),
+            destination_parent: self.dest.clone(),
+            label: "Retail".into(),
+            game_running: false,
+            account_labels: vec![
+                ("123456789#1".into(), "WoW1".into()),
+                ("123456789#2".into(), "WoW2".into()),
+            ],
+        }
+    }
+
+    fn src_wtf(&self) -> PathBuf {
+        self.v.path().join("WTF")
+    }
+
+    /// Every entry of the destination folder, by name.
+    fn dest_names(&self) -> Vec<String> {
+        let mut v: Vec<String> = Native::default()
+            .read_dir(&self.dest)
+            .unwrap()
+            .into_iter()
+            .map(|e| e.name.to_string_lossy().into_owned())
+            .collect();
+        v.sort();
+        v
+    }
+}
+
+fn clock() -> FakeClock {
+    FakeClock::default()
+}
+
+struct Env {
+    native: Native,
+    clock: FakeClock,
+    times: NativeTimes,
+}
+
+impl Env {
+    fn new() -> Env {
+        Env {
+            native: Native::default(),
+            clock: clock(),
+            times: NativeTimes,
+        }
+    }
+    fn parts(&self) -> Parts<'_> {
+        Parts {
+            fs: &self.native,
+            links: &self.native,
+            identity: &self.native,
+            volumes: &self.native,
+            clock: &self.clock,
+            times: &self.times,
+        }
+    }
+}
+
+fn backup(fx: &Fx) -> (BackupPlan, BackupOutcome) {
+    let env = Env::new();
+    let p = plan(&env.parts(), &fx.request());
+    assert!(p.can_run(), "blockers: {:?}", p.blockers);
+    let o = run(&env.parts(), &p, &mut |_| {}, &|| false);
+    (p, o)
+}
+
+// ---------------------------------------------------------------------------------------
+// Listings: names, kinds, sizes, hashes, times, attributes; links never followed
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Item {
+    Dir {
+        modified: Option<Timestamp>,
+    },
+    File {
+        len: u64,
+        sha: String,
+        modified: Option<Timestamp>,
+        read_only: bool,
+        hidden: bool,
+    },
+    Link {
+        stored: OsString,
+    },
+    Other,
+}
+
+fn listing(root: &Path) -> BTreeMap<PathBuf, Item> {
+    let n = Native::default();
+    let mut out = BTreeMap::new();
+    fn walk(n: &Native, dir: &Path, rel: PathBuf, out: &mut BTreeMap<PathBuf, Item>) {
+        for e in n.read_dir(dir).unwrap() {
+            let p = dir.join(&e.name);
+            let r = rel.join(&e.name);
+            let info = n.file_info(&p).ok();
+            let item = match n.inspect(&p).unwrap() {
+                Node::Directory { .. } => {
+                    out.insert(
+                        r.clone(),
+                        Item::Dir {
+                            modified: info.and_then(|i| i.modified),
+                        },
+                    );
+                    walk(n, &p, r, out);
+                    continue;
+                }
+                Node::File {
+                    len, attributes, ..
+                } => Item::File {
+                    len,
+                    sha: n.hash_file(&p).unwrap().sha256,
+                    modified: info.and_then(|i| i.modified),
+                    read_only: attributes.read_only,
+                    hidden: attributes.hidden,
+                },
+                Node::DirLink(l) | Node::FileLink(l) => Item::Link {
+                    stored: l.stored_target,
+                },
+                _ => Item::Other,
+            };
+            out.insert(r, item);
+        }
+    }
+    walk(&n, root, PathBuf::new(), &mut out);
+    out
+}
+
+/// The backup's `WTF` against the source's, entry by entry: every folder and file with
+/// the same name, size, hash and modified time, normal attributes; no link copied; no
+/// extra entry.
+fn assert_faithful(src: &Path, copy: &Path) {
+    let n = Native::default();
+    assert_eq!(
+        n.file_info(src).unwrap().modified,
+        n.file_info(copy).unwrap().modified,
+        "the WTF folder's own time"
+    );
+    let s = listing(src);
+    let c = listing(copy);
+    for (rel, item) in &s {
+        match item {
+            Item::Dir { modified } => match c.get(rel) {
+                Some(Item::Dir { modified: m }) => assert_eq!(m, modified, "folder time {rel:?}"),
+                other => panic!("folder {rel:?} in the copy is {other:?}"),
+            },
+            Item::File {
+                len, sha, modified, ..
+            } => match c.get(rel) {
+                Some(Item::File {
+                    len: l,
+                    sha: h,
+                    modified: m,
+                    read_only,
+                    hidden,
+                }) => {
+                    assert_eq!((l, h), (len, sha), "file content {rel:?}");
+                    assert_eq!(m, modified, "file time {rel:?}");
+                    assert!(!read_only && !hidden, "attributes carried onto {rel:?}");
+                }
+                other => panic!("file {rel:?} in the copy is {other:?}"),
+            },
+            Item::Link { .. } | Item::Other => {
+                assert!(!c.contains_key(rel), "link {rel:?} was copied")
+            }
+        }
+    }
+    for rel in c.keys() {
+        assert!(s.contains_key(rel), "extra entry {rel:?} in the copy");
+    }
+}
+
+fn manifest_of(folder: &Path) -> Manifest {
+    serde_json::from_slice(&std::fs::read(folder.join(MANIFEST_FILE)).unwrap()).unwrap()
+}
+
+fn final_folder(o: &BackupOutcome) -> PathBuf {
+    assert_eq!(o.end, End::Complete, "outcome: {o:?}");
+    let f = o.folder.clone().unwrap();
+    let name = f.file_name().unwrap().to_string_lossy().into_owned();
+    assert!(name.starts_with("Linkstone backup - Retail - "), "{name}");
+    assert!(!name.ends_with("(unfinished)"), "{name}");
+    f
+}
+
+// ---------------------------------------------------------------------------------------
+// Faithful copies
+
+#[test]
+fn a_faithful_copy_with_manifest_and_note() {
+    let fx = Fx::simple();
+    let before = listing(fx.install.root());
+    let (p, o) = backup(&fx);
+    let f = final_folder(&o);
+    assert_faithful(&fx.src_wtf(), &f.join("WTF"));
+    assert_eq!(listing(fx.install.root()), before, "the source changed");
+    assert_eq!(o.files_copied, p.files);
+    assert_eq!(o.bytes_copied, p.bytes);
+    assert_eq!(o.files_not_copied, 0);
+    let m = manifest_of(&f);
+    assert_eq!(m.total_files, p.files);
+    assert_eq!(
+        m.source.version_folder.unwrap().as_os_str(),
+        OsStr::new("_retail_")
+    );
+    assert_eq!(
+        m.source.game_folder.unwrap().as_os_str(),
+        OsStr::new("World of Warcraft")
+    );
+    let json = String::from_utf8(std::fs::read(f.join(MANIFEST_FILE)).unwrap()).unwrap();
+    let temp = std::env::temp_dir();
+    assert!(
+        !json.contains(&*temp.to_string_lossy().replace('\\', "\\\\")),
+        "the manifest names a path above the game folder"
+    );
+    let note = std::fs::read_to_string(f.join(HOW_TO_FILE)).unwrap();
+    assert!(note.contains("To put it back"));
+    // Exactly the tree, the manifest and the note.
+    let mut names: Vec<_> = std::fs::read_dir(&f)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    names.sort();
+    assert_eq!(
+        names,
+        vec![
+            OsString::from(HOW_TO_FILE),
+            OsString::from(MANIFEST_FILE),
+            OsString::from("WTF")
+        ]
+    );
+    assert_eq!(fx.dest_names().len(), 1);
+}
+
+#[test]
+fn eight_accounts_linked_to_a_main_copy_the_main_once() {
+    let fx = Fx::new(|v, _| {
+        let main = v.add_account("123456789#1");
+        main.add_character("Argent Dawn", "Zoë");
+        for n in 2..=9 {
+            v.shared_account(format!("123456789#{n}"), &main);
+        }
+    });
+    let (p, o) = backup(&fx);
+    let f = final_folder(&o);
+    assert_faithful(&fx.src_wtf(), &f.join("WTF"));
+    assert_eq!(p.links.len(), 8);
+    assert!(p.links.iter().all(|l| matches!(
+        &l.role,
+        LinkRole::AccountSettings { target, .. } if target.as_os_str() == "123456789#1"
+    )));
+    assert_eq!(o.links_recorded, 8);
+    let copies = listing(&f.join("WTF"))
+        .keys()
+        .filter(|k| k.file_name() == Some(OsStr::new("WeakAuras.lua")))
+        .count();
+    assert_eq!(copies, 1, "the main's settings are copied once");
+    let note = std::fs::read_to_string(f.join(HOW_TO_FILE)).unwrap();
+    assert!(
+        note.contains("WoW2's addon settings were a link to WoW1's, so they are in WoW1's folder in this backup"),
+        "{note}"
+    );
+    assert_eq!(manifest_of(&f).links.len(), 8);
+}
+
+#[test]
+fn outside_broken_account_folder_and_loop_links_are_recorded_not_followed() {
+    let fx = Fx::new(|v, _| {
+        let main = v.add_account("123456789#1");
+        v.outside_shared_account("123456789#2");
+        v.broken_link_account("123456789#3");
+        v.account_folder_link("123456789#4", &main);
+        v.loop_accounts("123456789#5", "123456789#6");
+    });
+    let before = listing(fx.install.root());
+    let (p, o) = backup(&fx);
+    let f = final_folder(&o);
+    assert_faithful(&fx.src_wtf(), &f.join("WTF"));
+    assert_eq!(p.links.len(), 5, "{:?}", p.links);
+    assert!(
+        p.links
+            .iter()
+            .any(|l| matches!(l.role, LinkRole::AccountFolder { .. }))
+    );
+    assert!(p.links.iter().filter(|l| !l.resolves).count() >= 3);
+    let note = std::fs::read_to_string(f.join(HOW_TO_FILE)).unwrap();
+    assert!(note.contains("outside the game folder"), "{note}");
+    assert!(note.contains("no longer exists"), "{note}");
+    assert!(note.contains("whole account folder was a link"), "{note}");
+    assert_eq!(listing(fx.install.root()), before);
+    // The outside folder's files are not in the backup.
+    assert!(
+        !listing(&f)
+            .keys()
+            .any(|k| k.to_string_lossy().contains("outside"))
+    );
+}
+
+#[test]
+fn odd_names_are_carried_exactly() {
+    let names = [
+        "trailing dot.",
+        "trailing space ",
+        "a#b 'c'.lua",
+        "Гильдия банк.lua",
+        "日本語メモ.lua",
+        "Ünïcödé.lua",
+    ];
+    let fx = Fx::new(|v, _| {
+        let main = v.add_account("123456789#1");
+        for n in names {
+            main.write_setting(n, n.as_bytes());
+        }
+        mkdir(v.guard(), &main.settings().join("folder. "));
+        main.write_setting(Path::new("folder. ").join("inner ."), b"x");
+    });
+    let (_, o) = backup(&fx);
+    let f = final_folder(&o);
+    assert_faithful(&fx.src_wtf(), &f.join("WTF"));
+    let got = listing(
+        &f.join("WTF")
+            .join("Account")
+            .join("123456789#1")
+            .join("SavedVariables"),
+    );
+    for n in names {
+        assert!(got.contains_key(Path::new(n)), "{n:?} missing");
+    }
+}
+
+#[test]
+fn read_only_source_files_are_copied_with_normal_attributes_and_stay_read_only() {
+    let fx = Fx::simple();
+    let file = fx.v.account("123456789#1").settings().join("WeakAuras.lua");
+    linkstone_testkit::raw::set_read_only(&fx.install.guard().check(&file), true).unwrap();
+    let (_, o) = backup(&fx);
+    let f = final_folder(&o);
+    assert_faithful(&fx.src_wtf(), &f.join("WTF"));
+    match Native::default().inspect(&file).unwrap() {
+        Node::File { attributes, .. } => assert!(attributes.read_only),
+        other => panic!("{other:?}"),
+    }
+    linkstone_testkit::raw::set_read_only(&file, false).unwrap();
+}
+
+// ---------------------------------------------------------------------------------------
+// Refusals
+
+fn blockers_for(fx: &Fx, req: Request) -> Vec<Blocker> {
+    let env = Env::new();
+    let p = plan(&env.parts(), &req);
+    let o = run(&env.parts(), &p, &mut |_| {}, &|| false);
+    assert!(matches!(o.end, End::Refused { .. }), "{o:?}");
+    assert!(o.folder.is_none());
+    let _ = fx;
+    p.blockers
+}
+
+#[test]
+fn every_refusal() {
+    let fx = Fx::simple();
+    let before = listing(fx.install.root());
+    let base = fx.request();
+    let with = |f: &dyn Fn(&mut Request)| {
+        let mut r = base.clone();
+        f(&mut r);
+        r
+    };
+
+    let b = blockers_for(&fx, with(&|r| r.game_running = true));
+    assert_eq!(b, vec![Blocker::GameRunning]);
+
+    let b = blockers_for(
+        &fx,
+        with(&|r| r.destination_parent = fx.dest.join("missing")),
+    );
+    assert_eq!(b, vec![Blocker::DestinationMissing]);
+
+    let file = fx.dest.join("a file");
+    write(fx.install.guard(), &file, b"x");
+    let b = blockers_for(&fx, with(&|r| r.destination_parent = file.clone()));
+    assert_eq!(b, vec![Blocker::DestinationNotAPlainFolder]);
+
+    for inside in [
+        fx.v.path().to_path_buf(),
+        fx.v.path().join("WTF"),
+        fx.v.accounts_dir(),
+        fx.install.root().to_path_buf(),
+    ] {
+        let b = blockers_for(&fx, with(&|r| r.destination_parent = inside.clone()));
+        assert!(
+            b.contains(&Blocker::DestinationInsideGame),
+            "{inside:?}: {b:?}"
+        );
+    }
+
+    // A destination that is a link, and one reached through a link into the game.
+    let link = fx.install.test_dir().join("Shortcut");
+    junction(fx.install.guard(), &link, fx.install.root());
+    let b = blockers_for(&fx, with(&|r| r.destination_parent = link.clone()));
+    assert_eq!(b, vec![Blocker::DestinationNotAPlainFolder]);
+    let b = blockers_for(&fx, with(&|r| r.destination_parent = link.join("_retail_")));
+    assert!(b.contains(&Blocker::DestinationInsideGame), "{b:?}");
+
+    // Relative and `..` destinations.
+    let b = blockers_for(
+        &fx,
+        with(&|r| r.destination_parent = PathBuf::from("Backups")),
+    );
+    assert_eq!(b, vec![Blocker::DestinationNotAPlainFolder]);
+    let b = blockers_for(
+        &fx,
+        with(&|r| r.destination_parent = fx.dest.join("..").join("Backups")),
+    );
+    assert_eq!(b, vec![Blocker::DestinationNotAPlainFolder]);
+
+    // Read-only destination folder.
+    linkstone_testkit::raw::set_read_only(&fx.dest, true).unwrap();
+    let b = blockers_for(&fx, base.clone());
+    linkstone_testkit::raw::set_read_only(&fx.dest, false).unwrap();
+    assert_eq!(b, vec![Blocker::DestinationReadOnly]);
+
+    // No source, no settings folder, a settings folder that is a link.
+    let b = blockers_for(
+        &fx,
+        with(&|r| r.version_folder = fx.install.root().join("_ptr_")),
+    );
+    assert!(b.contains(&Blocker::SourceMissing), "{b:?}");
+    let ptr = fx.install.root().join("_ptr_");
+    mkdir(fx.install.guard(), &ptr);
+    let b = blockers_for(&fx, with(&|r| r.version_folder = ptr.clone()));
+    assert_eq!(b, vec![Blocker::NoSettingsFolder]);
+    let beta = fx.install.root().join("_beta_");
+    mkdir(fx.install.guard(), &beta);
+    junction(fx.install.guard(), &beta.join("WTF"), &fx.src_wtf());
+    let b = blockers_for(&fx, with(&|r| r.version_folder = beta.clone()));
+    assert_eq!(b, vec![Blocker::SourceIsLink]);
+
+    // Not enough space.
+    struct Small(Native);
+    impl VolumeProbe for Small {
+        fn volume(&self, p: &Path) -> Result<VolumeInfo, PlatformError> {
+            self.0.volume(p)
+        }
+        fn free_space(&self, _p: &Path) -> Result<u64, PlatformError> {
+            Ok(10 << 20)
+        }
+        fn cloud_sync(&self, _p: &Path) -> Option<linkstone_core::platform::CloudProvider> {
+            None
+        }
+    }
+    let env = Env::new();
+    let small = Small(Native::default());
+    let mut parts = env.parts();
+    parts.volumes = &small;
+    let p = plan(&parts, &base);
+    assert!(matches!(
+        p.blockers.as_slice(),
+        [Blocker::NotEnoughSpace { free, .. }] if *free == 10 << 20
+    ));
+    assert!(matches!(
+        run(&parts, &p, &mut |_| {}, &|| false).end,
+        End::Refused { .. }
+    ));
+
+    // Nothing was made anywhere, and the source is as it was (the test's own _ptr_ and
+    // _beta_ folders aside).
+    assert_eq!(fx.dest_names(), vec!["a file".to_string()]);
+    let mut after = listing(fx.install.root());
+    after.retain(|k, _| !k.starts_with("_ptr_") && !k.starts_with("_beta_"));
+    assert_eq!(after, before);
+}
+
+// ---------------------------------------------------------------------------------------
+// Faults, cancel, changes mid-copy, disk full
+
+/// The destination holds only "(unfinished)" folders, and the outcome names one when a
+/// folder was made.
+fn assert_unfinished(fx: &Fx, o: &BackupOutcome) {
+    assert!(!o.complete());
+    for n in fx.dest_names() {
+        assert!(
+            n.ends_with(" (unfinished)"),
+            "a final-named folder exists: {n}"
+        );
+    }
+    if let Some(f) = &o.folder {
+        assert!(f.exists(), "the reported folder is not there");
+        assert!(f.to_string_lossy().ends_with(" (unfinished)"));
+    }
+}
+
+#[test]
+fn a_fault_at_each_write_call_leaves_the_source_and_reports_the_unfinished_folder() {
+    let count = {
+        let fx = Fx::simple();
+        let faulty = Arc::new(FaultyPlatform::native());
+        faulty.count_only(ops::MUTATING);
+        let env = Env::new();
+        let mut parts = env.parts();
+        parts.fs = faulty.as_ref();
+        parts.links = faulty.as_ref();
+        let p = plan(&parts, &fx.request());
+        let o = run(&parts, &p, &mut |_| {}, &|| false);
+        assert!(o.complete());
+        faulty.calls()
+    };
+    assert!(count > 10, "only {count} changing calls");
+    for k in 1..=count {
+        let fx = Fx::simple();
+        let before = listing(fx.install.root());
+        let faulty = Arc::new(FaultyPlatform::native());
+        faulty.count_only(ops::MUTATING);
+        faulty.inject_at(k, Fault::Fail(PlatformErrorKind::Other, Some(1117)));
+        let env = Env::new();
+        let mut parts = env.parts();
+        parts.fs = faulty.as_ref();
+        parts.links = faulty.as_ref();
+        let p = plan(&parts, &fx.request());
+        let o = run(&parts, &p, &mut |_| {}, &|| false);
+        assert!(matches!(o.end, End::Stopped { .. }), "call {k}: {o:?}");
+        assert_unfinished(&fx, &o);
+        assert_eq!(o.folder.is_some(), k > 1, "call {k}");
+        assert_eq!(
+            listing(fx.install.root()),
+            before,
+            "call {k}: source changed"
+        );
+    }
+}
+
+#[test]
+fn a_time_that_cannot_be_set_stops_the_run_unfinished() {
+    struct Failing;
+    impl SetTimes for Failing {
+        fn set_modified(&self, p: &Path, _t: Timestamp) -> Result<(), PlatformError> {
+            Err(PlatformError::new(
+                "set_modified",
+                Some(p),
+                PlatformErrorKind::AccessDenied,
+                Some(5),
+            ))
+        }
+    }
+    let fx = Fx::simple();
+    let env = Env::new();
+    let mut parts = env.parts();
+    parts.times = &Failing;
+    let p = plan(&parts, &fx.request());
+    let o = run(&parts, &p, &mut |_| {}, &|| false);
+    assert_unfinished(&fx, &o);
+    assert!(o.folder.is_some());
+}
+
+#[test]
+fn cancel_between_files_stops_unfinished() {
+    let fx = Fx::simple();
+    let env = Env::new();
+    let done = Cell::new(0u64);
+    let p = plan(&env.parts(), &fx.request());
+    let o = run(
+        &env.parts(),
+        &p,
+        &mut |pr| {
+            assert!(!pr.current.contains(':'), "absolute path in progress");
+            done.set(pr.files_done)
+        },
+        &|| done.get() >= 3,
+    );
+    assert_eq!(o.end, End::Cancelled);
+    assert_eq!(o.files_copied, 3);
+    assert_unfinished(&fx, &o);
+}
+
+#[test]
+fn a_second_run_never_reuses_an_unfinished_folder() {
+    let fx = Fx::simple();
+    let env = Env::new();
+    let p = plan(&env.parts(), &fx.request());
+    let first = run(&env.parts(), &p, &mut |_| {}, &|| true);
+    let left = first.folder.clone().unwrap();
+    let before = listing(&left);
+    let (_, second) = backup(&fx);
+    let f = final_folder(&second);
+    assert_ne!(f, left);
+    assert_eq!(listing(&left), before, "the unfinished folder was touched");
+    assert_eq!(fx.dest_names().len(), 2);
+    // Same plan time: the final name is numbered rather than clashing with it.
+    let name = f.file_name().unwrap().to_string_lossy().into_owned();
+    assert!(name.ends_with(" (2)"), "{name}");
+}
+
+#[test]
+fn a_destination_that_fills_up_stops_unfinished_with_the_part_copy_reported() {
+    let fx = Fx::simple();
+    let before = listing(fx.install.root());
+    let faulty = Arc::new(FaultyPlatform::native());
+    faulty.inject_partial_copy(3, PlatformErrorKind::DiskFull);
+    let env = Env::new();
+    let mut parts = env.parts();
+    parts.fs = faulty.as_ref();
+    parts.links = faulty.as_ref();
+    let p = plan(&parts, &fx.request());
+    let o = run(&parts, &p, &mut |_| {}, &|| false);
+    assert!(matches!(o.end, End::Stopped { .. }), "{o:?}");
+    assert_unfinished(&fx, &o);
+    assert!(o.partial_file.is_some());
+    assert_eq!(o.files_copied, 2);
+    assert_eq!(listing(fx.install.root()), before);
+}
+
+// ---------------------------------------------------------------------------------------
+// A spy over the real platform: counts every changing call that names a source path, and
+// can change a source file right after it is copied.
+
+type Hook = Box<dyn Fn(&Path) + Send + Sync>;
+
+struct Spy {
+    n: Native,
+    source: PathBuf,
+    changing_on_source: AtomicUsize,
+    changing: AtomicUsize,
+    after_copy: Mutex<Option<Hook>>,
+}
+
+impl Spy {
+    fn new(source: &Path) -> Spy {
+        Spy {
+            n: Native::default(),
+            source: source.to_path_buf(),
+            changing_on_source: AtomicUsize::new(0),
+            changing: AtomicUsize::new(0),
+            after_copy: Mutex::new(None),
+        }
+    }
+    fn change(&self, paths: &[&Path]) {
+        self.changing.fetch_add(1, Ordering::SeqCst);
+        if paths.iter().any(|p| p.starts_with(&self.source)) {
+            self.changing_on_source.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+}
+
+impl Fs for Spy {
+    fn move_exclusive(&self, from: &Path, to: &Path) -> Result<(), PlatformError> {
+        self.change(&[from, to]);
+        self.n.move_exclusive(from, to)
+    }
+    fn replace_file(&self, temp: &Path, target: &Path) -> Result<(), PlatformError> {
+        self.change(&[temp, target]);
+        self.n.replace_file(temp, target)
+    }
+    fn write_new_file(&self, path: &Path, bytes: &[u8]) -> Result<FileIdentity, PlatformError> {
+        self.change(&[path]);
+        self.n.write_new_file(path, bytes)
+    }
+    fn append_sync(&self, path: &Path, bytes: &[u8]) -> Result<(), PlatformError> {
+        self.change(&[path]);
+        self.n.append_sync(path, bytes)
+    }
+    fn create_dir(&self, path: &Path) -> Result<FileIdentity, PlatformError> {
+        self.change(&[path]);
+        self.n.create_dir(path)
+    }
+    fn read_file(&self, path: &Path) -> Result<Vec<u8>, PlatformError> {
+        self.n.read_file(path)
+    }
+    fn read_dir(&self, path: &Path) -> Result<Vec<DirEntry>, PlatformError> {
+        self.n.read_dir(path)
+    }
+    fn file_info(&self, path: &Path) -> Result<FileInfo, PlatformError> {
+        self.n.file_info(path)
+    }
+    fn sync_dir(&self, dir: &Path) -> Result<(), PlatformError> {
+        self.change(&[dir]);
+        self.n.sync_dir(dir)
+    }
+    fn clear_read_only(&self, path: &Path, e: FileIdentity) -> Result<bool, PlatformError> {
+        self.change(&[path]);
+        self.n.clear_read_only(path, e)
+    }
+    fn remove_own_file(&self, path: &Path, e: FileIdentity) -> Result<(), PlatformError> {
+        self.change(&[path]);
+        self.n.remove_own_file(path, e)
+    }
+    fn remove_own_empty_dir(&self, path: &Path, e: FileIdentity) -> Result<(), PlatformError> {
+        self.change(&[path]);
+        self.n.remove_own_empty_dir(path, e)
+    }
+    fn try_lock(&self, path: &Path) -> Result<FileLock, PlatformError> {
+        self.change(&[path]);
+        self.n.try_lock(path)
+    }
+    fn lock_held(&self, path: &Path) -> Result<bool, PlatformError> {
+        self.change(&[path]);
+        self.n.lock_held(path)
+    }
+    fn hash_file(&self, path: &Path) -> Result<FileDigest, PlatformError> {
+        self.n.hash_file(path)
+    }
+    fn copy_file_fresh(&self, from: &Path, to: &Path) -> Result<CopiedFile, PlatformError> {
+        self.change(&[to]);
+        let r = self.n.copy_file_fresh(from, to);
+        if let Some(h) = self.after_copy.lock().unwrap().as_ref() {
+            h(from);
+        }
+        r
+    }
+}
+
+impl LinkOps for Spy {
+    fn create_dir_link(&self, temp: &Path, target: &Path) -> Result<CreatedLink, PlatformError> {
+        self.change(&[temp, target]);
+        self.n.create_dir_link(temp, target)
+    }
+    fn inspect(&self, path: &Path) -> Result<Node, PlatformError> {
+        self.n.inspect(path)
+    }
+    fn remove_dir_link(&self, link: &Path, t: &OsStr) -> Result<RemovedLink, PlatformError> {
+        self.change(&[link]);
+        self.n.remove_dir_link(link, t)
+    }
+    fn recreate_dir_link(
+        &self,
+        temp: &Path,
+        kind: LinkKind,
+        stored: &OsStr,
+        print: Option<&OsStr>,
+    ) -> Result<RecreatedLink, PlatformError> {
+        self.change(&[temp]);
+        self.n.recreate_dir_link(temp, kind, stored, print)
+    }
+}
+
+struct SpyTimes<'a>(&'a Spy);
+impl SetTimes for SpyTimes<'_> {
+    fn set_modified(&self, p: &Path, t: Timestamp) -> Result<(), PlatformError> {
+        self.0.change(&[p]);
+        NativeTimes.set_modified(p, t)
+    }
+}
+
+fn run_with_spy(fx: &Fx, spy: &Spy) -> BackupOutcome {
+    let env = Env::new();
+    let times = SpyTimes(spy);
+    let parts = Parts {
+        fs: spy,
+        links: spy,
+        identity: &env.native,
+        volumes: &env.native,
+        clock: &env.clock,
+        times: &times,
+    };
+    let p = plan(&parts, &fx.request());
+    run(&parts, &p, &mut |_| {}, &|| false)
+}
+
+#[test]
+fn no_changing_call_is_ever_made_on_a_source_path() {
+    let fx = Fx::new(|v, _| {
+        let main = v.add_account("123456789#1");
+        main.add_character("Argent Dawn", "Zoë");
+        v.shared_account("123456789#2", &main);
+        v.outside_shared_account("123456789#3");
+        v.broken_link_account("123456789#4");
+    });
+    let spy = Spy::new(fx.install.root());
+    let o = run_with_spy(&fx, &spy);
+    final_folder(&o);
+    assert!(spy.changing.load(Ordering::SeqCst) > 10);
+    assert_eq!(spy.changing_on_source.load(Ordering::SeqCst), 0);
+}
+
+fn change_settings_file(guard: &linkstone_testkit::Guard, main: &Account, n: usize) -> Hook {
+    let target = main.settings().join("Details.lua");
+    let guard = guard.clone();
+    let left = AtomicUsize::new(n);
+    Box::new(move |from: &Path| {
+        if from == target && left.load(Ordering::SeqCst) > 0 {
+            left.fetch_sub(1, Ordering::SeqCst);
+            let mut b = std::fs::read(&target).unwrap();
+            b.extend_from_slice(b"-- the game wrote more\n");
+            write(&guard, &target, &b);
+        }
+    })
+}
+
+#[test]
+fn a_file_that_keeps_changing_is_skipped_and_reported() {
+    let fx = Fx::simple();
+    let main = fx.v.account("123456789#1");
+    let spy = Spy::new(fx.install.root());
+    *spy.after_copy.lock().unwrap() = Some(change_settings_file(fx.install.guard(), &main, 2));
+    let o = run_with_spy(&fx, &spy);
+    let f = final_folder(&o);
+    assert_eq!(o.files_not_copied, 1);
+    assert_eq!(o.removed_own_files, 2);
+    assert!(
+        o.skipped
+            .iter()
+            .any(|s| s.reason == SkipReason::ChangedWhileCopying)
+    );
+    let copy = f
+        .join("WTF")
+        .join("Account")
+        .join("123456789#1")
+        .join("SavedVariables");
+    assert!(!copy.join("Details.lua").exists());
+    assert!(copy.join("WeakAuras.lua").exists());
+    let note = std::fs::read_to_string(f.join(HOW_TO_FILE)).unwrap();
+    assert!(note.contains("kept changing"), "{note}");
+    let name = f.file_name().unwrap().to_string_lossy().into_owned();
+    assert!(!name.contains("(unfinished)") && !name.contains("partial"));
+}
+
+#[test]
+fn a_file_that_changes_once_is_copied_again() {
+    let fx = Fx::simple();
+    let main = fx.v.account("123456789#1");
+    let spy = Spy::new(fx.install.root());
+    *spy.after_copy.lock().unwrap() = Some(change_settings_file(fx.install.guard(), &main, 1));
+    let o = run_with_spy(&fx, &spy);
+    let f = final_folder(&o);
+    assert_eq!(o.files_not_copied, 0);
+    assert_eq!(o.removed_own_files, 1);
+    assert_faithful(&fx.src_wtf(), &f.join("WTF"));
+}
+
+// ---------------------------------------------------------------------------------------
+// Timing: `cargo test --release -p linkstone-backup -- --ignored --nocapture`
+
+#[test]
+#[ignore = "120 MB: run in release for the timing"]
+fn timing_a_120_mb_main() {
+    let fx = Fx::new(|v, _| {
+        let main = v.add_account("123456789#1");
+        let mut x: u64 = 0x9E37_79B9_7F4A_7C15;
+        for i in 0..500u32 {
+            let len = if i < 5 { 16 << 20 } else { 84_733 };
+            let mut b = Vec::with_capacity(len + 8);
+            while b.len() < len {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                b.extend_from_slice(&x.to_le_bytes());
+            }
+            b.truncate(len);
+            main.write_setting(format!("Addon{i:03}.lua"), &b);
+        }
+        for n in 2..=9 {
+            v.shared_account(format!("123456789#{n}"), &main);
+        }
+    });
+    let env = Env::new();
+    let t = std::time::Instant::now();
+    let p = plan(&env.parts(), &fx.request());
+    let planned = t.elapsed();
+    let o = run(&env.parts(), &p, &mut |_| {}, &|| false);
+    let ran = t.elapsed() - planned;
+    let f = final_folder(&o);
+    println!(
+        "120 MB main: {} files, {:.1} MB; plan {:.2} s, run {:.2} s ({:.0} MB/s, every file read twice and the copy once)",
+        o.files_copied,
+        o.bytes_copied as f64 / 1_048_576.0,
+        planned.as_secs_f64(),
+        ran.as_secs_f64(),
+        o.bytes_copied as f64 / 1_048_576.0 / ran.as_secs_f64()
+    );
+    assert_faithful(&fx.src_wtf(), &f.join("WTF"));
+}
+
+/// Planning and running read nothing above the test folder (the destination's and the
+/// game's ancestors included): containment is judged on final paths.
+#[test]
+fn nothing_above_the_test_folder_is_read() {
+    use linkstone_core::platform::Identity;
+    struct Seen {
+        n: Native,
+        paths: Mutex<Vec<PathBuf>>,
+    }
+    impl Identity for Seen {
+        fn identity(&self, p: &Path) -> Result<FileIdentity, PlatformError> {
+            self.paths.lock().unwrap().push(p.to_path_buf());
+            self.n.identity(p)
+        }
+        fn identity_no_follow(&self, p: &Path) -> Result<FileIdentity, PlatformError> {
+            self.paths.lock().unwrap().push(p.to_path_buf());
+            self.n.identity_no_follow(p)
+        }
+        fn require_real_components(&self, p: &Path, from: &Path) -> Result<(), PlatformError> {
+            self.paths.lock().unwrap().push(from.to_path_buf());
+            self.n.require_real_components(p, from)
+        }
+        fn final_path(&self, p: &Path) -> Result<PathBuf, PlatformError> {
+            self.paths.lock().unwrap().push(p.to_path_buf());
+            self.n.final_path(p)
+        }
+    }
+    let fx = Fx::simple();
+    let seen = Seen {
+        n: Native::default(),
+        paths: Mutex::new(Vec::new()),
+    };
+    let env = Env::new();
+    let mut parts = env.parts();
+    parts.identity = &seen;
+    let p = plan(&parts, &fx.request());
+    let o = run(&parts, &p, &mut |_| {}, &|| false);
+    final_folder(&o);
+    let root = fx.install.test_dir().path();
+    for p in seen.paths.lock().unwrap().iter() {
+        assert!(p.starts_with(root), "read above the test folder: {p:?}");
+    }
+}
