@@ -28,17 +28,117 @@ use super::{AppCore, lock};
 use crate::engine_map as map;
 use crate::wire::{
     AccountNow, AccountNowEntry, ApplyResult, BuildPlanRequest, ErrorCode, FailedAccount,
-    NotBroughtBack, Plan, PlanKind, ProgressEvent, RecoveryItem, RecoveryReport, UiError,
-    UndoPreview, Winner,
+    NotBroughtBack, PartialCounts, Plan, PlanKind, ProgressEvent, RecoveryItem, RecoveryReport,
+    UiError, UndoPreview, Winner,
 };
 
-/// The answers a bring back can carry (`undo`, `preview_undo`).
-#[derive(Clone, Copy, Debug, Default)]
+/// The answers a bring back can carry (`undo`, `preview_undo`). Each names what it
+/// answers, so it is taken only for the question it was shown for.
+#[derive(Clone, Debug, Default)]
 pub struct BringBackAnswers {
-    /// `backupPartial`: bring back what is there.
-    pub accept_partial: bool,
-    /// `changedLinks`: bring back with the history's own record of links.
-    pub accept_changed_links: bool,
+    /// `backupPartial`: bring back what is there, for exactly these counts (one per
+    /// question shown: restore points of different accounts can be missing different
+    /// amounts, and each must be named).
+    pub accept_partial: Vec<PartialCounts>,
+    /// `changedLinks`: bring back with the history's own record of links, for these
+    /// accounts (every account asked about must be named).
+    pub accept_changed_links: Vec<String>,
+}
+
+/// The engine's answers a build request carries before any is checked against the
+/// questions asked now (`replaceShared` is checked in `make_plan`). Every field of an
+/// empty request comes out at the engine's safe default: nothing replaced, taken over,
+/// copied anyway or chosen.
+pub fn request_answers(req: &BuildPlanRequest, take_over: Vec<AccountId>) -> Answers {
+    let (reset_files, reset_groups) =
+        map::reset_answers(req.copy_reset_main.as_deref().unwrap_or_default());
+    Answers {
+        take_over,
+        replace_read_only: req
+            .replace_read_only
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|f| Some((AccountId(f.account_id.clone()), map::copy_file(f.thing)?)))
+            .collect(),
+        copy_reset_main: reset_files,
+        copy_reset_settings: reset_groups,
+        winner: req.winner.map(|w| match w {
+            Winner::Current => engine::Winner::Current,
+            Winner::NewMainsOwn => engine::Winner::NewMainsOwn,
+        }),
+        ..Answers::default()
+    }
+}
+
+/// `replaceShared` is taken only while every `othersUseAnotherMain` question asked now
+/// names exactly the account given.
+pub fn replace_shared_taken(given: Option<&str>, questions: &[engine::Question]) -> bool {
+    let asked: Vec<&str> = questions
+        .iter()
+        .filter_map(|q| match q {
+            engine::Question::OthersUseAnotherMain { account, .. } => Some(account.0.as_str()),
+            _ => None,
+        })
+        .collect();
+    match given {
+        Some(g) => !asked.is_empty() && asked.iter().all(|a| *a == g),
+        None => false,
+    }
+}
+
+/// The engine's answers for a bring back: each given answer is taken only if it matches
+/// what the plan built without answers (`asked`) asks now.
+pub fn bring_back_answers(given: &BringBackAnswers, asked: &[engine::Question]) -> Answers {
+    let partial_asked: Vec<PartialCounts> = asked
+        .iter()
+        .filter_map(|q| match q {
+            engine::Question::AcceptPartial { have, total } => Some(PartialCounts {
+                have: *have,
+                total: *total,
+            }),
+            _ => None,
+        })
+        .collect();
+    let partial = !partial_asked.is_empty()
+        && partial_asked
+            .iter()
+            .all(|c| given.accept_partial.contains(c));
+    let link_accounts: Vec<&str> = asked
+        .iter()
+        .filter_map(|q| match q {
+            engine::Question::LinkRecordDamaged { account }
+            | engine::Question::OldLinkLeadsIntoGame { account } => Some(account.0.as_str()),
+            _ => None,
+        })
+        .collect();
+    let links = !link_accounts.is_empty()
+        && link_accounts
+            .iter()
+            .all(|a| given.accept_changed_links.iter().any(|g| g == a));
+    Answers {
+        accept_partial: partial,
+        accept_changed_links: links,
+        ..Answers::default()
+    }
+}
+
+/// A plan's id from everything that defines it: the version, the request (kind,
+/// accounts, switches, every answer) and the disk fingerprint each engine plan was built
+/// from. Anything different is a different id.
+fn plan_id(version: &str, req: &BuildPlanRequest, plans: &[Option<&engine::Plan>]) -> String {
+    let mut text = format!(
+        "{version}\n{}\n",
+        serde_json::to_string(req).unwrap_or_default()
+    );
+    for p in plans {
+        text.push_str(p.map_or("-", |p| p.basis.as_str()));
+        text.push('\n');
+    }
+    format!(
+        "plan-{}",
+        &linkstone_core::restore::sha256_hex(text.as_bytes())[..32]
+    )
 }
 
 /// The interface's progress callback.
@@ -56,6 +156,8 @@ pub struct CachedPlan {
     /// The accounts switched on (link), saved to preferences after the run.
     pub include: Vec<AccountId>,
     pub drive: String,
+    /// The plan as the interface was shown it (none for a bring back).
+    pub view: Option<Plan>,
 }
 
 #[derive(Default)]
@@ -349,8 +451,36 @@ impl AppCore {
             }
             other => other?,
         };
-        lock(&self.plans).insert(plan.plan_id.clone(), cached);
+        self.keep_plan(cached);
         Ok(plan)
+    }
+
+    /// Keeps a plan for `apply_plan` under its id (live again if it had been replaced).
+    fn keep_plan(&self, cached: CachedPlan) {
+        let Some(id) = cached.view.as_ref().map(|v| v.plan_id.clone()) else {
+            return;
+        };
+        lock(&self.dead_plans).remove(&id);
+        lock(&self.plans).insert(id, cached);
+    }
+
+    /// `planChanged` for an id that is not a live plan: with the plan that replaced it
+    /// (following any chain of replacements), or without one for an id never issued.
+    fn plan_changed(&self, plan_id: &str, detail: &str) -> UiError {
+        let mut id = plan_id.to_string();
+        for _ in 0..64 {
+            match lock(&self.dead_plans).get(&id) {
+                Some(next) => id = next.clone(),
+                None => break,
+            }
+        }
+        let mut e = UiError::new(ErrorCode::PlanChanged, detail);
+        if id != plan_id
+            && let Some(view) = lock(&self.plans).get(&id).and_then(|c| c.view.clone())
+        {
+            e.plan = Some(Box::new(view));
+        }
+        e
     }
 
     fn make_plan(&self, req: &BuildPlanRequest) -> Result<(Plan, CachedPlan), UiError> {
@@ -405,19 +535,7 @@ impl AppCore {
                 ),
             },
         };
-        let (reset_files, reset_groups) =
-            map::reset_answers(req.copy_reset_main.as_deref().unwrap_or_default());
-        let answers = Answers {
-            take_over: take_over.clone(),
-            copy_reset_main: reset_files,
-            copy_reset_settings: reset_groups,
-            winner: req.winner.map(|w| match w {
-                Winner::Current => engine::Winner::Current,
-                Winner::NewMainsOwn => engine::Winner::NewMainsOwn,
-            }),
-            replace_shared: req.replace_shared.unwrap_or(false),
-            ..Answers::default()
-        };
+        let answers = request_answers(req, take_over.clone());
         let game = self.game_for(&v, None);
         let plan_of = |r: &Request| {
             engine::plan(&self.platform, &input, r, &game).map_err(|e| map::engine_error(&e))
@@ -431,35 +549,26 @@ impl AppCore {
         if unlink_some {
             base.accounts = include.clone();
         }
-        let display = plan_of(&base)?;
         let mut run_req = base.clone();
         if link {
             run_req.accounts = include.clone();
         }
-        let mut run = if link && include.is_empty() {
-            None
-        } else {
-            Some(plan_of(&run_req)?)
+        let build = |base: &Request, run_req: &Request| -> Result<_, UiError> {
+            let display = plan_of(base)?;
+            let run = if link && include.is_empty() {
+                None
+            } else {
+                Some(plan_of(run_req)?)
+            };
+            Ok((display, run))
         };
-        // Read-only files: answered once the request carries `skipReadOnly`; every other
-        // account's read-only file is then replaced.
-        if let (Some(skip), Some(r)) = (&req.skip_read_only, &run) {
-            let replace: Vec<(AccountId, engine::CopyFile)> = r
-                .questions
-                .iter()
-                .filter_map(|q| match q {
-                    engine::Question::ReplaceReadOnly { account, file }
-                        if !skip.contains(&account.0) =>
-                    {
-                        Some((account.clone(), *file))
-                    }
-                    _ => None,
-                })
-                .collect();
-            if !replace.is_empty() {
-                run_req.answers.replace_read_only = replace;
-                run = Some(plan_of(&run_req)?);
-            }
+        let (mut display, mut run) = build(&base, &run_req)?;
+        // `replaceShared` answers the question only while it names the account given.
+        let asked = &run.as_ref().unwrap_or(&display).questions;
+        if replace_shared_taken(req.replace_shared.as_deref(), asked) {
+            base.answers.replace_shared = true;
+            run_req.answers.replace_shared = true;
+            (display, run) = build(&base, &run_req)?;
         }
         let shown = run.as_ref().unwrap_or(&display);
 
@@ -515,12 +624,12 @@ impl AppCore {
         }
         lock(&self.last_need).insert(v.id.0.clone(), shown.needed_bytes);
         let plan = Plan {
-            plan_id: uuid::Uuid::new_v4().to_string(),
+            plan_id: plan_id(&v.id.0, req, &[Some(&display), run.as_ref()]),
             version_id: v.id.0.clone(),
             kind: req.kind,
             link_count: accounts.iter().filter(|a| a.include).count() as u32,
             accounts,
-            questions: map::questions(&shown.questions, req.skip_read_only.is_some()),
+            questions: map::questions(&shown.questions),
             blockers,
             new_main: if req.kind == PlanKind::ChangeMain {
                 req.new_main.clone()
@@ -535,6 +644,7 @@ impl AppCore {
             req: req.clone(),
             include,
             drive,
+            view: Some(plan.clone()),
         };
         Ok((plan, cached))
     }
@@ -547,10 +657,13 @@ impl AppCore {
     /// are saved and the scan refreshed.
     pub fn apply_plan(&self, plan_id: &str, on: OnProgress<'_>) -> Result<ApplyResult, UiError> {
         let platform = self.real("apply_plan")?;
-        let cached = lock(&self.plans)
-            .get(plan_id)
-            .cloned()
-            .ok_or_else(|| UiError::unknown("this plan has expired; build it again"))?;
+        // Only a plan the interface was shown runs; any other id is refused by name.
+        let Some(cached) = lock(&self.plans).get(plan_id).cloned() else {
+            return Ok(refused(self.plan_changed(
+                plan_id,
+                "this plan is not the one to run now; review the plan again",
+            )));
+        };
         let v = self.version_clone(&cached.version_id)?;
         let _w = match self.try_write() {
             Ok(g) => g,
@@ -578,12 +691,17 @@ impl AppCore {
                 });
             }
             Exec::Stale => {
-                // Rebuilt from the same request, kept under the same id for the review.
-                if let Ok((_, fresh)) = self.make_plan(&cached.req) {
-                    lock(&self.plans).insert(plan_id.to_string(), fresh);
+                // The old id dies; the plan built again from the same request on today's
+                // disk gets its own id and goes back to the review.
+                lock(&self.plans).remove(plan_id);
+                if let Ok((view, fresh)) = self.make_plan(&cached.req)
+                    && view.plan_id != plan_id
+                {
+                    lock(&self.dead_plans).insert(plan_id.to_string(), view.plan_id.clone());
+                    self.keep_plan(fresh);
                 }
-                return Ok(refused(UiError::new(
-                    ErrorCode::PlanChanged,
+                return Ok(refused(self.plan_changed(
+                    plan_id,
                     "something changed on disk since this plan was built",
                 )));
             }
@@ -669,7 +787,7 @@ impl AppCore {
                     map::in_use(&mut error, cause);
                 }
                 if error.code == ErrorCode::NotEnoughSpace {
-                    error.drive = Some(drive.to_string());
+                    error.drive = Some(drive.into());
                     error.needed_bytes = Some(plan.needed_bytes);
                     error.free_bytes = plan.free_bytes;
                 }
@@ -810,14 +928,10 @@ impl AppCore {
         v: &Version,
         input: &VersionInput,
         op: OpId,
-        answers: BringBackAnswers,
+        answers: &BringBackAnswers,
         accounts: Option<&[String]>,
     ) -> Result<engine::Plan, UiError> {
-        let mut req = Request::new(RequestKind::BringBack { from: op }).with_answers(Answers {
-            accept_partial: answers.accept_partial,
-            accept_changed_links: answers.accept_changed_links,
-            ..Answers::default()
-        });
+        let mut req = Request::new(RequestKind::BringBack { from: op });
         if let Some(only) = accounts {
             if only.is_empty() {
                 return Err(UiError::unknown(
@@ -827,7 +941,17 @@ impl AppCore {
             req.accounts = only.iter().map(|a| AccountId(a.clone())).collect();
         }
         let game = self.game_for(v, None);
-        engine::plan(&self.platform, input, &req, &game).map_err(|e| map::engine_error(&e))
+        let plan_of = |r: &Request| {
+            engine::plan(&self.platform, input, r, &game).map_err(|e| map::engine_error(&e))
+        };
+        // Asked first with no answers; each answer given is taken only for what is asked.
+        let asked = plan_of(&req)?;
+        let taken = bring_back_answers(answers, &asked.questions);
+        if !taken.accept_partial && !taken.accept_changed_links {
+            return Ok(asked);
+        }
+        req.answers = taken;
+        plan_of(&req)
     }
 
     /// What "Bring back" would do, and what it asks given `answers`. Changes nothing.
@@ -835,7 +959,7 @@ impl AppCore {
         &self,
         history_id: &str,
         accounts: Option<&[String]>,
-        answers: BringBackAnswers,
+        answers: &BringBackAnswers,
     ) -> Result<UndoPreview, UiError> {
         if !crate::CHANGES {
             return Err(UiError::not_available_yet("preview_undo"));
@@ -900,7 +1024,7 @@ impl AppCore {
             comes_back: comes_back.into_iter().map(|a| a.0).collect(),
             per_account_now,
             also_undoes_newer,
-            questions: map::questions(&plan.questions, false),
+            questions: map::questions(&plan.questions),
             not_brought_back: (!not_brought_back.is_empty()).then_some(not_brought_back),
         })
     }
@@ -910,7 +1034,7 @@ impl AppCore {
     pub fn undo(
         &self,
         history_id: &str,
-        answers: BringBackAnswers,
+        answers: &BringBackAnswers,
         accounts: Option<&[String]>,
         on: OnProgress<'_>,
     ) -> Result<ApplyResult, UiError> {
@@ -939,7 +1063,10 @@ impl AppCore {
         if let Err(e) = map::blockers(&others, &drive) {
             return Ok(refused(e));
         }
-        if let Some(e) = map::unanswered_error(&plan.questions) {
+        // An answer given for something other than what is asked now is not taken: the
+        // refusal names what is open and carries every question, to ask again at once.
+        if let Some(mut e) = map::unanswered_error(&plan.questions) {
+            e.questions = Some(Box::new(map::questions(&plan.questions)));
             return Ok(refused(e));
         }
         let plan_id = format!("undo-{history_id}");
@@ -971,13 +1098,14 @@ impl AppCore {
                 main: None,
                 new_main: None,
                 winner: None,
-                skip_read_only: None,
+                replace_read_only: None,
                 take_over: None,
                 copy_reset_main: None,
                 replace_shared: None,
             },
             include: Vec::new(),
             drive: drive.clone(),
+            view: None,
         };
         self.after_change(&cached, report.new_main.clone(), &report.done);
         Ok(self.result_of(&report, &plan, &drive))

@@ -56,6 +56,8 @@ pub fn export_all(dir: &Path) -> Result<(), ExportError> {
     export::<w::PlanIdTs>(&cfg)?;
     export::<w::ErrorCode>(&cfg)?;
     export::<w::UiError>(&cfg)?;
+    // An argument of `preview_undo` and `undo` (no result type reaches it).
+    export::<w::PartialCounts>(&cfg)?;
     export::<w::AppInfo>(&cfg)?;
     export::<w::LinkSet>(&cfg)?;
     export::<w::Settings>(&cfg)?;

@@ -902,7 +902,7 @@ fn write_commands_answer_not_available_yet() {
         main: Some(account(1)),
         new_main: None,
         winner: None,
-        skip_read_only: None,
+        replace_read_only: None,
         take_over: None,
         copy_reset_main: None,
         replace_shared: None,
@@ -912,9 +912,9 @@ fn write_commands_answer_not_available_yet() {
         core.build_plan(req).unwrap_err(),
         core.apply_plan("p", &quiet).unwrap_err(),
         core.cancel_waiting("p").unwrap_err(),
-        core.preview_undo("h", None, Default::default())
+        core.preview_undo("h", None, &Default::default())
             .unwrap_err(),
-        core.undo("h", Default::default(), None, &quiet)
+        core.undo("h", &Default::default(), None, &quiet)
             .unwrap_err(),
         block_on(c::set_update_notice(true)).unwrap_err(),
     ];
@@ -1061,4 +1061,88 @@ fn a_preferences_folder_that_is_a_link_is_refused() {
         0,
         "nothing was written through the link"
     );
+}
+
+/// No request field's absence, empty list, false or zero answers "yes" to anything the
+/// engine asks (fourth review L4-3): every request type, built from an empty object plus
+/// its required ids, gives the engine its safe default answers.
+#[test]
+fn an_empty_request_answers_nothing() {
+    use linkstone_app::core::{
+        BringBackAnswers, bring_back_answers, replace_shared_taken, request_answers,
+    };
+    use linkstone_core::model::AccountId;
+    use linkstone_engine::{Answers, Question};
+
+    let asked = [
+        Question::OthersUseAnotherMain {
+            account: AccountId("1#2".into()),
+            count: 1,
+        },
+        Question::AcceptPartial { have: 3, total: 5 },
+        Question::LinkRecordDamaged {
+            account: AccountId("1#2".into()),
+        },
+        Question::OldLinkLeadsIntoGame {
+            account: AccountId("1#3".into()),
+        },
+    ];
+    for kind in [
+        "link",
+        "repair",
+        "update",
+        "changeMain",
+        "unlinkAll",
+        "unlink",
+    ] {
+        let mut j = json!({"versionId": "v", "kind": kind});
+        if kind == "changeMain" {
+            j["newMain"] = json!("1#3");
+        }
+        let req: BuildPlanRequest = serde_json::from_value(j).unwrap();
+        assert_eq!(
+            request_answers(&req, Vec::new()),
+            Answers::default(),
+            "{kind}"
+        );
+        assert!(!replace_shared_taken(req.replace_shared.as_deref(), &asked));
+        // Empty lists are no answers either.
+        let empties: BuildPlanRequest = serde_json::from_value(json!({
+            "versionId": "v", "kind": kind, "newMain": "1#3", "include": [],
+            "replaceReadOnly": [], "takeOver": [], "copyResetMain": []
+        }))
+        .unwrap();
+        assert_eq!(request_answers(&empties, Vec::new()), Answers::default());
+    }
+    // A bring back with no answers, or empty ones.
+    let none = BringBackAnswers::default();
+    assert_eq!(bring_back_answers(&none, &asked), Answers::default());
+    // Answers for something not asked now are not taken.
+    let other = BringBackAnswers {
+        accept_partial: vec![linkstone_app::wire::PartialCounts { have: 4, total: 5 }],
+        accept_changed_links: vec!["1#2".into()],
+    };
+    assert_eq!(bring_back_answers(&other, &asked), Answers::default());
+    assert!(!replace_shared_taken(Some("1#3"), &asked));
+    // Answers that match are.
+    let all = BringBackAnswers {
+        accept_partial: vec![linkstone_app::wire::PartialCounts { have: 3, total: 5 }],
+        accept_changed_links: vec!["1#2".into(), "1#3".into()],
+    };
+    let taken = bring_back_answers(&all, &asked);
+    assert!(taken.accept_partial && taken.accept_changed_links);
+    assert!(replace_shared_taken(Some("1#2"), &asked));
+}
+
+/// `acceptPartial` arrives as the one count shown or as a list of them.
+#[test]
+fn accept_partial_takes_one_count_or_a_list() {
+    use linkstone_app::commands::OneOrMany;
+    use linkstone_app::wire::PartialCounts;
+    let one: OneOrMany<PartialCounts> =
+        serde_json::from_value(json!({"have": 3, "total": 5})).unwrap();
+    let many: OneOrMany<PartialCounts> =
+        serde_json::from_value(json!([{"have": 3, "total": 5}, {"have": 1, "total": 5}])).unwrap();
+    assert_eq!(one.into_vec(), [PartialCounts { have: 3, total: 5 }]);
+    assert_eq!(many.into_vec().len(), 2);
 }

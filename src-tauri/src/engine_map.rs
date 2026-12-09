@@ -108,20 +108,25 @@ pub fn file_thing(f: engine::CopyFile) -> Option<LinkThing> {
     thing(f.loss())
 }
 
+/// The engine's whole file for a contract thing (keybinds, macros, HUD layout).
+pub fn copy_file(t: LinkThing) -> Option<engine::CopyFile> {
+    match t {
+        LinkThing::Keybinds => Some(engine::CopyFile::Keybinds),
+        LinkThing::Macros => Some(engine::CopyFile::Macros),
+        LinkThing::HudLayout => Some(engine::CopyFile::HudLayout),
+        _ => None,
+    }
+}
+
 /// `copyResetMain` split into the engine's whole files and settings groups.
 pub fn reset_answers(things: &[LinkThing]) -> (Vec<engine::CopyFile>, Vec<engine::SettingsGroup>) {
     let mut files = Vec::new();
     let mut groups = Vec::new();
     for t in things {
-        match t {
-            LinkThing::Keybinds => files.push(engine::CopyFile::Keybinds),
-            LinkThing::Macros => files.push(engine::CopyFile::Macros),
-            LinkThing::HudLayout => files.push(engine::CopyFile::HudLayout),
-            other => {
-                if let Some(g) = other.as_group() {
-                    groups.push(g);
-                }
-            }
+        if let Some(f) = copy_file(*t) {
+            files.push(f);
+        } else if let Some(g) = t.as_group() {
+            groups.push(g);
         }
     }
     (files, groups)
@@ -221,7 +226,7 @@ pub fn in_use(e: &mut UiError, cause: &engine::InUseCause) {
         C::ProgramsHaveFilesOpen { programs } => {
             e.code = ErrorCode::FileInUse;
             if !programs.is_empty() {
-                e.program = Some(programs.join(", "));
+                e.program = Some(programs.join(", ").into());
             }
         }
         C::ItemHeld | C::HeldUnnamed => e.code = ErrorCode::FileInUse,
@@ -464,12 +469,11 @@ pub fn left_out_reason(r: Option<Reason>) -> StatusReasonView {
         .unwrap_or(StatusReasonView::TurnedOff)
 }
 
-/// The questions the interface asks, each once. `read_only_answered`: the request already
-/// carried the answers (`skipReadOnly`), so those are not asked again.
-pub fn questions(q: &[EQuestion], read_only_answered: bool) -> Vec<PlanQuestion> {
+/// The questions the interface asks, each once.
+pub fn questions(q: &[EQuestion]) -> Vec<PlanQuestion> {
     let mut out = Vec::new();
     for x in q {
-        if let Some(p) = question(x, read_only_answered)
+        if let Some(p) = question(x)
             && !out.contains(&p)
         {
             out.push(p);
@@ -483,23 +487,19 @@ pub fn questions(q: &[EQuestion], read_only_answered: bool) -> Vec<PlanQuestion>
 /// - `TakeOver`: asked elsewhere, through the version card's `outsideFolder` question and
 ///   the row's `sharedOutside` note; answered by `BuildPlanRequest.takeOver`. Not
 ///   blocking: unanswered, that account is left as it is.
-/// - `ReplaceReadOnly` once the request answered it (`skipReadOnly`).
 /// - a guard question about a file the interface has no name for (never raised: those
 ///   files are copied as settings groups).
-pub fn question(q: &EQuestion, read_only_answered: bool) -> Option<PlanQuestion> {
+pub fn question(q: &EQuestion) -> Option<PlanQuestion> {
     Some(match q {
         EQuestion::Winner { new_main } => PlanQuestion::WhichSettingsWin {
             new_main: new_main.0.clone(),
         },
-        EQuestion::ReplaceReadOnly { account, file } => {
-            if read_only_answered {
-                return None;
-            }
-            PlanQuestion::ReplaceReadOnly {
-                account_id: account.0.clone(),
-                thing: file_thing(*file)?,
-            }
-        }
+        // The engine asks only about files the request did not agree to replace, so every
+        // read-only file left alone stays listed.
+        EQuestion::ReplaceReadOnly { account, file } => PlanQuestion::ReplaceReadOnly {
+            account_id: account.0.clone(),
+            thing: file_thing(*file)?,
+        },
         EQuestion::TakeOver { .. } => return None,
         EQuestion::AcceptPartial { have, total } => PlanQuestion::BackupPartial {
             have: *have,
@@ -561,7 +561,7 @@ pub fn unanswered(q: &[EQuestion]) -> Vec<QuestionKind> {
     let mut out = Vec::new();
     for x in q.iter().filter(|x| x.blocking()) {
         // Every blocking question has a contract shape (see `question`'s tests).
-        if let Some(k) = question(x, false).map(|p| p.kind())
+        if let Some(k) = question(x).map(|p| p.kind())
             && !out.contains(&k)
         {
             out.push(k);
@@ -832,7 +832,7 @@ mod revision_tests {
             main: 3,
         };
         assert_eq!(
-            questions(&[far], false),
+            questions(&[far]),
             [PlanQuestion::MainLooksReset {
                 thing: LinkThing::Keybinds,
                 before: 120,
@@ -846,7 +846,7 @@ mod revision_tests {
             theirs: 9,
         };
         assert_eq!(
-            questions(&[missing], false),
+            questions(&[missing]),
             [PlanQuestion::MainLooksReset {
                 thing: LinkThing::Camera,
                 before: 9,
@@ -951,7 +951,7 @@ mod no_variant_dropped {
     fn every_question_has_a_shape_or_is_asked_elsewhere() {
         let samples = question_samples();
         for q in &samples {
-            let shape = question(q, false);
+            let shape = question(q);
             match route_question(q) {
                 Route::Own => assert!(shape.is_some(), "{q:?} has no shape"),
                 Route::Elsewhere(_) => {
@@ -996,7 +996,7 @@ mod no_variant_dropped {
         let shapes: Vec<_> = question_samples()
             .iter()
             .filter(|q| q.blocking())
-            .filter_map(|q| question(q, false))
+            .filter_map(question)
             .map(|p| serde_json::to_value(p).unwrap())
             .collect();
         assert_eq!(

@@ -3,13 +3,18 @@ import type { AccountId } from "./AccountId";
 import type { LinkSet } from "./LinkSet";
 import type { LinkThing } from "./LinkThing";
 import type { PlanKind } from "./PlanKind";
+import type { ReadOnlyFile } from "./ReadOnlyFile";
 import type { VersionId } from "./VersionId";
 
 export type BuildPlanRequest = { versionId: VersionId, kind: PlanKind, 
 /**
- * link: the accounts the user has switched on.
+ * link: the accounts the user has switched on. (Absent: none.)
  */
-include: Array<AccountId>, link: LinkSet, 
+include: Array<AccountId>, 
+/**
+ * The Link switches. (Absent: their defaults.)
+ */
+link: LinkSet, 
 /**
  * link: the main the user picked on "Which account is your main?".
  */
@@ -23,9 +28,11 @@ newMain?: AccountId,
  */
 winner?: "current" | "newMainsOwn", 
 /**
- * Read-only files the user chose to leave as they are.
+ * Answers to `replaceReadOnly`: the read-only files the user agreed to replace.
+ * Every read-only file not listed is left as it is, and its question stays in the
+ * plan, so absent and empty both mean "leave them all".
  */
-skipReadOnly?: Array<AccountId>, 
+replaceReadOnly?: Array<ReadOnlyFile>, 
 /**
  * "Let Linkstone manage this": accounts whose other tool's link Linkstone replaces.
  */
@@ -36,7 +43,10 @@ takeOver?: Array<AccountId>,
  */
 copyResetMain?: Array<LinkThing>, 
 /**
- * Answer to `othersUseAnotherMain` (link, repair): make the chosen main the shared
- * settings anyway; the account the links led to keeps its folder in a restore point.
+ * Answer to `othersUseAnotherMain` (link, repair): the account the question named
+ * (whose settings the existing links lead to). The chosen main's become the shared
+ * ones and that account's folder is kept in a restore point. Taken only while the
+ * question names exactly this account; otherwise the question stays and `apply_plan`
+ * refuses with `questionsUnanswered`.
  */
-replaceShared?: boolean, };
+replaceShared?: AccountId, };

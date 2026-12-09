@@ -19,6 +19,7 @@ use linkstone_app::core::{AppCore, BringBackAnswers, CoreConfig};
 use linkstone_app::wire::{
     ApplyResult, BuildPlanRequest, ErrorCode, LinkSet, Plan, PlanKind, ProgressEvent, Winner,
 };
+use linkstone_app::wire::{PartialCounts, ReadOnlyFile};
 use linkstone_core::platform::{
     LinkOps, Native, Node, Platform, PlatformError, ProcessProbe, RunningProcess,
 };
@@ -34,9 +35,30 @@ const LOGIN: &str = "123456789";
 
 /// A bring back with no question answered.
 const NO: BringBackAnswers = BringBackAnswers {
-    accept_partial: false,
-    accept_changed_links: false,
+    accept_partial: Vec::new(),
+    accept_changed_links: Vec::new(),
 };
+
+/// The counts of the `backupPartial` question a preview shows.
+fn shown_partial(pv: &Value) -> PartialCounts {
+    let q = pv["questions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|q| q["kind"] == "backupPartial")
+        .unwrap_or_else(|| panic!("no backupPartial in {pv}"));
+    PartialCounts {
+        have: q["have"].as_u64().unwrap(),
+        total: q["total"].as_u64().unwrap(),
+    }
+}
+
+fn changed_links_for(accounts: &[u32]) -> BringBackAnswers {
+    BringBackAnswers {
+        accept_partial: Vec::new(),
+        accept_changed_links: accounts.iter().map(|n| acc(*n)).collect(),
+    }
+}
 
 fn acc(n: u32) -> String {
     format!("{LOGIN}#{n}")
@@ -293,7 +315,7 @@ fn link_req(id: &str, include: &[u32], main: Option<u32>) -> BuildPlanRequest {
         main: main.map(acc),
         new_main: None,
         winner: None,
-        skip_read_only: None,
+        replace_read_only: None,
         take_over: None,
         copy_reset_main: None,
         replace_shared: None,
@@ -446,12 +468,12 @@ fn first_run_then_bring_back() {
 
     // Bring back.
     let hid = r.history_id.unwrap();
-    let pv = to_json(&core.preview_undo(&hid, None, NO).unwrap());
+    let pv = to_json(&core.preview_undo(&hid, None, &NO).unwrap());
     assert_eq!(pv["comesBack"], json!([acc(2), acc(3)]), "{pv}");
     assert_eq!(pv["perAccountNow"][0]["now"], json!("linkedToMain"));
     assert_eq!(pv["alsoUndoesNewer"], json!(false));
     let mid = fx.snap();
-    let u = core.undo(&hid, NO, None, &|_| {}).unwrap();
+    let u = core.undo(&hid, &NO, None, &|_| {}).unwrap();
     assert_eq!(u.done, 2, "{u:?}");
     assert!(fx.is_real(2) && fx.is_real(3));
     assert_nothing_lost(&mid, &fx.snap());
@@ -883,11 +905,63 @@ fn a_stale_plan_is_refused_and_rebuilt() {
             .exists(),
         "a refused stale plan left Linkstone folders behind"
     );
-    // The same id now holds the rebuilt plan; reviewing again and applying works.
+    // The refusal carries the plan built again, under a new id; the old id is dead.
+    let fresh = r
+        .refused
+        .as_ref()
+        .unwrap()
+        .plan
+        .as_deref()
+        .cloned()
+        .expect("a new preview");
+    assert_ne!(fresh.plan_id, plan.plan_id);
     let again = apply(&core, &plan);
-    assert_eq!(again.done, 2, "{again:?}");
+    let e = again.refused.as_ref().expect("the old id is refused again");
+    assert_eq!(e.code, ErrorCode::PlanChanged, "{e:?}");
+    assert_eq!(
+        e.plan.as_ref().map(|p| p.plan_id.clone()),
+        Some(fresh.plan_id.clone())
+    );
+    assert_eq!(again.done, 0);
+    assert_same(&before, &fx.snap());
+    // An id never issued: refused the same way, with nothing to show.
+    let r = core.apply_plan("plan-never-issued", &|_| {}).unwrap();
+    let e = r.refused.expect("refused");
+    assert_eq!((e.code, e.plan.is_none()), (ErrorCode::PlanChanged, true));
+    // The new id, which the interface showed, runs.
+    let run = apply(&core, &fresh);
+    assert_eq!(run.done, 2, "{run:?}");
     assert!(fx.linked_to(2, 1));
     assert_nothing_lost(&before, &fx.snap());
+}
+
+#[test]
+fn a_plan_id_is_bound_to_its_request_and_the_disk() {
+    let fx = Fx::retail();
+    let core = fx.start();
+    let id = fx.id(&core);
+    let a = core.build_plan(link_req(&id, &[2, 3], Some(1))).unwrap();
+    // The same request on the same disk: the same plan.
+    let same = core.build_plan(link_req(&id, &[2, 3], Some(1))).unwrap();
+    assert_eq!(a.plan_id, same.plan_id);
+    // Other accounts, switches or answers: other ids.
+    let fewer = core.build_plan(link_req(&id, &[2], Some(1))).unwrap();
+    let mut switches = link_req(&id, &[2, 3], Some(1));
+    switches.link.macros = !switches.link.macros;
+    let switches = core.build_plan(switches).unwrap();
+    let mut answer = link_req(&id, &[2, 3], Some(1));
+    answer.copy_reset_main = Some(vec![linkstone_app::wire::LinkThing::Keybinds]);
+    let answer = core.build_plan(answer).unwrap();
+    let ids = [&a, &fewer, &switches, &answer].map(|p| p.plan_id.clone());
+    for (i, x) in ids.iter().enumerate() {
+        for y in &ids[i + 1..] {
+            assert_ne!(x, y);
+        }
+    }
+    // The disk changes: the same request is another plan.
+    std::fs::write(fx.p(3).join("Later.lua"), b"-- later\n").unwrap();
+    let later = core.build_plan(link_req(&id, &[2, 3], Some(1))).unwrap();
+    assert_ne!(later.plan_id, a.plan_id);
 }
 
 #[test]
@@ -994,9 +1068,21 @@ fn a_read_only_file_answered_both_ways() {
             "{asked:?}"
         );
         let mut r = link_req(&id, &[2, 3], Some(1));
-        r.skip_read_only = Some(if replace { vec![] } else { vec![acc(2)] });
+        // Agreed for WoW2's keybinds, or nothing agreed (`[]`): left alone and still listed.
+        r.replace_read_only = Some(if replace {
+            vec![ReadOnlyFile {
+                account_id: acc(2),
+                thing: linkstone_app::wire::LinkThing::Keybinds,
+            }]
+        } else {
+            vec![]
+        });
         let plan = core.build_plan(r).unwrap();
-        assert!(plan.questions.is_empty(), "{plan:?}");
+        if replace {
+            assert!(plan.questions.is_empty(), "{plan:?}");
+        } else {
+            assert_eq!(to_json(&plan.questions), to_json(&asked.questions));
+        }
         let before = fx.snap();
         let res = apply(&core, &plan);
         assert_eq!(res.done, 2, "{res:?}");
@@ -1095,7 +1181,7 @@ fn the_journals_main_wins_over_a_stale_preference() {
         .find(|e| e["id"] == json!(change))
         .unwrap()
         .clone();
-    match core.preview_undo(&change, None, NO) {
+    match core.preview_undo(&change, None, &NO) {
         Ok(pv) => assert_eq!(entry["undoable"], json!(true), "{pv:?} {entry}"),
         Err(e) => assert_eq!(entry["undoable"], json!(false), "{e:?} {entry}"),
     }
@@ -1247,7 +1333,7 @@ fn settings_holding_a_link_are_linked_and_come_back_with_it() {
     assert_eq!(r.done, 1, "{r:?}");
     assert!(fx.linked_to(2, 1));
     let u = core
-        .undo(r.history_id.as_deref().unwrap(), NO, None, &|_| {})
+        .undo(r.history_id.as_deref().unwrap(), &NO, None, &|_| {})
         .unwrap();
     assert_eq!(u.done, 1, "{u:?}");
     assert!(fx.is_real(2));
@@ -1275,10 +1361,10 @@ fn bringing_back_something_from_before_a_main_change_is_refused() {
     let res = apply(&core, &core.build_plan(r).unwrap());
     assert!(res.refused.is_none() && res.failed.is_empty(), "{res:?}");
     let before = fx.snap();
-    let e = core.preview_undo(&first, None, NO).unwrap_err();
+    let e = core.preview_undo(&first, None, &NO).unwrap_err();
     assert_eq!(e.code, ErrorCode::MainChangedSince, "{e:?}");
     assert_eq!(e.detail.as_deref(), Some("Change the main back first"));
-    let u = core.undo(&first, NO, None, &|_| {}).unwrap();
+    let u = core.undo(&first, &NO, None, &|_| {}).unwrap();
     assert_eq!(u.refused.map(|e| e.code), Some(ErrorCode::MainChangedSince));
     assert_eq!(u.done, 0);
     assert_same(&before, &fx.snap());
@@ -1508,11 +1594,11 @@ fn bring_back_for_one_account_of_three() {
     let three_before = Snapshot::take(&fx.account_dir(3));
     let r = run(&core, link_req(&id, &[2, 3, 4], Some(1)), 3);
     let hid = r.history_id.unwrap();
-    let pv = to_json(&core.preview_undo(&hid, Some(&[acc(3)]), NO).unwrap());
+    let pv = to_json(&core.preview_undo(&hid, Some(&[acc(3)]), &NO).unwrap());
     assert_eq!(pv["comesBack"], json!([acc(3)]), "{pv}");
-    assert!(core.preview_undo(&hid, Some(&[]), NO).is_err());
+    assert!(core.preview_undo(&hid, Some(&[]), &NO).is_err());
     let before = fx.snap();
-    let u = core.undo(&hid, NO, Some(&[acc(3)]), &|_| {}).unwrap();
+    let u = core.undo(&hid, &NO, Some(&[acc(3)]), &|_| {}).unwrap();
     assert_eq!(u.done, 1, "{u:?}");
     assert!(fx.is_real(3) && fx.linked_to(2, 1) && fx.linked_to(4, 1));
     assert_same(&three_before, &Snapshot::take(&fx.account_dir(3)));
@@ -1792,7 +1878,7 @@ fn before_linking_names_the_entry_that_holds_it() {
     assert!(row(&d, 2)["beforeLinking"]["when"].is_string());
     assert!(row(&d, 1).get("beforeLinking").is_none());
     // Bringing it back for that account alone is accepted.
-    let pv = to_json(&core.preview_undo(&op, Some(&[acc(2)]), NO).unwrap());
+    let pv = to_json(&core.preview_undo(&op, Some(&[acc(2)]), &NO).unwrap());
     assert_eq!(pv["comesBack"], json!([acc(2)]));
 }
 
@@ -2061,7 +2147,7 @@ fn existing_links_to_another_account_are_asked_about_before_the_main_replaces_th
     assert!(fx.linked_to(3, 2));
     // Answered: it runs, and WoW2's own folder is kept in a restore point.
     let mut answered = link_req(&id, &[2, 3], Some(1));
-    answered.replace_shared = Some(true);
+    answered.replace_shared = Some(acc(2));
     let plan = core.build_plan(answered).unwrap();
     assert!(plan.questions.is_empty(), "{plan:?}");
     let r = apply(&core, &plan);
@@ -2100,7 +2186,7 @@ fn a_bring_back_with_a_damaged_link_record_is_asked_then_accepted() {
         .expect("a links-taken-out record");
     std::fs::write(&record, b"{ damaged").unwrap();
 
-    let pv = to_json(&core.preview_undo(&hid, None, NO).unwrap());
+    let pv = to_json(&core.preview_undo(&hid, None, &NO).unwrap());
     assert_eq!(
         pv["questions"],
         json!([{"kind": "changedLinks", "accountId": acc(2), "reason": "recordDamaged"}]),
@@ -2108,18 +2194,15 @@ fn a_bring_back_with_a_damaged_link_record_is_asked_then_accepted() {
     );
     assert_eq!(pv["comesBack"], json!([acc(2)]), "{pv}");
     let before = fx.snap();
-    let u = core.undo(&hid, NO, None, &|_| {}).unwrap();
+    let u = core.undo(&hid, &NO, None, &|_| {}).unwrap();
     assert_eq!(refused_for(&u), json!(["changedLinks"]));
     assert_same(&before, &fx.snap());
     assert!(fx.linked_to(2, 1));
 
-    let yes = BringBackAnswers {
-        accept_changed_links: true,
-        ..NO
-    };
-    let pv = to_json(&core.preview_undo(&hid, None, yes).unwrap());
+    let yes = changed_links_for(&[2]);
+    let pv = to_json(&core.preview_undo(&hid, None, &yes).unwrap());
     assert_eq!(pv["questions"], json!([]), "{pv}");
-    let u = core.undo(&hid, yes, None, &|_| {}).unwrap();
+    let u = core.undo(&hid, &yes, None, &|_| {}).unwrap();
     assert!(u.refused.is_none(), "{u:?}");
     assert_eq!(u.done, 1, "{u:?}");
     assert!(fx.is_real(2));
@@ -2173,7 +2256,7 @@ fn a_partly_missing_restore_point_is_asked_then_brought_back() {
         .clone();
     assert_eq!(entry["backup"]["kind"], json!("partial"), "{entry}");
 
-    let pv = to_json(&core.preview_undo(&hid, None, NO).unwrap());
+    let pv = to_json(&core.preview_undo(&hid, None, &NO).unwrap());
     let partial: Vec<_> = pv["questions"]
         .as_array()
         .unwrap()
@@ -2182,17 +2265,18 @@ fn a_partly_missing_restore_point_is_asked_then_brought_back() {
         .collect();
     assert_eq!(partial.len(), 1, "{pv}");
     let before = fx.snap();
-    let u = core.undo(&hid, NO, None, &|_| {}).unwrap();
+    let u = core.undo(&hid, &NO, None, &|_| {}).unwrap();
     assert_eq!(refused_for(&u), json!(["backupPartial"]));
     assert_same(&before, &fx.snap());
 
+    let shown = to_json(&core.preview_undo(&hid, None, &NO).unwrap());
     let yes = BringBackAnswers {
-        accept_partial: true,
+        accept_partial: vec![shown_partial(&shown)],
         ..NO
     };
-    let pv = to_json(&core.preview_undo(&hid, None, yes).unwrap());
+    let pv = to_json(&core.preview_undo(&hid, None, &yes).unwrap());
     assert_eq!(pv["questions"], json!([]), "{pv}");
-    let u = core.undo(&hid, yes, None, &|_| {}).unwrap();
+    let u = core.undo(&hid, &yes, None, &|_| {}).unwrap();
     assert!(u.refused.is_none(), "{u:?}");
     assert_eq!(u.done, 2, "{u:?}");
     assert!(fx.is_real(2) && fx.is_real(3));
@@ -2307,43 +2391,197 @@ fn a_bring_back_asking_two_questions_names_each_until_both_are_answered() {
             .map(|q| q["kind"].as_str().unwrap().to_string())
             .collect()
     };
-    let pv = to_json(&core.preview_undo(&hid, None, NO).unwrap());
+    let pv = to_json(&core.preview_undo(&hid, None, &NO).unwrap());
     let mut both = kinds(&pv);
     both.sort();
     assert_eq!(both, ["backupPartial", "changedLinks"], "{pv}");
 
     let before = fx.snap();
     let partial_only = BringBackAnswers {
-        accept_partial: true,
+        accept_partial: vec![shown_partial(&pv)],
         ..NO
     };
-    let links_only = BringBackAnswers {
-        accept_changed_links: true,
-        ..NO
-    };
-    let u = core.undo(&hid, NO, None, &|_| {}).unwrap();
+    let links_only = changed_links_for(&[2]);
+    let u = core.undo(&hid, &NO, None, &|_| {}).unwrap();
     let mut named: Vec<String> = serde_json::from_value(refused_for(&u)).unwrap();
     named.sort();
     assert_eq!(named, ["backupPartial", "changedLinks"]);
-    let u = core.undo(&hid, partial_only, None, &|_| {}).unwrap();
+    let u = core.undo(&hid, &partial_only, None, &|_| {}).unwrap();
     assert_eq!(refused_for(&u), json!(["changedLinks"]));
     assert_eq!(
         kinds(&to_json(
-            &core.preview_undo(&hid, None, partial_only).unwrap()
+            &core.preview_undo(&hid, None, &partial_only).unwrap()
         )),
         ["changedLinks"]
     );
-    let u = core.undo(&hid, links_only, None, &|_| {}).unwrap();
+    let u = core.undo(&hid, &links_only, None, &|_| {}).unwrap();
     assert_eq!(refused_for(&u), json!(["backupPartial"]));
     assert_same(&before, &fx.snap());
 
     let all = BringBackAnswers {
-        accept_partial: true,
-        accept_changed_links: true,
+        accept_partial: partial_only.accept_partial.clone(),
+        accept_changed_links: vec![acc(2)],
     };
-    let u = core.undo(&hid, all, None, &|_| {}).unwrap();
+    let u = core.undo(&hid, &all, None, &|_| {}).unwrap();
     assert!(u.refused.is_none(), "{u:?}");
     assert_eq!(u.done, 1, "{u:?}");
     assert!(fx.is_real(2));
     assert_nothing_lost(&before, &fx.snap());
+}
+
+// ---------------------------------------------------------------------------------------
+// Each answer names what it answers (fourth review L4-5)
+
+#[test]
+fn changed_links_answered_for_one_account_while_another_is_asked_is_refused() {
+    let fx = Fx::new(|v| {
+        let one = v.add_account(acc(1));
+        one.add_character("Silvermoon", "Thunderhoof");
+        v.add_account(acc(2));
+        v.add_account(acc(3));
+    });
+    for n in [2, 3] {
+        let target = fx.install.elsewhere().join(format!("Shared {n}"));
+        linkstone_testkit::tree::mkdir(fx.install.guard(), &target);
+        std::fs::write(target.join("Data.lua"), b"-- shared\n").unwrap();
+        linkstone_testkit::tree::junction(fx.install.guard(), &fx.p(n).join("Shared"), &target);
+    }
+    let core = fx.start();
+    let id = fx.id(&core);
+    let r = run(&core, link_req(&id, &[2, 3], Some(1)), 2);
+    let hid = r.history_id.clone().unwrap();
+    for rec in Snapshot::take(&fx.v.linkstone_dir())
+        .entries
+        .keys()
+        .map(|p| fx.v.linkstone_dir().join(p))
+        .filter(|p| p.file_name().is_some_and(|n| n == "links-taken-out.json"))
+    {
+        std::fs::write(&rec, b"{ damaged").unwrap();
+    }
+    // Previewed for WoW2 only; the undo covers both.
+    let pv = to_json(&core.preview_undo(&hid, Some(&[acc(2)]), &NO).unwrap());
+    assert_eq!(
+        pv["questions"],
+        json!([{"kind": "changedLinks", "accountId": acc(2), "reason": "recordDamaged"}])
+    );
+    let before = fx.snap();
+    let u = core
+        .undo(&hid, &changed_links_for(&[2]), None, &|_| {})
+        .unwrap();
+    assert_eq!(refused_for(&u), json!(["changedLinks"]));
+    let asked = to_json(&u.refused.as_ref().unwrap().questions);
+    assert!(
+        asked.as_array().unwrap().contains(
+            &json!({"kind": "changedLinks", "accountId": acc(3), "reason": "recordDamaged"})
+        ),
+        "{asked}"
+    );
+    assert_same(&before, &fx.snap());
+    // Naming both (and one more, ignored) runs it.
+    let u = core
+        .undo(&hid, &changed_links_for(&[2, 3, 9]), None, &|_| {})
+        .unwrap();
+    assert!(u.refused.is_none(), "{u:?}");
+    assert_eq!(u.done, 2, "{u:?}");
+}
+
+#[test]
+fn a_partial_backup_answered_for_other_counts_is_refused() {
+    let fx = Fx::retail();
+    let core = fx.start();
+    let id = fx.id(&core);
+    let hid = first_run(&fx, &core, &id).history_id.unwrap();
+    let in_point = |n: u32, file: &str| {
+        Snapshot::take(&fx.v.linkstone_dir())
+            .entries
+            .keys()
+            .map(|p| fx.v.linkstone_dir().join(p))
+            .find(|p| {
+                p.ends_with(
+                    PathBuf::from("files")
+                        .join("WTF")
+                        .join("Account")
+                        .join(acc(n))
+                        .join("SavedVariables")
+                        .join(file),
+                )
+            })
+            .unwrap()
+    };
+    // WoW2's restore point lost one file; previewed for WoW2 alone.
+    move_away(&fx, &in_point(2, "Details.lua"), "gone-2");
+    let shown = to_json(&core.preview_undo(&hid, Some(&[acc(2)]), &NO).unwrap());
+    let counts = shown_partial(&shown);
+    // Afterwards WoW3's lost two; the undo covers both accounts.
+    move_away(&fx, &in_point(3, "Details.lua"), "gone-3a");
+    move_away(&fx, &in_point(3, "WeakAuras.lua"), "gone-3b");
+    let answered = BringBackAnswers {
+        accept_partial: vec![counts],
+        ..NO
+    };
+    let before = fx.snap();
+    let u = core.undo(&hid, &answered, None, &|_| {}).unwrap();
+    assert_eq!(refused_for(&u), json!(["backupPartial"]));
+    let asked: Vec<PartialCounts> = to_json(&u.refused.as_ref().unwrap().questions)
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|q| q["kind"] == "backupPartial")
+        .map(|q| PartialCounts {
+            have: q["have"].as_u64().unwrap(),
+            total: q["total"].as_u64().unwrap(),
+        })
+        .collect();
+    assert!(asked.iter().any(|c| *c != counts), "{asked:?}");
+    assert_same(&before, &fx.snap());
+    // Every count asked now, named: it runs.
+    let u = core
+        .undo(
+            &hid,
+            &BringBackAnswers {
+                accept_partial: asked,
+                ..NO
+            },
+            None,
+            &|_| {},
+        )
+        .unwrap();
+    assert!(u.refused.is_none(), "{u:?}");
+    assert_eq!(u.done, 2, "{u:?}");
+    assert_nothing_lost(&before, &fx.snap());
+}
+
+fn move_away(fx: &Fx, from: &std::path::Path, name: &str) {
+    use linkstone_core::platform::Fs;
+    let g = fx.install.guard();
+    let away = fx.install.elsewhere().join(name);
+    Native::default()
+        .move_exclusive(&g.check(from), &g.check(&away))
+        .unwrap();
+}
+
+#[test]
+fn replace_shared_answered_for_another_account_is_refused() {
+    let fx = Fx::new(|v| {
+        let one = v.add_account(acc(1));
+        one.add_character("Silvermoon", "Thunderhoof");
+        let two = v.add_account(acc(2));
+        two.add_character("Silvermoon", "Embervale");
+        v.shared_account(acc(3), &two);
+    });
+    let core = fx.start();
+    let id = fx.id(&core);
+    // The links lead to WoW2; the answer names WoW3.
+    let mut r = link_req(&id, &[2, 3], Some(1));
+    r.replace_shared = Some(acc(3));
+    let plan = core.build_plan(r).unwrap();
+    assert_eq!(
+        to_json(&plan.questions),
+        json!([{"kind": "othersUseAnotherMain", "accountId": acc(2), "count": 1}])
+    );
+    let before = fx.snap();
+    let res = apply(&core, &plan);
+    assert_eq!(refused_for(&res), json!(["othersUseAnotherMain"]));
+    assert_same(&before, &fx.snap());
+    assert!(fx.linked_to(3, 2));
 }

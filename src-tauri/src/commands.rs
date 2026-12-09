@@ -19,12 +19,31 @@ use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
 
 use crate::core::{AppCore, BringBackAnswers};
+use crate::wire::PartialCounts;
 use crate::wire::{
     AppInfo, ApplyResult, BackupResult, BuildPlanRequest, HistoryResult, PickFolderResult,
     PickOutcome, Plan, ProgressEvent, RecoveryReport, Settings, SystemPage, UiError, UndoPreview,
 };
 
 type Res<T> = Result<T, UiError>;
+
+/// One value or a list of them (`acceptPartial`: the counts of the one `backupPartial`
+/// shown, or of each when restore points of several accounts are partly missing).
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+pub enum OneOrMany<T> {
+    One(T),
+    Many(Vec<T>),
+}
+
+impl<T> OneOrMany<T> {
+    pub fn into_vec(self) -> Vec<T> {
+        match self {
+            OneOrMany::One(x) => vec![x],
+            OneOrMany::Many(v) => v,
+        }
+    }
+}
 type Core<'a> = State<'a, Arc<AppCore>>;
 
 /// Runs `f` on a blocking thread with the core.
@@ -254,45 +273,48 @@ pub async fn cancel_waiting(core: Core<'_>, plan_id: String) -> Res<()> {
 
 #[tauri::command]
 /// `accounts`: only these accounts (absent: every account the entry changed).
-/// `acceptPartial`, `acceptChangedLinks` (absent: false): the answers given so far; the
-/// preview's `questions` are those still open with them.
+/// `acceptPartial` (the counts of the `backupPartial` shown, or a list of each) and `acceptChangedLinks` (the accounts shown): the
+/// answers given so far, each taken only if it matches what is asked now; the preview's
+/// `questions` are those still open.
 pub async fn preview_undo(
     core: Core<'_>,
     history_id: String,
     accounts: Option<Vec<String>>,
-    accept_partial: Option<bool>,
-    accept_changed_links: Option<bool>,
+    accept_partial: Option<OneOrMany<PartialCounts>>,
+    accept_changed_links: Option<Vec<String>>,
 ) -> Res<UndoPreview> {
     let answers = BringBackAnswers {
-        accept_partial: accept_partial.unwrap_or(false),
-        accept_changed_links: accept_changed_links.unwrap_or(false),
+        accept_partial: accept_partial.map(OneOrMany::into_vec).unwrap_or_default(),
+        accept_changed_links: accept_changed_links.unwrap_or_default(),
     };
     blocking(core, move |c| {
-        c.preview_undo(&history_id, accounts.as_deref(), answers)
+        c.preview_undo(&history_id, accounts.as_deref(), &answers)
     })
     .await
 }
 
 #[tauri::command]
 /// `accounts`: only these accounts (absent: every account the entry changed).
-/// `acceptChangedLinks` (absent: false) answers `changedLinks`, `acceptPartial`
-/// `backupPartial`; unanswered, the bring back is refused with `questionsUnanswered`.
+/// `acceptPartial` answers `backupPartial` when it lists the counts of every one asked; `acceptChangedLinks`
+/// answers `changedLinks` when it names every account asked about. Absent: unanswered.
+/// While a blocking question is open (or was answered for something else), the bring
+/// back is refused with `questionsUnanswered` and the questions asked now.
 pub async fn undo(
     core: Core<'_>,
     history_id: String,
-    accept_partial: bool,
-    accept_changed_links: Option<bool>,
     accounts: Option<Vec<String>>,
+    accept_partial: Option<OneOrMany<PartialCounts>>,
+    accept_changed_links: Option<Vec<String>>,
     on_progress: Channel<ProgressEvent>,
 ) -> Res<ApplyResult> {
     let answers = BringBackAnswers {
-        accept_partial,
-        accept_changed_links: accept_changed_links.unwrap_or(false),
+        accept_partial: accept_partial.map(OneOrMany::into_vec).unwrap_or_default(),
+        accept_changed_links: accept_changed_links.unwrap_or_default(),
     };
     blocking(core, move |c| {
         c.undo(
             &history_id,
-            answers,
+            &answers,
             accounts.as_deref(),
             &forward(on_progress),
         )

@@ -10,7 +10,7 @@
 mod backup;
 mod changes;
 
-pub use changes::BringBackAnswers;
+pub use changes::{BringBackAnswers, bring_back_answers, replace_shared_taken, request_answers};
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -89,6 +89,9 @@ pub struct AppCore {
     writing: Mutex<()>,
     /// Plans built for review, by plan id, until applied or the app closes.
     plans: Mutex<HashMap<String, changes::CachedPlan>>,
+    /// Plan ids replaced by a rebuild (after "something changed on disk"), each with the
+    /// id that replaced it. Never applied again.
+    dead_plans: Mutex<HashMap<String, String>>,
     /// Bytes the last plan for each version needs, for the space blocker.
     last_need: Mutex<HashMap<String, u64>>,
     /// Start-up recovery: whether it ran, and the versions it has cleared for changes.
@@ -201,6 +204,7 @@ impl AppCore {
             write_platform,
             writing: Mutex::new(()),
             plans: Mutex::new(HashMap::new()),
+            dead_plans: Mutex::new(HashMap::new()),
             last_need: Mutex::new(HashMap::new()),
             recovery: Mutex::new(changes::RecoveryState::default()),
             running: Mutex::new(None),

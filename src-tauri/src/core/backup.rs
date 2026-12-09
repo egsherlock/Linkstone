@@ -40,7 +40,7 @@ pub fn blocker_error(b: &Blocker, destination: &Path) -> UiError {
         Blocker::GameRunning => named(ErrorCode::GameRunning, "the game is running"),
         Blocker::NotEnoughSpace { needed, free } => {
             let mut e = named(ErrorCode::NotEnoughSpace, "not enough free space");
-            e.drive = Some(drive_of(destination));
+            e.drive = Some(drive_of(destination).into());
             e.needed_bytes = Some(*needed);
             e.free_bytes = Some(*free);
             e

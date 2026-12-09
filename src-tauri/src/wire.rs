@@ -47,8 +47,9 @@ pub enum ErrorCode {
     /// Bring back of something done before a later change of main: refused. "Change the
     /// main back first."
     MainChangedSince,
-    /// `apply_plan`: something on disk changed since the plan was reviewed. Nothing was
-    /// changed; build the plan again and show it.
+    /// `apply_plan`: something on disk changed since the plan was reviewed, or the id is
+    /// not (or no longer) a plan the interface was shown. Nothing was changed; show
+    /// `plan` (a new id) when present, else build the plan again.
     PlanChanged,
     /// `backup_everything`: the chosen folder is the game folder or inside it.
     DestinationInsideGame,
@@ -88,19 +89,20 @@ pub enum QuestionKind {
     BackupPartial,
 }
 
-/// A rejected command. `detail` is for "Copy report" only.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+/// A rejected command. `detail` is for "Copy report" only. (The optional parts are boxed
+/// to keep it small: it is every command's error type.)
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct UiError {
     pub code: ErrorCode,
     /// fileInUse: the program holding the file, when known.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub program: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional, as = "Option<String>")]
+    pub program: Option<Box<str>>,
     /// notEnoughSpace: the drive and the sizes.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub drive: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional, as = "Option<String>")]
+    pub drive: Option<Box<str>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional, type = "number")]
     pub needed_bytes: Option<u64>,
@@ -113,10 +115,19 @@ pub struct UiError {
     pub detail: Option<String>,
     /// questionsUnanswered: the kinds still to answer, each once.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    /// (Boxed to keep `UiError` small: it is every command's error type.)
-    #[ts(as = "Option<Vec<QuestionKind>>")]
+    #[ts(optional, as = "Option<Vec<QuestionKind>>")]
     pub unanswered: Option<Box<Vec<QuestionKind>>>,
+    /// questionsUnanswered from `undo`: every question the bring back asks now, as
+    /// `preview_undo` would list them, so the interface can ask again at once.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional, as = "Option<Vec<PlanQuestion>>")]
+    pub questions: Option<Box<Vec<PlanQuestion>>>,
+    /// planChanged from `apply_plan`: the plan built again from the same request on
+    /// today's disk, under a new id, to review before it can be applied. Absent when the
+    /// id was never issued (or the rebuild failed): build the plan again.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional, as = "Option<Plan>")]
+    pub plan: Option<Box<Plan>>,
 }
 
 impl UiError {
@@ -129,6 +140,8 @@ impl UiError {
             free_bytes: None,
             detail: Some(detail.into()),
             unanswered: None,
+            questions: None,
+            plan: None,
         }
     }
     pub fn unknown(detail: impl Into<String>) -> Self {
@@ -532,9 +545,12 @@ pub struct BuildPlanRequest {
     #[ts(as = "VersionIdTs")]
     pub version_id: String,
     pub kind: PlanKind,
-    /// link: the accounts the user has switched on.
+    /// link: the accounts the user has switched on. (Absent: none.)
+    #[serde(default)]
     #[ts(as = "Vec<AccountIdTs>")]
     pub include: Vec<String>,
+    /// The Link switches. (Absent: their defaults.)
+    #[serde(default)]
     pub link: LinkSet,
     /// link: the main the user picked on "Which account is your main?".
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -548,10 +564,12 @@ pub struct BuildPlanRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional, inline)]
     pub winner: Option<Winner>,
-    /// Read-only files the user chose to leave as they are.
+    /// Answers to `replaceReadOnly`: the read-only files the user agreed to replace.
+    /// Every read-only file not listed is left as it is, and its question stays in the
+    /// plan, so absent and empty both mean "leave them all".
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional, as = "Option<Vec<AccountIdTs>>")]
-    pub skip_read_only: Option<Vec<String>>,
+    #[ts(optional)]
+    pub replace_read_only: Option<Vec<ReadOnlyFile>>,
     /// "Let Linkstone manage this": accounts whose other tool's link Linkstone replaces.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional, as = "Option<Vec<AccountIdTs>>")]
@@ -561,11 +579,32 @@ pub struct BuildPlanRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub copy_reset_main: Option<Vec<LinkThing>>,
-    /// Answer to `othersUseAnotherMain` (link, repair): make the chosen main the shared
-    /// settings anyway; the account the links led to keeps its folder in a restore point.
+    /// Answer to `othersUseAnotherMain` (link, repair): the account the question named
+    /// (whose settings the existing links lead to). The chosen main's become the shared
+    /// ones and that account's folder is kept in a restore point. Taken only while the
+    /// question names exactly this account; otherwise the question stays and `apply_plan`
+    /// refuses with `questionsUnanswered`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub replace_shared: Option<bool>,
+    #[ts(optional, as = "Option<AccountIdTs>")]
+    pub replace_shared: Option<String>,
+}
+
+/// One read-only file: the account and the thing (keybinds, macros, HUD layout).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ReadOnlyFile {
+    #[ts(as = "AccountIdTs")]
+    pub account_id: String,
+    pub thing: LinkThing,
+}
+
+/// The answer to `backupPartial`: the counts the user was shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct PartialCounts {
+    #[ts(type = "number")]
+    pub have: u64,
+    #[ts(type = "number")]
+    pub total: u64,
 }
 
 // `rename_all_fields`: every field is camelCase (`accountId`, `osError`, `onMain`).
@@ -797,23 +836,25 @@ pub enum PlanQuestion {
     },
     /// Blocking. With no history naming a main, existing links lead to `accountId`'s
     /// addon settings (`count` accounts use them), not the chosen main's. Answered by
-    /// `replaceShared: true`: the chosen main's become the shared ones and `accountId`'s
-    /// folder is kept in a restore point. Raised by link and repair plans.
+    /// `replaceShared: accountId`: the chosen main's become the shared ones and
+    /// `accountId`'s folder is kept in a restore point. Raised by link and repair plans.
     OthersUseAnotherMain {
         #[ts(as = "AccountIdTs")]
         account_id: String,
         count: u32,
     },
     /// Blocking. Bring back: the links taken out of `accountId`'s backup cannot be put
-    /// back exactly as recorded (`reason`). Answered by `acceptChangedLinks: true` on
-    /// `preview_undo` / `undo`. Each account and reason at most once.
+    /// back exactly as recorded (`reason`). Answered by naming `accountId` in
+    /// `acceptChangedLinks` on `preview_undo` / `undo` (every account asked about must be
+    /// named). Each account and reason at most once.
     ChangedLinks {
         #[ts(as = "AccountIdTs")]
         account_id: String,
         reason: ChangedLinksReason,
     },
     /// Blocking. Bring back: only `have` of the restore point's `total` items are left.
-    /// Answered by `acceptPartial: true` on `undo` (what is there comes back).
+    /// Answered by listing `{ have, total }` in `acceptPartial` on `undo` (what is there
+    /// comes back); every such question asked must be listed.
     BackupPartial {
         #[ts(type = "number")]
         have: u64,
