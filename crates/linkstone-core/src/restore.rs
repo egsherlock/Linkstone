@@ -392,7 +392,11 @@ impl Store {
         for c in parents {
             let Component::Normal(name) = c else {
                 return Err(CoreError::Unexpected {
-                    what: format!("restore item path is not plain: {}", original.display()),
+                    // R6-2: the masked form; this reaches error details.
+                    what: format!(
+                        "restore item path is not plain: {}",
+                        crate::model::short_path(original)
+                    ),
                 });
             };
             dir.push(name);

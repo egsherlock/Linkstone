@@ -36,7 +36,8 @@ use crate::backups;
 use crate::guard::{ReadOnlyFs, ReadOnlyLinks, ScopedFs};
 use crate::history;
 use crate::wire::{
-    AppInfo, HistoryResult, PickFolderResult, PickOutcome, PlatformName, Settings, UiError,
+    AppInfo, ErrorCode, HistoryResult, PickFolderResult, PickOutcome, PlatformName, Settings,
+    UiError,
 };
 
 /// How the core is put together. The app builds one from the real machine; tests build
@@ -149,6 +150,20 @@ fn effective_hidden(
     }
 }
 
+/// R6-5: a folder about to be handed to the opener ("Show in File Explorer") must be a
+/// plain folder now, inspected without following links. A file there would be opened in
+/// its default program, a link would lead elsewhere: both, and nothing at all, are
+/// refused as `backupMissing`.
+fn plain_folder(platform: &Platform, path: PathBuf) -> Result<PathBuf, UiError> {
+    match platform.links.inspect(&path) {
+        Ok(linkstone_core::platform::Node::Directory { .. }) => Ok(path),
+        _ => Err(UiError::new(
+            ErrorCode::BackupMissing,
+            "the folder is not there any more",
+        )),
+    }
+}
+
 /// Names no account: an account's id is its folder name, the Battle.net account number,
 /// and details reach "Copy report" (AP-06).
 fn no_account(_id: &str) -> UiError {
@@ -169,7 +184,7 @@ impl AppCore {
         if !matches!(load_state, LoadState::Ok | LoadState::Missing) {
             log::warn!("preferences: {load_state:?}");
         }
-        let mut app = app_prefs::load(&prefs_fs, &config.app_dir);
+        let (mut app, loaded) = app_prefs::load(&prefs_fs, &config.app_dir);
         let mut prefs = prefs;
         // Answered questions used to live in app-settings.json; they belong to the
         // detection crate's preferences now, which the evaluation reads.
@@ -179,11 +194,14 @@ impl AppCore {
         // N3-8: Linkstone's own preferences are never read or written through a link. A
         // link at either file or at the folder: start with defaults, change nothing, and
         // say the preferences cannot be saved.
+        // R6-11: a damaged or too large app-settings.json that could not be kept aside is
+        // never written over: nothing is saved this session, as for a link.
         let prefs_locked =
             settings::own_place_is_link(&prefs_fs, &config.app_dir, settings::FILE_NAME)
-                || settings::own_place_is_link(&prefs_fs, &config.app_dir, app_prefs::FILE_NAME);
+                || settings::own_place_is_link(&prefs_fs, &config.app_dir, app_prefs::FILE_NAME)
+                || loaded == app_prefs::Loaded::KeepAsIs;
         if prefs_locked {
-            log::warn!("the preferences are a link: not read, not written");
+            log::warn!("the preferences are a link or could not be kept: not read, not written");
             app = AppPrefs::default();
         }
         let prefs = if prefs_locked {
@@ -295,11 +313,13 @@ impl AppCore {
             .fs
             .file_info(&full)
             .is_ok_and(|i| i.is_dir && !i.is_link);
-        Ok(if is_dir {
+        let folder = if is_dir {
             full
         } else {
             full.parent().map(Path::to_path_buf).unwrap_or(full)
-        })
+        };
+        // R6-5: only a plain folder reaches the opener.
+        plain_folder(&self.platform, folder)
     }
 
     /// The close guard (the window asks it before closing).
@@ -808,19 +828,22 @@ impl AppCore {
         self.with_version(version_id, |v| Ok(v.path.clone()))
     }
 
-    /// The restore point folder of a history entry, for "Show in File Explorer".
+    /// The restore point folder of a history entry, for "Show in File Explorer". Only a
+    /// plain folder is returned (R6-5): see [`plain_folder`].
     pub fn restore_point_folder(&self, history_id: &str) -> Result<PathBuf, UiError> {
         if let Some(folder) = self.backup_folder(history_id) {
-            return Ok(folder);
+            return folder;
         }
         let scan = self.current_scan();
         let (prefs, app) = self.snapshot();
-        scan.versions()
+        let found = scan
+            .versions()
             .find_map(|v| {
                 let input = self.input_for(v, &prefs, &app, None).0;
                 history::restore_point_path(&self.platform, &input, history_id)
             })
-            .ok_or_else(|| UiError::unknown(format!("no restore point for {history_id}")))
+            .ok_or_else(|| UiError::unknown(format!("no restore point for {history_id}")))?;
+        plain_folder(&self.platform, found)
     }
 
     // -----------------------------------------------------------------------------------

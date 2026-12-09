@@ -119,7 +119,9 @@ pub enum Blocker {
     DestinationNotAPlainFolder,
     /// The destination is the version folder, the game folder, or inside either.
     DestinationInsideGame,
-    /// The destination folder has the read-only attribute.
+    /// The destination folder cannot be written to: read-only on macOS and Linux (never
+    /// raised on Windows, where the attribute on a folder does not stop writes; see
+    /// [`READ_ONLY_FOLDER_REFUSES`]).
     DestinationReadOnly,
     /// The destination could not be read.
     DestinationUnreadable,
@@ -382,6 +384,16 @@ pub fn plan(parts: &Parts<'_>, request: &Request) -> BackupPlan {
     p
 }
 
+/// Whether a destination folder that reads as read-only is refused (R6-14).
+///
+/// - Windows: no. The read-only attribute on a folder does not stop files being written
+///   into it (Explorer uses it to mark folders it customises: Documents, Desktop and
+///   other shell folders commonly carry it). A folder that really cannot be written to
+///   fails when the backup folder is made, and that is reported then.
+/// - macOS and Linux: yes. There the platform's read-only means the folder's write bits
+///   are cleared or it is Locked (`uchg`, `uappnd`): files cannot be made in it.
+pub const READ_ONLY_FOLDER_REFUSES: bool = !cfg!(windows);
+
 fn plain_absolute(p: &Path) -> bool {
     p.is_absolute()
         && p.components()
@@ -403,7 +415,7 @@ fn destination_blockers(
     }
     match parts.links.inspect(dest) {
         Ok(Node::Directory { attributes, .. }) => {
-            if attributes.read_only {
+            if attributes.read_only && READ_ONLY_FOLDER_REFUSES {
                 out.push(Blocker::DestinationReadOnly);
             }
         }
@@ -721,8 +733,12 @@ impl Writer<'_, '_> {
         rel: &Path,
         e: &PlatformError,
     ) -> Result<(), Stop> {
+        // R6-6: a name already taken means the file there is not this run's (the copy
+        // creates only a new file): never claimed in the ledger, never removed.
         let partial = match self.parts.links.inspect(dst) {
-            Ok(Node::File { identity, .. }) => Some(identity),
+            Ok(Node::File { identity, .. }) if e.kind != PlatformErrorKind::AlreadyExists => {
+                Some(identity)
+            }
             _ => None,
         };
         let reason = match e.kind {
@@ -976,8 +992,13 @@ fn finish(
                 }
             }
             Err(e) => {
-                // A write that failed part-way can leave the new file behind.
-                if let Ok(Node::File { identity, .. }) = w.parts.links.inspect(&abs) {
+                // A write that failed part-way can leave the new file behind. Not when the
+                // name was already taken (R6-6): then the file there is not this run's
+                // (`write_new_file` creates only a new file), and the ledger must never
+                // claim it, or removing the backup one day would remove it.
+                if e.kind != PlatformErrorKind::AlreadyExists
+                    && let Ok(Node::File { identity, .. }) = w.parts.links.inspect(&abs)
+                {
                     w.outcome.ledger.partial(rel, identity);
                 }
                 return Err(platform_stop("the manifest could not be written", &e));

@@ -77,6 +77,18 @@ fn real_core(app_dir: PathBuf, version: String, webview_version: Option<String>)
     })
 }
 
+/// R6-3: a close asked a running backup to stop. The backup's end closes the app
+/// ([`close_guard::Signal::CloseNow`]); this makes sure it closes even if the backup does
+/// not stop in time, so the person is never trapped.
+fn close_after_backup_wait(handle: tauri::AppHandle) {
+    log::info!("close asked: the running backup stops and is recorded first");
+    std::thread::spawn(move || {
+        std::thread::sleep(close_guard::BACKUP_STOP_WAIT);
+        log::warn!("the backup did not stop in time; closing anyway");
+        handle.exit(0);
+    });
+}
+
 /// Starts the app. Returns when the window has closed.
 pub fn run() {
     // `--check` is the sign-in check of the update notice (ARCHITECTURE 6.8). The
@@ -168,16 +180,26 @@ pub fn run() {
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event
                 && let Some(core) = window.try_state::<Arc<AppCore>>()
-                && core.close_guard().request_close() == close_guard::Decision::Hold
             {
-                api.prevent_close();
-                log::info!("close held: a change is running");
-                let _ = window.emit(
-                    close_guard::CLOSE_HELD_EVENT,
-                    close_guard::CloseHeld {
-                        closes_when_done: true,
-                    },
-                );
+                match core.close_guard().request_close() {
+                    close_guard::Decision::Allow => {}
+                    close_guard::Decision::Hold => {
+                        api.prevent_close();
+                        log::info!("close held: a change is running");
+                        let _ = window.emit(
+                            close_guard::CLOSE_HELD_EVENT,
+                            close_guard::CloseHeld {
+                                closes_when_done: true,
+                            },
+                        );
+                    }
+                    // R6-3: the backup stops between files and is recorded, then the app
+                    // closes; whatever happens, it closes after a few seconds.
+                    close_guard::Decision::StopBackup => {
+                        api.prevent_close();
+                        close_after_backup_wait(window.app_handle().clone());
+                    }
+                }
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -225,15 +247,23 @@ pub fn run() {
             if let tauri::RunEvent::ExitRequested { api, code, .. } = event
                 && code.is_none()
                 && let Some(core) = handle.try_state::<Arc<AppCore>>()
-                && core.close_guard().request_close() == close_guard::Decision::Hold
             {
-                api.prevent_exit();
-                let _ = handle.emit(
-                    close_guard::CLOSE_HELD_EVENT,
-                    close_guard::CloseHeld {
-                        closes_when_done: true,
-                    },
-                );
+                match core.close_guard().request_close() {
+                    close_guard::Decision::Allow => {}
+                    close_guard::Decision::Hold => {
+                        api.prevent_exit();
+                        let _ = handle.emit(
+                            close_guard::CLOSE_HELD_EVENT,
+                            close_guard::CloseHeld {
+                                closes_when_done: true,
+                            },
+                        );
+                    }
+                    close_guard::Decision::StopBackup => {
+                        api.prevent_exit();
+                        close_after_backup_wait(handle.clone());
+                    }
+                }
             }
         }),
         Err(e) => log::error!("Linkstone stopped: {e}"),

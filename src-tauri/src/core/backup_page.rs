@@ -70,7 +70,7 @@ impl AppCore {
     }
 
     /// Checks a folder for backups. Refused (BK-02, BK-03): not a plain absolute folder,
-    /// a link (BK-04), read-only, unreadable, the game or inside any game or version
+    /// a link (BK-04), read-only (macOS and Linux only, R6-14), unreadable, the game or inside any game or version
     /// folder, or inside Linkstone's own data folder. A chosen folder that is not there is
     /// `missing` (BK-01); the default one, not there yet, is fine when its parent is a plain
     /// folder (the first backup makes it). Warned, never refused: cloud-synced, removable,
@@ -92,7 +92,10 @@ impl AppCore {
         let links = self.platform.links.as_ref();
         let exists = match links.inspect(path) {
             Ok(Node::Directory { attributes, .. }) => {
-                if attributes.read_only {
+                // R6-14: only where read-only means not writable (macOS and Linux). On
+                // Windows the attribute on a folder does not stop writes (Documents and
+                // Desktop commonly carry it); a real failure is reported when it happens.
+                if attributes.read_only && backup::READ_ONLY_FOLDER_REFUSES {
                     return refusal(ErrorCode::DestinationNotUsable, "readOnly");
                 }
                 true

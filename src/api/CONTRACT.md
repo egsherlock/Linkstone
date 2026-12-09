@@ -263,14 +263,18 @@ there is no need to slow anything down.
 | `refused` | `UiError?` | Refused before any account changed. |
 | `cancelled` | boolean? | `cancel_waiting` was called; nothing changed. |
 | `notes` | `FinishNote[]` | `mainHasNoMacros`, `{kind:'mainFileEmpty', thing}`, `{kind:'characterKeybinds', count}`, `{kind:'keybindsBroughtBack', accountId}`, `{kind:'linkNotRecreated', accountId}`. |
-| `nextVersion` | `VersionId` or null | `link` runs: the next version by the first-run rule (not a test version, two or more played accounts, newest played) that is not linked and not put off. For "Next: Forever". |
+| `nextVersion` | `VersionId` or null | `link` runs: the next version by the first-run rule (not a test version, not an old install, not hidden, two or more played accounts, newest played) that is not linked and not put off. For "Next: Forever". |
 | `attention` | `Attention[]?` | States the run met that matched nothing; the version is look-only until a person has looked. Omitted when none. |
 | `mainFolderChanged` | `true?` | The main's addon settings folder changed during the run: the account being changed was put back and the run stopped (the rest were not started). Omitted otherwise. |
 
 `Attention`: `id` (for `reveal_attention`), `kind` (`{kind:'settingsInTwoPlaces'}`, `{kind:'copiedFile', file}`,
 `{kind:'unexpectedTempItem'}`, `{kind:'oldLinkGone'}`, `{kind:'changed'}`, `{kind:'other',
 name}`), `accountId?`, `path` and `other?` (relative to the version folder), `nothingLost`,
-`help` (a plain step a person can take). Nothing in these states was deleted.
+`help` (a plain step a person can take). Nothing in these states was deleted. `help`,
+`path` and `other` hold the real folder names (the account folder is the Battle.net
+account number), so a person can find the place by hand: for the screen only. Anything
+copied into "Copy report" must leave them out or mask them; error details and recovery's
+`needsAttention` lines carry the same step with those names as `*`.
 
 `UiError`: `code` (`fileInUse`, `accessDenied`, `programFilesNoPermission`,
 `ransomwareProtection`, `notEnoughSpace`, `gameRunning`, `otherWindow`, `busy`, `unknown`,
@@ -452,16 +456,16 @@ and `cancel_backup` are unchanged apart from the optional fields below.
 | Command | Request | Response | Notes |
 |---|---|---|---|
 | `backups_overview` | none | `BackupsOverview` | The Backups page. Reads only (each listed backup's folder is looked at and its manifest read). |
-| `back_up_now` | `{ versionIds?: VersionId[], onProgress }` | `BackUpNowResult` | Every version not hidden when `versionIds` is absent (an old install that is shown is included; hidden versions are left out); a list given is honoured as it is. Into the backup folder, no picker, one `setId`. Progress as `backupProgress` with `versionId`. `cancel_backup` stops it between files; versions not reached have `notStarted`. Rejected as a whole with `busy`, `destinationNotUsable` (detail `notChosen`, `missing`, `isLink`, `insideAppData`, `notAPlainFolder`, `readOnly`, `unreadable`) or `destinationInsideGame`; a version that cannot be backed up (`gameRunning`, `nothingToBackUp`, `notEnoughSpace`) has its own `error` and the others still run. The default folder is made by the first backup that needs it. |
+| `back_up_now` | `{ versionIds?: VersionId[], onProgress }` | `BackUpNowResult` | Every version not hidden when `versionIds` is absent (an old install that is shown is included; hidden versions are left out); a list given is honoured as it is. Into the backup folder, no picker, one `setId`. Progress as `backupProgress` with `versionId`. `cancel_backup` stops it between files; versions not reached have `notStarted`. Closing the app while it copies stops it the same way (it is recorded, then the app closes; no close-held event). Rejected as a whole with `busy`, `nothingToBackUp` (detail `noVersions`: no version to back up, every one hidden or none found), `unknown` (a `versionIds` entry that is not a version found), `destinationNotUsable` (detail `notChosen`, `missing`, `isLink`, `insideAppData`, `notAPlainFolder`, `readOnly` (macOS and Linux only: on Windows a folder's read-only attribute is not refused), `unreadable`; when the default folder could not be made the detail starts `missing:` and goes on with the reason) or `destinationInsideGame`; a version that cannot be backed up (`gameRunning`, `nothingToBackUp`, `notEnoughSpace`) has its own `error` and the others still run. The default folder is made by the first backup that needs it. |
 | `set_backup_settings` | `{ settings: BackupSettingsChange }` | `BackupsOverview` | Stores `beforeChange`, `scheduled`, `howOften`, `keep` (3, 5 or 10; anything else is rejected `unknown`). Nothing acts on them yet; lowering `keep` removes nothing. |
 | `change_backup_folder` | none | `BackupFolderChange` | The core opens the folder picker itself. Cancelled: `changed: false`. Refused with `destinationInsideGame` or `destinationNotUsable` (details as above). Backups already made are never moved or touched. |
-| `reveal_backup_folder` | none | none | "Show in File Explorer" for the backup folder; `destinationNotUsable` (`missing`, `notChosen`) when it is not there. One backup's folder: `open_restore_point` with its `backupId`. |
+| `reveal_backup_folder` | none | none | "Show in File Explorer" for the backup folder; `destinationNotUsable` (`missing`, `notChosen`) when it is not there. One backup's folder: `open_restore_point` with its `backupId`, refused `backupMissing` when what is at its recorded path is not a plain folder (a file or a link is never opened). |
 
 | Where | Addition | Meaning |
 |---|---|---|
 | `BackupsOverview` | `{ settings: BackupSettings, folder: BackupFolderView, record: BackupRecordState, lastSet?: BackupSet, sets: BackupSet[], elsewhere: BackupSet[], background: { on, registered }, nextDue?, overdue?, running? }` | `sets`: in the backup folder now; `elsewhere`: in other folders (a folder used before, "Back up everything now"); both newest first. `background` is always `{ on: false, registered: false }`; `nextDue`, `overdue`, `running` are always absent in this build. |
 | `BackupSettings` | `{ beforeChange, scheduled, howOften: "daily" \| "twiceWeekly" \| "weekly", keep: 3 \| 5 \| 10, folder?: string, background }` | Defaults `true`, `false`, `weekly`, `5`, none (the default folder), `false`. Kept apart from `Settings`: `set_settings` never changes them. Only `folder` is acted on. |
-| `BackupFolderView` | `{ path?, state: "ok" \| "missing" \| "notUsable" \| "notChosen", isDefault, willBeMade?, refused?, bytesUsed?, freeBytes?, warnings: BackupFolderWarning[] }` | The default is "Linkstone backups" in the person's user folder; `willBeMade` until the first backup makes it. `refused` (with `notUsable`): `insideGame`, `insideAppData`, `isLink`, `notAPlainFolder`, `readOnly`, `unreadable`. `bytesUsed`: the backups recorded there that are still there. |
+| `BackupFolderView` | `{ path?, state: "ok" \| "missing" \| "notUsable" \| "notChosen", isDefault, willBeMade?, refused?, bytesUsed?, freeBytes?, warnings: BackupFolderWarning[] }` | The default is "Linkstone backups" in the person's user folder; `willBeMade` until the first backup makes it. `refused` (with `notUsable`): `insideGame`, `insideAppData`, `isLink`, `notAPlainFolder`, `readOnly` (macOS and Linux only), `unreadable`, `missing` (the default folder's parent, the user folder, is not a plain folder). `bytesUsed`: the backups recorded there that are still there. |
 | `BackupFolderWarning` | `{ kind: "cloudSynced", service? } \| { kind: "removable" } \| { kind: "network" } \| { kind: "sameDriveAsGame" }` | Said, never refused. |
 | `BackupSet` | `{ setId, when, reason, versions: BackupSetVersion[] }` | Versions backed up by one press. Older records each make a set of their own. |
 | `BackupSetVersion` | `{ backupId, versionId, label?, when, bytes, files, state: BackupSetState, reason, first?, gameStarted? }` | `state`: `{ kind: "ok" } \| { kind: "missing" } \| { kind: "unfinished", have, total } \| { kind: "damaged" }` (manifest missing, or not the one written). |

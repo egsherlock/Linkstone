@@ -164,37 +164,10 @@ impl Store {
     }
 }
 
-fn stamp(now: jiff::Timestamp) -> String {
-    let digits: String = now
-        .to_string()
-        .chars()
-        .filter(char::is_ascii_digit)
-        .collect();
-    format!("{}-{}", &digits[..8], &digits[8..14])
-}
-
 /// Moves an unreadable record file aside as `backups.json.<stamp>.damaged`, never
 /// replacing anything. Its contents are kept exactly; nothing is deleted.
 fn set_aside(fs: &dyn Fs, dir: &Path, now: jiff::Timestamp) -> Result<(), PlatformError> {
-    let s = stamp(now);
-    for n in 0..100u32 {
-        let name = if n == 0 {
-            format!("{FILE_NAME}.{s}.damaged")
-        } else {
-            format!("{FILE_NAME}.{s}-{n}.damaged")
-        };
-        match fs.move_exclusive(&dir.join(FILE_NAME), &dir.join(name)) {
-            Ok(()) => return Ok(()),
-            Err(e) if e.kind == PlatformErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(e),
-        }
-    }
-    Err(PlatformError::new(
-        "set_aside",
-        Some(dir),
-        PlatformErrorKind::AlreadyExists,
-        None,
-    ))
+    app_prefs::set_aside(fs, dir, FILE_NAME, now)
 }
 
 /// Any ledger file at all: backups had been recorded here.

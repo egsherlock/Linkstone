@@ -129,6 +129,9 @@ pub struct AppPrefs {
 pub struct StoredBackupSettings {
     pub before_change: bool,
     pub scheduled: bool,
+    /// A value this build does not know (written by a newer Linkstone) reads as the
+    /// default rather than failing the whole file (R6-11).
+    #[serde(deserialize_with = "how_often_or_default")]
     pub how_often: HowOften,
     /// 3, 5 or 10; anything else reads as 5.
     pub keep: u8,
@@ -148,6 +151,11 @@ impl Default for StoredBackupSettings {
             background: false,
         }
     }
+}
+
+fn how_often_or_default<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HowOften, D::Error> {
+    let v = serde_json::Value::deserialize(d)?;
+    Ok(serde_json::from_value(v).unwrap_or(StoredBackupSettings::default().how_often))
 }
 
 impl StoredBackupSettings {
@@ -209,19 +217,93 @@ pub fn take_dismissed_questions(app: &mut AppPrefs, prefs: &mut Preferences) -> 
     true
 }
 
-/// Reads `<dir>/app-settings.json`. Never fails: the worst case is defaults.
-pub fn load(fs: &dyn Fs, dir: &Path) -> AppPrefs {
+/// `yyyymmdd-hhmmss` (UTC) for a file kept aside.
+fn stamp(now: jiff::Timestamp) -> String {
+    let digits: String = now
+        .to_string()
+        .chars()
+        .filter(char::is_ascii_digit)
+        .collect();
+    format!("{}-{}", &digits[..8], &digits[8..14])
+}
+
+/// Moves `<dir>/<name>` aside beside itself as `<name>.<stamp>.damaged` (numbered if that
+/// is taken), never replacing anything: its contents are kept exactly, nothing is deleted.
+/// Never through a link at the folder or the name (N3-8). `fs` must be the app's
+/// [`ScopedFs`](crate::guard::ScopedFs).
+pub fn set_aside(
+    fs: &dyn Fs,
+    dir: &Path,
+    name: &str,
+    now: jiff::Timestamp,
+) -> Result<(), PlatformError> {
+    if linkstone_scan::settings::own_place_is_link(fs, dir, name) {
+        return Err(PlatformError::new(
+            "set_aside",
+            Some(dir),
+            PlatformErrorKind::AccessDenied,
+            None,
+        ));
+    }
+    let s = stamp(now);
+    for n in 0..100u32 {
+        let aside = if n == 0 {
+            format!("{name}.{s}.damaged")
+        } else {
+            format!("{name}.{s}-{n}.damaged")
+        };
+        match fs.move_exclusive(&dir.join(name), &dir.join(aside)) {
+            Ok(()) => return Ok(()),
+            Err(e) if e.kind == PlatformErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(PlatformError::new(
+        "set_aside",
+        Some(dir),
+        PlatformErrorKind::AlreadyExists,
+        None,
+    ))
+}
+
+/// What [`load`] did with the file on disk.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Loaded {
+    /// Read, or missing, or not readable at all (left exactly as it is).
+    Read,
+    /// Damaged or too large: kept beside itself as `app-settings.json.<stamp>.damaged`,
+    /// and defaults begun (R6-11).
+    SetAside,
+    /// Damaged or too large, and it could not be set aside: it must not be written over
+    /// this session.
+    KeepAsIs,
+}
+
+/// Reads `<dir>/app-settings.json`. Never fails: the worst case is defaults. A file that
+/// is damaged or too large is first moved aside beside itself (R6-11), so the defaults
+/// saved later never replace it; [`Loaded::KeepAsIs`] when that move failed.
+pub fn load(fs: &dyn Fs, dir: &Path) -> (AppPrefs, Loaded) {
+    let aside = |why: &str| {
+        log::warn!("{FILE_NAME} is {why}: it is kept beside itself and defaults are used");
+        match set_aside(fs, dir, FILE_NAME, jiff::Timestamp::now()) {
+            Ok(()) => (AppPrefs::default(), Loaded::SetAside),
+            Err(e) => {
+                log::error!("{FILE_NAME} could not be kept aside, so it is not written: {e}");
+                (AppPrefs::default(), Loaded::KeepAsIs)
+            }
+        }
+    };
     // Never through a link at the name (N3-8): a link reads as unreadable (defaults).
     match fs.read_own_file(&dir.join(FILE_NAME)) {
         Ok(bytes) if bytes.len() <= MAX_BYTES => match serde_json::from_slice(&bytes) {
-            Ok(p) => p,
+            Ok(p) => (p, Loaded::Read),
             Err(e) => {
-                log::warn!("{FILE_NAME} could not be read, using defaults: {e}");
-                AppPrefs::default()
+                log::warn!("{FILE_NAME} could not be read: {e}");
+                aside("damaged")
             }
         },
         // Over the cap: an older file grown by its backup records is read once so they
-        // can be moved out (`crate::backups`); anything else over it means defaults.
+        // can be moved out (`crate::backups`); anything else over it is kept aside.
         Ok(bytes) if bytes.len() <= MIGRATE_MAX_BYTES => {
             match serde_json::from_slice::<AppPrefs>(&bytes) {
                 Ok(p) if !p.backups.is_empty() => {
@@ -229,22 +311,16 @@ pub fn load(fs: &dyn Fs, dir: &Path) -> AppPrefs {
                         "{FILE_NAME} is over its size because of {} backup records; they move out",
                         p.backups.len()
                     );
-                    p
+                    (p, Loaded::Read)
                 }
-                _ => {
-                    log::warn!("{FILE_NAME} is too large, using defaults");
-                    AppPrefs::default()
-                }
+                _ => aside("too large"),
             }
         }
-        Ok(_) => {
-            log::warn!("{FILE_NAME} is too large, using defaults");
-            AppPrefs::default()
-        }
-        Err(e) if e.is_not_found() => AppPrefs::default(),
+        Ok(_) => aside("too large"),
+        Err(e) if e.is_not_found() => (AppPrefs::default(), Loaded::Read),
         Err(e) => {
             log::warn!("{FILE_NAME} could not be opened, using defaults: {e}");
-            AppPrefs::default()
+            (AppPrefs::default(), Loaded::Read)
         }
     }
 }

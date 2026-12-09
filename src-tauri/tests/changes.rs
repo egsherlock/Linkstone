@@ -1510,6 +1510,14 @@ fn a_look_only_version_shows_the_recovery_step() {
     let core = fx.open();
     let rep = to_json(&core.recover_pending());
     assert_eq!(rep["safeMode"], json!([id.clone()]), "{rep}");
+    // R6-2: recovery's `needsAttention` lines (the engine's step, masked) name no account
+    // folder, realm or character; the card's own step (`attention[].help`, shown on
+    // screen only) keeps the real place so it can be found by hand.
+    assert!(
+        !rep["needsAttention"].as_array().unwrap().is_empty(),
+        "{rep}"
+    );
+    assert_no_account_names(&rep);
     let att = rep["attention"].as_array().expect("attention").clone();
     assert!(!att.is_empty(), "{rep}");
     let kind = att[0]["kind"]["kind"].as_str().unwrap();
@@ -2954,4 +2962,93 @@ fn no_error_detail_carries_a_full_path() {
         assert_no_full_path(&fx, &detail(&core, &id));
         assert_no_account_names(&detail(&core, &id));
     }
+}
+
+// ---------------------------------------------------------------------------------------
+// R6-4: "Next:" never suggests a hidden version; R6-2: a refused plan names no account
+
+/// Retail and a live Classic, each with two played accounts and no main yet.
+fn retail_and_classic() -> Fx {
+    let fx = Fx::retail();
+    std::fs::write(
+        fx.install.root().join(".build.info"),
+        "Branch!STRING:0|Active!DEC:1|Build Key!HEX:16|CDN Key!HEX:16|Version!STRING:0|Product!STRING:0\neu|1|0123|4567|12.1.7.71319|wow\neu|1|0123|4567|5.5.1.1|wow_classic\n",
+    )
+    .unwrap();
+    let c = fx
+        .install
+        .version("_classic_", "wow_classic", "WowClassic.exe");
+    c.add_account(acc(1))
+        .add_character("Mirage Raceway", "Oakhand");
+    c.add_account(acc(2))
+        .add_character("Mirage Raceway", "Fernwood");
+    fx
+}
+
+fn retail_of(core: &AppCore) -> String {
+    core.scan(false)
+        .versions
+        .iter()
+        .find(|v| v.code == linkstone_scan::VersionCode::Wow)
+        .unwrap()
+        .id
+        .0
+        .clone()
+}
+
+fn classic_of(core: &AppCore) -> String {
+    core.scan(false)
+        .versions
+        .iter()
+        .find(|v| v.code == linkstone_scan::VersionCode::WowClassic)
+        .unwrap()
+        .id
+        .0
+        .clone()
+}
+
+#[test]
+fn next_suggests_a_shown_version_and_never_a_hidden_one() {
+    // Shown: Classic is suggested after Retail's first run.
+    let fx = retail_and_classic();
+    let core = fx.start();
+    let (retail, classic) = (retail_of(&core), classic_of(&core));
+    let r = run(&core, link_req(&retail, &[2, 3], Some(1)), 2);
+    assert_eq!(r.next_version.as_deref(), Some(classic.as_str()), "{r:?}");
+
+    // Hidden: not suggested.
+    let fx = retail_and_classic();
+    let core = fx.start();
+    let (retail, classic) = (retail_of(&core), classic_of(&core));
+    core.set_version_hidden(&classic, true).unwrap();
+    let r = run(&core, link_req(&retail, &[2, 3], Some(1)), 2);
+    assert_eq!(r.next_version, None, "{r:?}");
+}
+
+/// R6-2: a plan the engine refuses to apply (`NotApplicable`: a blocker) comes back
+/// refused with a detail that names blockers and questions by kind only.
+#[test]
+fn a_refused_plan_names_no_account() {
+    let fx = Fx::retail();
+    let core = fx.start();
+    let id = fx.id(&core);
+    // Something that is not a folder where Linkstone keeps its own: a blocker.
+    let own = fx.v.path().join(linkstone_core::journal::LINKSTONE_DIR);
+    assert!(!own.exists(), "Linkstone's folder exists before any run");
+    std::fs::write(&own, b"not a folder").unwrap();
+    let plan = core.build_plan(link_req(&id, &[2, 3], Some(1))).unwrap();
+    assert!(!plan.blockers.is_empty(), "{plan:?}");
+    let before = fx.snap();
+    let res = apply(&core, &plan);
+    let e = res.refused.as_ref().expect("refused");
+    let v = to_json(&res);
+    assert_no_account_names(&v);
+    assert_no_full_path(&fx, &v);
+    assert_eq!(res.done, 0);
+    assert_nothing_lost(&before, &fx.snap());
+    // The engine's refusal, by kind.
+    let d = e.detail.as_deref().unwrap_or_default();
+    assert!(d.contains("the plan cannot be applied"), "{d}");
+    assert!(d.contains("restorePointsMoved"), "{d}");
+    assert!(!d.contains(LOGIN), "{d}");
 }

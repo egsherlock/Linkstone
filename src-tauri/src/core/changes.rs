@@ -314,10 +314,14 @@ impl AppCore {
             version_id: id.clone(),
             account_id: a.0,
         };
+        // R6-2: the name the interface shows (the nickname, else the licence name), never
+        // the account's folder name (its id, the Battle.net account number). An account
+        // the scan no longer lists is named by its version only.
         let label = |a: &AccountId| {
-            input
-                .account(a)
-                .map_or_else(|| a.0.clone(), |x| x.label.clone())
+            input.account(a).map_or_else(
+                || format!("an account of {}", map::version_name(v.code)),
+                |x| x.label.clone(),
+            )
         };
         // Recovery changes files: a close waits for it (N3-11).
         let _held = self.close_guard.recovering();
@@ -380,6 +384,10 @@ impl AppCore {
             lock(&self.recovery).ran = true;
             return report;
         };
+        // R6-10: while another holder has the write lock (a change, or a backup, which
+        // takes the same lock), recovery returns an empty report and `ran` stays false.
+        // Not settled here: the schedule step (backups started on their own) must settle
+        // how recovery and the lock meet before anything can hold the lock at start-up.
         let Ok(_w) = self.try_write() else {
             return report;
         };
@@ -873,7 +881,8 @@ impl AppCore {
         let scan = self.scan(false);
         scan.versions
             .iter()
-            .filter(|v| v.id.0 != after && !v.code.is_test() && !v.old_install)
+            // R6-4: never a version the person hid.
+            .filter(|v| v.id.0 != after && !v.code.is_test() && !v.old_install && !v.hidden)
             .filter(|v| v.played_account_count >= 2)
             .filter(|v| {
                 matches!(

@@ -162,7 +162,18 @@ To build next (the owner has agreed the shape of 1; the rest are drawn or asked 
    **Also built:** an account refused because something changed after the review says so
    on the finished screen and offers "Review again" (the interface half of R5-1).
    **An independent review of the Rust work of this stretch (R6-1 to R6-15) found no
-   blocker; its fixes are with a Rust builder, uncommitted, when this was written.**
+   blocker. R6-1 to R6-9, R6-11, R6-13 and R6-14 are fixed and committed** (the overseer
+   re-ran every gate): error details hide the Windows user name and the account, realm
+   and character folder names; a close during a backup stops it and records it first,
+   and the app closes after four seconds whatever happens (the window side is untested);
+   "Show in folder" opens only a plain folder; the ledger never claims a file the run did
+   not make; a damaged settings file is kept aside, not replaced; a Windows folder with
+   the read-only attribute is no longer refused as a backup folder. The fixes have not
+   had a second independent look. **Open from it:** R6-10 (start-up recovery and the
+   lock, for the schedule step); R6-12 ("first" counts backups in any folder); and, found
+   while fixing: `AttentionNotice.tsx` builds its own "Copy report" text from the raw
+   path and account folder, so the account number still reaches the clipboard from that
+   card; a backup's saved-to path in History is a full path (on screen only).
 3. **The per-account keybinds and macros choice** (engine): "keep its own" and "use this
    account's for everyone", shown under the thing on "What to copy". The engine plan is
    summarised in `DECISIONS.md` (top section, items 4 to 8). Needs a fifth independent

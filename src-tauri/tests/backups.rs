@@ -36,14 +36,24 @@ fn acc(n: u32) -> String {
     format!("{LOGIN}#{n}")
 }
 
-/// Reports Retail's `Wow.exe` as running while `running` is set.
+/// Reports Retail's `Wow.exe` as running while `running` is set; the process list
+/// cannot be read while `unreadable` is set.
 struct Game {
     running: AtomicBool,
+    unreadable: AtomicBool,
     exe: PathBuf,
 }
 
 impl ProcessProbe for Game {
     fn running_processes(&self) -> Result<Vec<RunningProcess>, PlatformError> {
+        if self.unreadable.load(Ordering::SeqCst) {
+            return Err(PlatformError::new(
+                "running_processes",
+                None,
+                linkstone_core::platform::PlatformErrorKind::Other,
+                Some(5),
+            ));
+        }
         Ok(if self.running.load(Ordering::SeqCst) {
             vec![RunningProcess {
                 name: "Wow.exe".into(),
@@ -127,6 +137,7 @@ impl Fx {
         mkdir(install.guard(), &install.test_dir().join("Home"));
         let game = Arc::new(Game {
             running: AtomicBool::new(false),
+            unreadable: AtomicBool::new(false),
             exe: retail.path().join("Wow.exe"),
         });
         let before = Snapshot::take(install.root());
@@ -921,6 +932,22 @@ fn a_record_too_large_is_kept_aside() {
         json!("tooLarge")
     );
     assert!(!fx.app_dir().join("backups.json").exists());
+    // R6-7: kept beside itself, byte for byte.
+    let aside = set_aside_files(&fx, "backups.json");
+    assert_eq!(aside.len(), 1, "{aside:?}");
+    assert!(
+        std::fs::read(fx.app_dir().join(&aside[0])).unwrap() == big,
+        "the kept copy is not the same bytes"
+    );
+}
+
+/// The files kept aside beside `name` (`<name>.<stamp>.damaged`).
+fn set_aside_files(fx: &Fx, name: &str) -> Vec<String> {
+    std::fs::read_dir(fx.app_dir())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with(&format!("{name}.")) && n.ends_with(".damaged"))
+        .collect()
 }
 
 #[test]
@@ -1075,4 +1102,445 @@ fn a_backup_and_a_change_never_overlap() {
     let u = undo.lock().unwrap().take().unwrap();
     assert_eq!(u.done, 0);
     assert_code(u.refused.as_ref().unwrap(), ErrorCode::Busy, None);
+}
+
+// ---------------------------------------------------------------------------------------
+// R6-1: no user name in a backup's error details
+
+/// A start whose user folder is `<test>/Users/<user>` and whose platform goes through a
+/// fault injector (counters reset once the app has started).
+fn faulty_start(fx: &Fx, user: &str) -> (AppCore, Arc<linkstone_testkit::FaultyPlatform>, PathBuf) {
+    let home = fx.install.test_dir().join("Users").join(user);
+    mkdir(fx.install.guard(), &fx.install.test_dir().join("Users"));
+    mkdir(fx.install.guard(), &home);
+    let faulty = Arc::new(linkstone_testkit::FaultyPlatform::native());
+    let core = fx.start_with(|c| {
+        let mut p = faulty.platform();
+        p.clock = Arc::new(linkstone_core::platform::SystemClock);
+        p.processes = fx.game.clone();
+        c.platform = p;
+        c.user_profile = Some(home.clone());
+    });
+    faulty.reset();
+    (core, faulty, home)
+}
+
+fn assert_no_user_name(fx: &Fx, user: &str, e: &UiError) {
+    let text = to_json(e).to_string();
+    assert!(
+        !text.contains(user),
+        "the user name reached the error: {text}"
+    );
+    let test_dir = fx
+        .install
+        .root()
+        .parent()
+        .unwrap()
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    assert!(
+        !text.contains(&test_dir),
+        "a full path reached the error: {text}"
+    );
+}
+
+#[test]
+fn the_default_backup_folder_that_cannot_be_made_names_no_user() {
+    let fx = Fx::new(false);
+    let user = "Sam Fakename";
+    let (core, faulty, home) = faulty_start(&fx, user);
+    faulty.inject_named(
+        linkstone_testkit::ops::CREATE_DIR,
+        1,
+        linkstone_testkit::Fault::access_denied(),
+    );
+    let e = core.back_up_now(None, &no_progress()).unwrap_err();
+    assert_code(&e, ErrorCode::DestinationNotUsable, None);
+    let d = e.detail.clone().unwrap();
+    assert!(d.contains("could not be made"), "{d}");
+    assert!(d.contains("Linkstone backups"), "{d}");
+    assert_no_user_name(&fx, user, &e);
+    assert!(!home.join("Linkstone backups").exists());
+    fx.assert_game_untouched();
+}
+
+#[test]
+fn a_backup_folder_whose_names_are_used_up_names_no_user() {
+    let fx = Fx::new(false);
+    let user = "Sam Fakename";
+    let (core, faulty, home) = faulty_start(&fx, user);
+    let desktop = home.join("Desktop");
+    mkdir(fx.install.guard(), &desktop);
+    let id = fx.retail_id(&core);
+    // Every name the backup tries is taken.
+    for nth in 1..=1001 {
+        faulty.inject_named(
+            linkstone_testkit::ops::CREATE_DIR,
+            nth,
+            linkstone_testkit::Fault::already_exists(),
+        );
+    }
+    let e = core
+        .backup_everything(&id, Some(desktop.clone()), &no_progress())
+        .unwrap_err();
+    let d = e.detail.clone().unwrap();
+    assert!(d.contains("could not be made"), "{d}");
+    assert!(d.contains("Desktop"), "{d}");
+    assert_no_user_name(&fx, user, &e);
+    assert_eq!(std::fs::read_dir(&desktop).unwrap().count(), 0);
+    fx.assert_game_untouched();
+}
+
+// ---------------------------------------------------------------------------------------
+// R6-3: closing the app while a backup copies
+
+#[test]
+fn a_close_while_a_backup_copies_stops_it_and_it_is_recorded_first() {
+    use linkstone_app::close_guard::{Decision, Signal};
+    let fx = Fx::new(false);
+    let core = fx.start();
+    let signals = Arc::new(Mutex::new(Vec::new()));
+    let s = signals.clone();
+    core.close_guard()
+        .set_notify(Box::new(move |x| s.lock().unwrap().push(x)));
+    let decision = Mutex::new(None);
+    let on = |e: ProgressEvent| {
+        if let ProgressEvent::BackupProgress { .. } = e {
+            let mut d = decision.lock().unwrap();
+            if d.is_none() {
+                *d = Some(core.close_guard().request_close());
+                // Not a change: never held the way one is, no shutdown reason.
+                assert!(!core.close_guard().is_holding());
+            }
+        }
+    };
+    let r = core.back_up_now(None, &on).unwrap();
+    assert_eq!(*decision.lock().unwrap(), Some(Decision::StopBackup));
+    let res = r.versions[0].result.clone().unwrap();
+    assert_eq!(res.unfinished, Some(true), "{res:?}");
+    assert_eq!(res.cancelled, Some(true));
+    assert_eq!(res.files, Some(1), "it stopped at the next file");
+    // Recorded, with its ledger, before the close went ahead.
+    let rec = fx.read_json("backups.json");
+    let records = rec["records"].as_array().unwrap();
+    assert_eq!(records.len(), 1, "{rec}");
+    assert_eq!(records[0]["complete"], json!(false));
+    assert_eq!(records[0]["hasLedger"], json!(true));
+    let bid = res.backup_id.clone().unwrap();
+    assert!(linkstone_app::backups::read_ledger(&Native::default(), &fx.app_dir(), &bid).is_some());
+    // The close goes ahead once it ended, and only then.
+    assert_eq!(*signals.lock().unwrap(), [Signal::CloseNow]);
+    assert_eq!(core.close_guard().request_close(), Decision::Allow);
+    // "Back up everything now" the same way.
+    let picked = fx.install.test_dir().join("Picked");
+    mkdir(fx.install.guard(), &picked);
+    let id = fx.retail_id(&core);
+    *decision.lock().unwrap() = None;
+    let r = core.backup_everything(&id, Some(picked), &on).unwrap();
+    assert_eq!(*decision.lock().unwrap(), Some(Decision::StopBackup));
+    assert_eq!(r.unfinished, Some(true));
+    assert_eq!(
+        fx.read_json("backups.json")["records"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(signals.lock().unwrap().len(), 2);
+    fx.assert_game_untouched();
+}
+
+// ---------------------------------------------------------------------------------------
+// R6-5: "Show in File Explorer" opens only a plain folder
+
+#[test]
+fn show_in_folder_refuses_a_file_or_a_link_at_a_backups_path() {
+    let fx = Fx::new(false);
+    let core = fx.start();
+    let id = fx.retail_id(&core);
+    let made = |core: &AppCore| {
+        let r = core
+            .back_up_now(Some(vec![id.clone()]), &no_progress())
+            .unwrap();
+        r.versions[0].result.clone().unwrap()
+    };
+    let (a, b) = (made(&core), made(&core));
+    let (aid, bid) = (a.backup_id.unwrap(), b.backup_id.unwrap());
+    let (ap, bp) = (
+        PathBuf::from(a.path.unwrap()),
+        PathBuf::from(b.path.unwrap()),
+    );
+    assert_eq!(core.restore_point_folder(&aid).unwrap(), ap);
+    // A file in place of the first, a link in place of the second.
+    let n = Native::default();
+    n.move_exclusive(&ap, &fx.install.test_dir().join("moved a"))
+        .unwrap();
+    linkstone_testkit::tree::write(fx.install.guard(), &ap, b"a file, not the backup");
+    let real = fx.install.test_dir().join("Link target");
+    mkdir(fx.install.guard(), &real);
+    n.move_exclusive(&bp, &fx.install.test_dir().join("moved b"))
+        .unwrap();
+    junction(fx.install.guard(), &bp, &real);
+    for id in [&aid, &bid] {
+        let e = core.restore_point_folder(id).unwrap_err();
+        assert_code(&e, ErrorCode::BackupMissing, None);
+    }
+    // The backup folder itself, still a plain folder, is opened as before (it is
+    // inspected the same way: `backup_root_folder`).
+    assert_eq!(core.backup_root_folder().unwrap(), fx.default_folder());
+}
+
+// ---------------------------------------------------------------------------------------
+// R6-7: the record and the settings file in hard cases
+
+/// A crash after `backups.json` was written with the moved records and before
+/// `app-settings.json` lost them: the next start adds no duplicate and keeps the settings.
+#[test]
+fn a_crash_between_the_two_migration_writes_doubles_nothing() {
+    let fx = Fx::new(false);
+    old_settings_file(&fx, 5);
+    drop(fx.start());
+    assert_eq!(
+        fx.read_json("backups.json")["records"]
+            .as_array()
+            .unwrap()
+            .len(),
+        5
+    );
+    // As if the second write never happened: the old file, records and all, is back.
+    old_settings_file(&fx, 5);
+    let core = fx.start();
+    assert_settings_kept(&core);
+    assert_eq!(
+        fx.read_json("backups.json")["records"]
+            .as_array()
+            .unwrap()
+            .len(),
+        5
+    );
+    assert!(fx.read_json("app-settings.json").get("backups").is_none());
+    assert_eq!(core.backups_overview().elsewhere.len(), 5);
+}
+
+/// A `backups.json` from a newer Linkstone: not read, never written, nothing lost.
+#[test]
+fn a_newer_record_file_is_left_alone() {
+    let fx = Fx::new(false);
+    std::fs::create_dir_all(fx.app_dir()).unwrap();
+    let newer = br#"{"schema": 99, "records": [], "somethingNew": true}"#;
+    std::fs::write(fx.app_dir().join("backups.json"), newer).unwrap();
+    let core = fx.start();
+    assert_eq!(
+        to_json(&core.backups_overview())["record"],
+        json!("unreadable")
+    );
+    let r = core.back_up_now(None, &no_progress()).unwrap();
+    assert!(r.versions[0].error.is_none(), "{r:?}");
+    assert_eq!(
+        std::fs::read(fx.app_dir().join("backups.json")).unwrap(),
+        newer
+    );
+    assert!(set_aside_files(&fx, "backups.json").is_empty());
+}
+
+/// A settings file over its cap for another reason than old records: kept aside (R6-11),
+/// defaults used, and the next save writes a fresh file beside the kept one.
+#[test]
+fn a_settings_file_over_its_cap_without_records_is_kept_aside() {
+    let fx = Fx::new(false);
+    std::fs::create_dir_all(fx.app_dir()).unwrap();
+    let mut big = br#"{"schema": 1, "includeOldAccounts": true, "pad": ""#.to_vec();
+    big.extend(std::iter::repeat_n(b'x', 2 * 1024 * 1024));
+    big.extend_from_slice(b"\"}");
+    std::fs::write(fx.app_dir().join("app-settings.json"), &big).unwrap();
+    let core = fx.start();
+    assert!(
+        !core.get_settings().include_old_accounts,
+        "defaults are used"
+    );
+    let aside = set_aside_files(&fx, "app-settings.json");
+    assert_eq!(aside.len(), 1, "{aside:?}");
+    assert!(std::fs::read(fx.app_dir().join(&aside[0])).unwrap() == big);
+    core.set_settings(core.get_settings());
+    assert!(
+        std::fs::read(fx.app_dir().join(&aside[0])).unwrap() == big,
+        "kept as it was"
+    );
+    assert!(fx.app_dir().join("app-settings.json").exists());
+}
+
+/// R6-11: a damaged settings file is kept aside byte for byte before defaults are saved.
+#[test]
+fn a_damaged_settings_file_is_kept_aside() {
+    let fx = Fx::new(false);
+    std::fs::create_dir_all(fx.app_dir()).unwrap();
+    std::fs::write(fx.app_dir().join("app-settings.json"), b"{ not json").unwrap();
+    let core = fx.start();
+    core.set_settings(core.get_settings());
+    let aside = set_aside_files(&fx, "app-settings.json");
+    assert_eq!(aside.len(), 1, "{aside:?}");
+    assert_eq!(
+        std::fs::read(fx.app_dir().join(&aside[0])).unwrap(),
+        b"{ not json"
+    );
+    // The fresh file reads normally at the next start; nothing more is set aside.
+    drop(core);
+    drop(fx.start());
+    assert_eq!(set_aside_files(&fx, "app-settings.json").len(), 1);
+}
+
+/// R6-11: a `howOften` this build does not know reads as the default; the rest of the
+/// file is kept.
+#[test]
+fn an_unknown_how_often_reads_as_the_default() {
+    let fx = Fx::new(false);
+    std::fs::create_dir_all(fx.app_dir()).unwrap();
+    std::fs::write(
+        fx.app_dir().join("app-settings.json"),
+        br#"{"schema": 1, "includeOldAccounts": true, "backupSettings": {"beforeChange": false, "scheduled": true, "howOften": "everyFullMoon", "keep": 10}}"#,
+    )
+    .unwrap();
+    let core = fx.start();
+    assert!(
+        core.get_settings().include_old_accounts,
+        "the file was kept"
+    );
+    let s = core.backups_overview().settings;
+    assert_eq!(s.how_often, HowOften::Weekly);
+    assert!(!s.before_change && s.scheduled);
+    assert_eq!(s.keep, 10);
+    assert!(set_aside_files(&fx, "app-settings.json").is_empty());
+}
+
+/// A settings file that is a link while holding old records: never read or written
+/// through, nothing migrated, the file it points at unchanged. Skipped where this PC does
+/// not allow a file link.
+#[test]
+fn a_settings_file_that_is_a_link_with_old_records_is_left_alone() {
+    let fx = Fx::new(false);
+    old_settings_file(&fx, 3);
+    let target = fx.app_tmp.path().join("elsewhere-settings.json");
+    Native::default()
+        .move_exclusive(&fx.app_dir().join("app-settings.json"), &target)
+        .unwrap();
+    let before = std::fs::read(&target).unwrap();
+    let link = fx.app_dir().join("app-settings.json");
+    #[cfg(windows)]
+    let made = std::os::windows::fs::symlink_file(&target, &link).is_ok();
+    #[cfg(unix)]
+    let made = std::os::unix::fs::symlink(&target, &link).is_ok();
+    if !made {
+        println!("file links are not allowed here; case not tested");
+        return;
+    }
+    let core = fx.start();
+    assert!(
+        !core.get_settings().include_old_accounts,
+        "read through a link"
+    );
+    assert!(core.app_info().preferences_read_only);
+    core.back_up_now(None, &no_progress()).unwrap();
+    core.set_settings(core.get_settings());
+    assert_eq!(std::fs::read(&target).unwrap(), before);
+    assert!(
+        !fx.app_dir().join("backups.json").exists(),
+        "the record was written"
+    );
+}
+
+/// The ledger cannot be written: the backup is recorded as having none (it can never be
+/// removed) and is reported to the caller as usual.
+#[test]
+fn a_ledger_that_cannot_be_written_is_recorded_as_missing() {
+    let fx = Fx::new(false);
+    let core = fx.start();
+    std::fs::create_dir_all(fx.app_dir()).unwrap();
+    std::fs::write(fx.app_dir().join("backup-ledgers"), b"a file in the way").unwrap();
+    let r = core.back_up_now(None, &no_progress()).unwrap();
+    let res = r.versions[0].result.clone().unwrap();
+    assert!(
+        r.versions[0].error.is_none() && res.unfinished.is_none(),
+        "{r:?}"
+    );
+    let rec = fx.read_json("backups.json");
+    assert_eq!(rec["records"][0]["hasLedger"], json!(false), "{rec}");
+    assert_eq!(rec["records"][0]["complete"], json!(true));
+}
+
+/// The record cannot be saved: the backup is still reported to the caller and listed for
+/// this session.
+#[test]
+fn a_record_that_cannot_be_saved_still_reports_the_backup() {
+    let fx = Fx::new(false);
+    let core = fx.start();
+    std::fs::create_dir_all(fx.app_dir().join("backups.json")).unwrap();
+    let r = core.back_up_now(None, &no_progress()).unwrap();
+    let res = r.versions[0].result.clone().unwrap();
+    assert!(r.versions[0].error.is_none(), "{r:?}");
+    let bid = res.backup_id.clone().unwrap();
+    assert!(PathBuf::from(res.path.unwrap()).is_dir());
+    assert_eq!(
+        line_of(&core.backups_overview(), &bid).state,
+        BackupSetState::Ok
+    );
+    assert!(fx.app_dir().join("backups.json").is_dir(), "left as it was");
+}
+
+/// BK-05: a process list that cannot be read part-way is taken as the game opened (it
+/// fails safe), so the backup stops and says the game was opened, though it may not
+/// have been.
+#[test]
+fn a_process_list_that_cannot_be_read_stops_the_backup_as_if_the_game_opened() {
+    let fx = Fx::new(false);
+    let core = fx.start_with(|c| c.game_wait = Duration::ZERO);
+    let id = fx.retail_id(&core);
+    let game = fx.game.clone();
+    let on = |e: ProgressEvent| {
+        if let ProgressEvent::BackupProgress { .. } = e {
+            game.unreadable.store(true, Ordering::SeqCst);
+        }
+    };
+    let r = core.back_up_now(Some(vec![id]), &on).unwrap();
+    game.unreadable.store(false, Ordering::SeqCst);
+    let res = r.versions[0].result.clone().unwrap();
+    assert_eq!(res.unfinished, Some(true), "{res:?}");
+    assert_eq!(res.game_started, Some(true));
+    assert_eq!(res.files, Some(1));
+    fx.assert_game_untouched();
+}
+
+/// R6-14: a folder with the platform's read-only mark. Windows: the attribute does not
+/// stop files being written into a folder, so the folder is taken and a backup made
+/// there. macOS and Linux: read-only means not writable, so it is refused `readOnly`.
+#[test]
+fn a_read_only_folder_is_refused_only_where_it_cannot_be_written() {
+    let fx = Fx::new(false);
+    let core = fx.start();
+    let folder = fx.install.test_dir().join("Documents");
+    mkdir(fx.install.guard(), &folder);
+    linkstone_testkit::portable::set_read_only(fx.install.guard(), &folder, true);
+    let changed = core.change_backup_folder(Some(folder.clone()));
+    let made = changed
+        .is_ok()
+        .then(|| core.back_up_now(None, &no_progress()).unwrap());
+    linkstone_testkit::portable::set_read_only(fx.install.guard(), &folder, false);
+    if cfg!(windows) {
+        let c = changed.unwrap();
+        assert!(
+            c.changed && c.folder.state == BackupFolderState::Ok,
+            "{c:?}"
+        );
+        let r = made.unwrap();
+        assert!(r.versions[0].error.is_none(), "{r:?}");
+        assert!(r.versions[0].result.as_ref().unwrap().unfinished.is_none());
+    } else {
+        assert_code(
+            &changed.unwrap_err(),
+            ErrorCode::DestinationNotUsable,
+            Some("readOnly"),
+        );
+    }
+    fx.assert_game_untouched();
 }

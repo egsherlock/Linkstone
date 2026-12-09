@@ -1208,7 +1208,10 @@ pub(crate) fn build(
     }
     for a in &request.accounts {
         if version.account(a).is_none() {
-            return Err(EngineError::BadRequest(format!("unknown account {}", a.0)));
+            // R6-2: no id in the text: an account's id is its folder name.
+            return Err(EngineError::BadRequest(
+                "an account in the request is not one of this version's".into(),
+            ));
         }
     }
     let mut new_main = None;

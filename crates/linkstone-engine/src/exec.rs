@@ -215,10 +215,33 @@ fn rebuilt(
     }
     if !built.plan.can_apply() {
         return Err(EngineError::NotApplicable {
-            reason: format!("blockers {:?}", built.plan.blockers),
+            reason: format!("blockers {}", kinds(&built.plan.blockers)),
         });
     }
     Ok(built)
+}
+
+/// R6-2: the serialised `kind` of each blocker or question, and nothing else. Their
+/// fields carry account ids (an account's id is its folder name, the Battle.net account
+/// number), and this text reaches the player's "Copy report" as an error detail.
+pub(crate) fn kinds<T: serde::Serialize>(items: &[T]) -> String {
+    let names: Vec<String> = items
+        .iter()
+        .map(|x| {
+            serde_json::to_value(x)
+                .ok()
+                .and_then(|v| match v {
+                    serde_json::Value::String(s) => Some(s),
+                    v => v.get("kind").and_then(|k| k.as_str()).map(str::to_string),
+                })
+                .unwrap_or_else(|| "other".to_string())
+        })
+        .collect();
+    if names.is_empty() {
+        "none".to_string()
+    } else {
+        names.join(", ")
+    }
 }
 
 /// Apply a plan. Refuses a plan that is stale (the disk changed since it was built), has
@@ -238,8 +261,9 @@ pub fn exec(
     if !plan.can_apply() {
         return Err(EngineError::NotApplicable {
             reason: format!(
-                "blockers {:?}, questions {:?}",
-                plan.blockers, plan.questions
+                "blockers {}, questions {}",
+                kinds(&plan.blockers),
+                kinds(&plan.questions)
             ),
         });
     }

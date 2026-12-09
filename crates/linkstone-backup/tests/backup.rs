@@ -572,11 +572,16 @@ fn every_refusal() {
     assert_eq!(b, vec![Blocker::DestinationNotAPlainFolder]);
 
     // Read-only destination folder.
-    // (Unix: the folder's write bits cleared, or the Locked flag on macOS.)
-    set_read_only(fx.install.guard(), &fx.dest, true);
-    let b = blockers_for(&fx, base.clone());
-    set_read_only(fx.install.guard(), &fx.dest, false);
-    assert_eq!(b, vec![Blocker::DestinationReadOnly]);
+    // (Unix: the folder's write bits cleared, or the Locked flag on macOS: refused.
+    // Windows: the attribute does not stop writes into a folder, so it is not refused,
+    // R6-14; that case is `a_read_only_attribute_on_a_windows_folder_is_not_refused`.)
+    #[cfg(not(windows))]
+    {
+        set_read_only(fx.install.guard(), &fx.dest, true);
+        let b = blockers_for(&fx, base.clone());
+        set_read_only(fx.install.guard(), &fx.dest, false);
+        assert_eq!(b, vec![Blocker::DestinationReadOnly]);
+    }
 
     // No source, no settings folder, a settings folder that is a link.
     let b = blockers_for(
@@ -771,6 +776,68 @@ fn a_destination_that_fills_up_stops_unfinished_with_the_part_copy_reported() {
     assert_ledger_exact(&o);
     assert_eq!(o.files_copied, 2);
     assert_eq!(listing(fx.install.root()), before);
+}
+
+/// R6-6: a file someone else put at the manifest's name inside the unfinished folder
+/// (the name already taken) stops the run, and the ledger never claims that file: it is
+/// not this run's, and a ledger is what a removal would one day trust.
+#[test]
+fn a_name_already_taken_is_never_claimed_in_the_ledger() {
+    let fx = Fx::simple();
+    let env = Env::new();
+    let p = plan(&env.parts(), &fx.request());
+    // After the first file, a file appears at the manifest's name in the new folder.
+    let placed = Cell::new(false);
+    let o = run(
+        &env.parts(),
+        &p,
+        &mut |_| {
+            if !placed.replace(true) {
+                let n = fx.dest_names();
+                assert_eq!(n.len(), 1, "{n:?}");
+                write(
+                    fx.install.guard(),
+                    &fx.dest.join(&n[0]).join(MANIFEST_FILE),
+                    b"someone else's\n",
+                );
+            }
+        },
+        &|| false,
+    );
+    assert!(matches!(o.end, End::Stopped { .. }), "{o:?}");
+    assert!(o.ledger.partial.is_none(), "{:?}", o.ledger.partial);
+    assert!(
+        !o.ledger
+            .files
+            .iter()
+            .any(|f| f.path.as_path() == Path::new(MANIFEST_FILE)),
+        "the manifest name is claimed"
+    );
+    let folder = o.folder.clone().unwrap();
+    assert_eq!(
+        std::fs::read(folder.join(MANIFEST_FILE)).unwrap(),
+        b"someone else's\n",
+        "the other file is left exactly as it was"
+    );
+    assert_unfinished(&fx, &o);
+}
+
+/// R6-14: on Windows the read-only attribute on a folder does not stop files being
+/// written into it (shell folders such as Documents carry it), so it is not refused and
+/// the backup is made.
+#[cfg(windows)]
+#[test]
+fn a_read_only_attribute_on_a_windows_folder_is_not_refused() {
+    let fx = Fx::simple();
+    set_read_only(fx.install.guard(), &fx.dest, true);
+    let env = Env::new();
+    let p = plan(&env.parts(), &fx.request());
+    let blockers = p.blockers.clone();
+    let o = run(&env.parts(), &p, &mut |_| {}, &|| false);
+    set_read_only(fx.install.guard(), &fx.dest, false);
+    assert!(blockers.is_empty(), "{blockers:?}");
+    final_folder(&o);
+    assert_ledger_exact(&o);
 }
 
 // ---------------------------------------------------------------------------------------

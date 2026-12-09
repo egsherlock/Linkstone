@@ -207,7 +207,10 @@ pub fn attention(a: &engine::Attention) -> Attention {
         path: a.path.display_lossy(),
         other: a.other.as_ref().map(|p| p.display_lossy()),
         nothing_lost: a.nothing_lost,
-        help: a.help.clone(),
+        // R6-2: the card on screen is the one place the real folder names are written, so
+        // a person can find the place by hand. Error details and `needsAttention` lines
+        // carry the masked `help` instead.
+        help: a.help_on_screen(),
     }
 }
 
@@ -779,17 +782,21 @@ mod tests {
             error_code(CoreCode::PlanChanged),
             (ErrorCode::PlanChanged, None)
         );
+        // As the engine builds it (`steps::locked_since_plan_error`): the path inside the
+        // version folder, masked (R6-2).
         let e = engine_error(&engine::EngineError::LockedSincePlan {
-            file: "WTF/Account/100#2/bindings-cache.wtf".into(),
+            file: linkstone_core::model::EncodedPath::new("WTF/Account/100#2/bindings-cache.wtf")
+                .display_shown(),
         });
         assert_eq!(e.code, ErrorCode::PlanChanged);
+        let shown =
+            ["WTF", "Account", "*", "bindings-cache.wtf"].join(std::path::MAIN_SEPARATOR_STR);
+        let d = e.detail.as_deref().unwrap();
         assert!(
-            e.detail
-                .as_deref()
-                .unwrap()
-                .starts_with("WTF/Account/100#2/bindings-cache.wtf was made read-only"),
+            d.starts_with(&format!("{shown} was made read-only")),
             "{e:?}"
         );
+        assert!(!d.contains("100#2"), "{d}");
     }
 }
 
@@ -852,6 +859,42 @@ mod revision_tests {
         assert_eq!(x.path, "WTF/Account/1#2/.linkstone-tmp");
         assert_eq!(x.id, attention(&a).id);
         assert!(x.id.starts_with("attention-"));
+    }
+
+    /// R6-2: the card on screen carries the real place; the error detail (and so "Copy
+    /// report") carries it masked; neither says "share".
+    #[test]
+    fn attention_help_is_masked_everywhere_but_the_card() {
+        for kind in [
+            engine::AttentionKind::SettingsInTwoPlaces,
+            engine::AttentionKind::CopiedFile {
+                file: "bindings-cache.wtf".into(),
+            },
+            engine::AttentionKind::UnexpectedTempItem,
+            engine::AttentionKind::OldLinkGone,
+            engine::AttentionKind::Changed,
+        ] {
+            let a = engine::Attention::new(
+                kind,
+                &linkstone_core::model::EncodedPath::new("WTF/Account/1#2/SavedVariables"),
+                Some(&linkstone_core::model::EncodedPath::new(
+                    "Linkstone/restore-points/x/files/WTF/Account/1#2/SavedVariables",
+                )),
+            );
+            assert!(attention(&a).help.contains("1#2"), "{}", attention(&a).help);
+            let detail = engine_error(&engine::EngineError::NeedsAttention {
+                attention: Box::new(a.clone()),
+            })
+            .detail
+            .unwrap();
+            for text in [&a.help, &detail] {
+                assert!(!text.contains("1#2"), "{text}");
+                assert!(text.contains('*'), "{text}");
+            }
+            for text in [&a.help, &attention(&a).help] {
+                assert!(!text.to_lowercase().contains("shar"), "{text}");
+            }
+        }
     }
 
     #[test]

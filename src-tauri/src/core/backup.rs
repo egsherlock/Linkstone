@@ -156,6 +156,9 @@ impl AppCore {
         };
         let _locks = self.backup_locks()?;
         self.backup_cancel.store(false, Ordering::SeqCst);
+        // R6-3: a close while it copies stops it between files; it is recorded before
+        // the close goes ahead (this lives until the record is written).
+        let _closing = self.close_guard.backing_up(self.backup_cancel.clone());
         let set_id = format!("set-{}", uuid::Uuid::new_v4());
         let run = self.run_one(&v, &destination, Reason::ByHand, &set_id, on)?;
         match run.stopped {
@@ -202,6 +205,9 @@ impl AppCore {
         }
         let _locks = self.backup_locks()?;
         self.backup_cancel.store(false, Ordering::SeqCst);
+        // R6-3: as in `backup_everything`; a close also leaves the versions not yet
+        // started `notStarted`.
+        let _closing = self.close_guard.backing_up(self.backup_cancel.clone());
         let (folder, mut exists) = self.usable_backup_folder()?;
         let set_id = format!("set-{}", uuid::Uuid::new_v4());
         let mut out = Vec::new();
@@ -223,6 +229,11 @@ impl AppCore {
                 continue;
             }
             if !exists {
+                // R6-9: an error here ends the whole call and drops the lines built so
+                // far. Nothing has been backed up yet when it happens: the folder is made
+                // just before the first version that is actually backed up, so every
+                // earlier line is a refusal (its game running) or `notStarted`, and the
+                // whole-call error (the backup folder cannot be used) says more.
                 self.make_backup_folder(&folder)?;
                 exists = true;
             }
@@ -517,12 +528,16 @@ impl AppCore {
         out
     }
 
-    /// A backup's folder, for "Show in File Explorer".
-    pub(super) fn backup_folder(&self, history_id: &str) -> Option<PathBuf> {
-        lock(&self.state)
+    /// A backup's folder, for "Show in File Explorer": `None` when `history_id` is not a
+    /// backup. R6-5: only a plain folder is ever handed to the opener; anything else at
+    /// the recorded path (a file, a link, nothing) is refused as missing, so the opener
+    /// never starts a file's default program.
+    pub(super) fn backup_folder(&self, history_id: &str) -> Option<Result<PathBuf, UiError>> {
+        let folder = lock(&self.state)
             .backups
             .find(history_id)
-            .map(|b| b.folder.to_path_buf())
+            .map(|b| b.folder.to_path_buf())?;
+        Some(super::plain_folder(&self.platform, folder))
     }
 }
 

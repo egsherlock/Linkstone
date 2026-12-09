@@ -100,11 +100,16 @@ the Visual C++ runtime is static. **Measured 2026-12-09: 3.4 MB** for the look-o
 `panic = "abort"`, `strip = true`). `panic = "abort"` is fine: the core reports failures as
 `Result`s, and the journal makes an abort recoverable.
 
-It needs only the WebView2 Runtime. It writes: its app data folder (preferences, the list
-of backups made, logs; section 6.10), the WebView2 user-data folder, a backup folder the
-user picks for "Back up everything now" (6.13; never under a game folder), and, only in the
-`changes` build and only inside each game version it changes, that version's `Linkstone`
-folder (journal, lock, restore points). No admin rights and no registry writes (the
+It needs only the WebView2 Runtime. It writes: its app data folder (`preferences.json`,
+`app-settings.json` with the remembered backup folder among the backup settings,
+`backups.json`, the list of backups made, `backup-ledgers/` with one ledger per backup of
+what its run created, any damaged or too large one of those files kept beside itself as
+`<name>.<stamp>.damaged`, and logs; section 6.10), the WebView2 user-data folder, the
+backup folder: the one the person chose and Linkstone remembers, or by default
+"Linkstone backups" in their user folder, made by the first backup that needs it (6.13;
+never under a game folder), a folder picked each time for "Back up everything now", and,
+only in the `changes` build and only inside each game version it changes, that version's
+`Linkstone` folder (journal, lock, restore points). No admin rights and no registry writes (the
 sign-in entry for the update notice is designed, not built; 6.8).
 
 `npm run app:build` builds the exe people use, `target/release/linkstone.exe`, with the
@@ -429,11 +434,31 @@ Errors are a `UiError` with a code the interface maps to words in `en.ts`; detai
 only inside "Copy report". A detail from an engine, core or platform error never holds a
 full path (it would carry the Windows user name): a path in its message is relative to
 the version folder where that is known (`linkstone_core::model::shown_path`), otherwise its
-last two names (`short_path`). Both go through one function that also hides the account
-folder (the folder under `Account`, the Battle.net account number) and, when the path goes
-on into a realm and a character folder, those two, as `*`: `WTF\Account\*\bindings-cache.wtf`
-(FAILURE-MODES AP-06). The error's fields, the journal and restore point records keep the
-full paths.
+last two names (`short_path`). Both go through one function (`shown_names`), worked out on
+the whole path before it is shortened, that shows as `*`:
+
+- the user name: the name directly after a `Users` folder (Windows and macOS, any case)
+  or a `home` folder (Linux), so the default backup folder shows as
+  `*\Linkstone backups` and a picked `Desktop` as `*\Desktop`;
+- the account folder (the Battle.net account number): the name after an `Account` folder
+  that directly follows `WTF` (any case), or that starts a path relative to `WTF`;
+- when the path goes on into a realm and a character folder, those two. The account's
+  own `SavedVariables` is not a realm, nor is a last name that is a file Linkstone knows
+  at account level (by extension: `.wtf`, `.txt`, `.md5`, `.old`, `.bak`, `.tmp`,
+  `.lua`); any other last name there is hidden as a realm.
+
+So: `WTF\Account\*\bindings-cache.wtf` (FAILURE-MODES AP-06). What this guarantees: every
+detail built from a path by the engine, the core, the backup crate or the app goes
+through it. Account ids (which are folder names) never appear in a detail: a refused plan
+names its blockers and questions by kind only, an unknown account is refused without its
+id, and recovery's `needsAttention` lines name accounts by the name the interface shows
+(nickname, else licence name). Two things are outside it: the attention card's own step
+(`Attention.help`, the real place, so it can be found by hand; shown on screen only and
+never put in an error detail or `needsAttention`), and the fields that are not details
+(`Attention.path`, `accountId` on every row, a backup's `savedTo`), which carry real names
+because the interface needs them. Any of those the interface copies into "Copy report" is
+the interface's to mask. The error's fields, the journal and restore point records keep
+the full paths.
 
 `scan` sends every version found, old installs and hidden versions included, each marked
 (`oldInstall`, `hidden`), old installs after the others; where each sits is the interface's.

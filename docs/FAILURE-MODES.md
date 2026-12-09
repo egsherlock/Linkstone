@@ -904,15 +904,39 @@ folder (the user folder) is allowed.
 **BK-04 The folder itself is a link** (junction, symbolic link, another reparse point).
 Refused (`destinationNotUsable`, `isLink`), so the backups' real place is the one the page
 shows. A default folder found to be a link after it was made is refused the same way.
+"Show in File Explorer" on one backup, a restore point or an attention item opens only a
+plain folder: a file, a link or nothing at the recorded path is refused (`backupMissing`),
+so a file is never handed to its default program (R6-5).
 
-**BK-05 The game is opened during a backup.** Planning refuses a backup while the game
-runs; once it runs, the cancel check also asks, about every two seconds (the app's game
-wait), whether that version's game is running (by file identity, a process list that cannot
-be read counting as running, LK-03), and if so the backup stops between files with its
-folder left "(unfinished)" and recorded. The result says `gameStarted` (not `cancelled`), so
-the interface can tell it from the person's cancel. A file being copied when the game
-starts is still verified by hash after the copy; one that changed is copied again or
-skipped (the backup crate's rule).
+A folder marked read-only (R6-14): on macOS and Linux it is refused (`destinationNotUsable`,
+`readOnly`): there the mark means its write bits are cleared or it is Locked. On Windows it
+is not refused: the attribute on a folder does not stop files being written into it, and
+shell folders such as Documents and Desktop commonly carry it; a folder that really cannot
+be written fails when the backup's folder is made, and that is reported then.
+
+**BK-05 The game is opened, or the app closed, during a backup.** Planning refuses a
+backup while the game runs; once it runs, the cancel check also asks, about every two
+seconds (the app's game wait), whether that version's game is running (by file identity, a
+process list that cannot be read counting as running, LK-03), and if so the backup stops
+between files with its folder left "(unfinished)" and recorded. The result says
+`gameStarted` (not `cancelled`), so the interface can tell it from the person's cancel.
+When the process list cannot be read, the result says `gameStarted` too, though the game
+may not have been opened: the check fails safe and cannot tell the two apart. A file
+being copied when the game starts is still verified by hash after the copy; one that
+changed is copied again or skipped (the backup crate's rule).
+
+Closing the window or quitting the app while a backup copies (R6-3): the close guard sets
+the backup's cancel flag, the backup stops between files, its ledger and record are
+written (it says `cancelled` and is listed "unfinished"), and then the app closes. Later
+versions of a "Back up now" set are not started. The close is held quietly (no "a change
+is running" words, no Windows shutdown reason: nothing in a game changes) and for at most
+four seconds; after that the app closes whatever the backup is doing, so a slow disk can
+never trap the person. A backup cut off by that limit, by the process being killed, or by
+a power cut leaves its "(unfinished)" folder with no record and possibly no ledger: safe,
+since nothing is ever removed without a ledger, but not listed on the Backups page or in
+History. Tested without a window: the guard's decision and the record written before the
+close goes ahead (`src-tauri/tests/backups.rs`); the window side (the four-second limit)
+is not tested.
 
 **BK-06 The record is missing, damaged, too large or unreadable.** The record of backups is
 `backups.json`, apart from the settings, so it can never take the settings with it. Records
@@ -924,7 +948,15 @@ same way. Unreadable (a link at its name, N3-8, or a newer format): never read o
 backups made now are listed for the session. In every case the backups on disk are not
 touched, and nothing can look removable that is not: a record without a ledger (every
 moved record, and any whose ledger could not be written) is never removable, and a record
-that is lost lists nothing.
+that is lost lists nothing. A ledger never claims a file the run did not make: a name
+already taken (someone else's file) is never recorded as the run's part-written file
+(R6-6). A record that cannot be saved leaves the backup reported to the caller and listed
+for the session. The settings file `app-settings.json` (which holds the remembered backup
+folder) is treated the same way (R6-11): damaged, or over its cap for any reason but old
+records, it is moved aside as `app-settings.json.<stamp>.damaged` before defaults are
+used, so they are never saved over it; if it cannot be moved aside, no preferences are
+saved that session. A `howOften` value this build does not know reads as the default
+instead of failing the file.
 
 **BK-07 A backup and a change at once.** Every backup holds the `writing` lock and then
 `backing_up`, always in that order. A change or an undo started while a backup runs is
@@ -932,7 +964,7 @@ refused `busy` before anything is touched; a backup started while a change or an
 backup runs is refused `busy`. Start-up recovery runs before the interface can start a
 backup; were a backup already holding the lock, `recover_pending` would answer an empty
 report without marking recovery as run, so changes stay refused until it is asked again
-(to settle when backups can start on their own, with the schedule).
+(to settle when backups can start on their own, with the schedule; R6-10).
 
 **BK-08 Not enough space in the backup folder.** Planned per version: the files plus 64 MiB
 or 5 %, whichever is more. Refused with `notEnoughSpace` (drive, needed, free) for that

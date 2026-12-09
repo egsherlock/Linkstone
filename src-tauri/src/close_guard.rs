@@ -12,9 +12,21 @@
 //! On Windows a shutdown block reason is registered for exactly that time. The state
 //! machine is plain Rust (tested below); the window side is a [`Notify`] callback the app
 //! sets once its window exists.
+//!
+//! A full backup (R6-3) is a run that changes nothing in the game. A close request while
+//! one copies sets its cancel flag ([`Decision::StopBackup`]): it stops between files, its
+//! ledger and record are written, and then the app closes ([`Signal::CloseNow`]). Nothing
+//! is said to the interface (it is not a change, so never the "a change is running"
+//! words) and no shutdown reason is registered. The wait is bounded: the window side
+//! closes anyway after [`BACKUP_STOP_WAIT`], so a backup can never trap the person.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+/// How long a close waits for a running backup to stop and be recorded before the app
+/// closes anyway (R6-3).
+pub const BACKUP_STOP_WAIT: Duration = Duration::from_secs(4);
 
 /// Emitted to the window when a close request is held. Payload: [`CloseHeld`].
 pub const CLOSE_HELD_EVENT: &str = "linkstone://close-held";
@@ -48,6 +60,10 @@ pub enum Decision {
     Allow,
     /// Hold it; the app closes when the work ends.
     Hold,
+    /// A backup is copying: it has been asked to stop. Hold the close quietly (no event,
+    /// no shutdown reason); the app closes when the backup has been recorded, or after
+    /// [`BACKUP_STOP_WAIT`] whatever happens.
+    StopBackup,
 }
 
 #[derive(Default)]
@@ -55,6 +71,8 @@ struct State {
     next: u64,
     /// Runs that have begun: their cancel flag, and whether an account has started.
     runs: Vec<(u64, Arc<AtomicBool>, bool)>,
+    /// Backups copying now, with their cancel flag (R6-3).
+    backups: Vec<(u64, Arc<AtomicBool>)>,
     recovering: u32,
     close_pending: bool,
 }
@@ -101,6 +119,20 @@ impl Drop for Run<'_> {
     }
 }
 
+/// A full backup, from begin to end (after its record is written). Ending it on drop
+/// lets a close that waits for it go ahead.
+pub struct BackingUp<'a> {
+    guard: &'a CloseGuard,
+    id: u64,
+}
+
+impl Drop for BackingUp<'_> {
+    fn drop(&mut self) {
+        let id = self.id;
+        self.guard.change(|s| s.backups.retain(|b| b.0 != id));
+    }
+}
+
 /// Start-up recovery, from begin to end.
 pub struct Recovering<'a> {
     guard: &'a CloseGuard,
@@ -141,7 +173,7 @@ impl CloseGuard {
             let was = s.holding();
             f(&mut s);
             let now = s.holding();
-            let close = !now && s.close_pending;
+            let close = !now && s.backups.is_empty() && s.close_pending;
             if close {
                 s.close_pending = false;
             }
@@ -171,6 +203,16 @@ impl CloseGuard {
         Recovering { guard: self }
     }
 
+    /// A full backup begins (R6-3): a close sets `cancel` and waits, bounded, for it to
+    /// stop and be recorded. Never held the way a change is.
+    pub fn backing_up(&self, cancel: Arc<AtomicBool>) -> BackingUp<'_> {
+        let mut s = self.lock();
+        s.next += 1;
+        let id = s.next;
+        s.backups.push((id, cancel));
+        BackingUp { guard: self, id }
+    }
+
     /// The window or the app was asked to close.
     pub fn request_close(&self) -> Decision {
         let mut s = self.lock();
@@ -181,6 +223,14 @@ impl CloseGuard {
         // Only waiting: cancel the wait; nothing has changed.
         for (_, cancel, _) in &s.runs {
             cancel.store(true, Ordering::SeqCst);
+        }
+        // A backup copying: ask it to stop, and close once it is recorded.
+        if !s.backups.is_empty() {
+            for (_, cancel) in &s.backups {
+                cancel.store(true, Ordering::SeqCst);
+            }
+            s.close_pending = true;
+            return Decision::StopBackup;
         }
         Decision::Allow
     }
@@ -293,6 +343,26 @@ mod tests {
         again.started();
         drop(again);
         assert_eq!(seen.lock().unwrap().len(), 5);
+    }
+
+    /// R6-3: a close while a backup copies asks it to stop, holds quietly (no shutdown
+    /// reason), and closes once the backup has ended.
+    #[test]
+    fn a_backup_is_stopped_by_a_close_and_the_app_closes_when_it_ends() {
+        let (g, seen) = watched();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let b = g.backing_up(cancel.clone());
+        assert!(!g.is_holding(), "a backup is not a change");
+        assert_eq!(g.request_close(), Decision::StopBackup);
+        assert!(cancel.load(Ordering::SeqCst), "the backup is asked to stop");
+        assert!(seen.lock().unwrap().is_empty(), "no shutdown reason");
+        drop(b);
+        assert_eq!(*seen.lock().unwrap(), [Signal::CloseNow]);
+        // Without a close request, a backup ending signals nothing.
+        let b = g.backing_up(Arc::new(AtomicBool::new(false)));
+        drop(b);
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        assert_eq!(g.request_close(), Decision::Allow);
     }
 
     #[test]

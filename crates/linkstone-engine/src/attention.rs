@@ -57,55 +57,65 @@ fn account_of(p: &EncodedPath) -> Option<EncodedPath> {
     }
 }
 
-fn shown(p: &EncodedPath) -> String {
-    p.display_lossy()
-}
-
-impl Attention {
-    pub fn new(kind: AttentionKind, path: &EncodedPath, other: Option<&EncodedPath>) -> Self {
-        let account = account_of(path);
-        let help = match &kind {
-            AttentionKind::SettingsInTwoPlaces => format!(
-                "Nothing was deleted. Close World of Warcraft. Look at \"{}\"{}. If the \
+/// The step a person can follow, with each path written by `shown`.
+fn help_text(
+    kind: &AttentionKind,
+    path: &EncodedPath,
+    other: Option<&EncodedPath>,
+    shown: fn(&EncodedPath) -> String,
+) -> String {
+    match kind {
+        AttentionKind::SettingsInTwoPlaces => format!(
+            "Nothing was deleted. Close World of Warcraft. Look at \"{}\"{}. If the \
                  settings are only in the backup, move them back to \"{}\". If something is \
                  in both places, rename the one at \"{}\" (add \" old\" to its name). Then \
                  open Linkstone again.",
-                shown(path),
-                other
-                    .map(|o| format!(" and at the backup \"{}\"", shown(o)))
-                    .unwrap_or_default(),
-                shown(path),
-                shown(path)
-            ),
-            AttentionKind::CopiedFile { file } => format!(
-                "Nothing was lost. The file {file} should be at \"{}\"{}. Close World of \
+            shown(path),
+            other
+                .map(|o| format!(" and at the backup \"{}\"", shown(o)))
+                .unwrap_or_default(),
+            shown(path),
+            shown(path)
+        ),
+        AttentionKind::CopiedFile { file } => format!(
+            "Nothing was lost. The file {file} should be at \"{}\"{}. Close World of \
                  Warcraft. If it is only in the backup, move it back; if it is in both \
                  places, rename the one at \"{}\". Then open Linkstone again.",
-                shown(path),
-                other
-                    .map(|o| format!(" or in the backup at \"{}\"", shown(o)))
-                    .unwrap_or_default(),
-                shown(path)
-            ),
-            AttentionKind::UnexpectedTempItem => format!(
-                "Nothing was deleted. \"{}\" carries a Linkstone name but is not what Linkstone \
+            shown(path),
+            other
+                .map(|o| format!(" or in the backup at \"{}\"", shown(o)))
+                .unwrap_or_default(),
+            shown(path)
+        ),
+        AttentionKind::UnexpectedTempItem => format!(
+            "Nothing was deleted. \"{}\" carries a Linkstone name but is not what Linkstone \
                  made. Close World of Warcraft, move it out of the game folder (for example \
                  to your Desktop), then open Linkstone again.",
-                shown(path)
-            ),
-            AttentionKind::OldLinkGone => format!(
-                "Nothing was lost: a link holds no settings. The account at \"{}\" used to \
-                 share settings from another folder; that sharing was already removed. Open \
-                 Linkstone again and use Link or Fix for this account.",
-                shown(path)
-            ),
-            AttentionKind::Changed => format!(
-                "Nothing was deleted. \"{}\" changed while Linkstone was working. Close \
+            shown(path)
+        ),
+        AttentionKind::OldLinkGone => format!(
+            "Nothing was lost: a link holds no settings. The account at \"{}\" used to \
+                 be linked to another folder's addon settings; that link was already \
+                 removed. Open Linkstone again and use Link or Fix for this account.",
+            shown(path)
+        ),
+        AttentionKind::Changed => format!(
+            "Nothing was deleted. \"{}\" changed while Linkstone was working. Close \
                  World of Warcraft and any program that manages your addons, then open \
                  Linkstone again.",
-                shown(path)
-            ),
-        };
+            shown(path)
+        ),
+    }
+}
+
+impl Attention {
+    /// `help` is written with every path masked ([`EncodedPath::display_shown`]: the
+    /// account folder, realm and character as `*`), because it is carried as an error
+    /// detail and a recovery `needsAttention` line, both of which reach "Copy report"
+    /// (R6-2). The card on screen uses [`Attention::help_on_screen`] instead.
+    pub fn new(kind: AttentionKind, path: &EncodedPath, other: Option<&EncodedPath>) -> Self {
+        let account = account_of(path);
+        let help = help_text(&kind, path, other, EncodedPath::display_shown);
         Self {
             kind,
             account,
@@ -114,6 +124,18 @@ impl Attention {
             nothing_lost: true,
             help,
         }
+    }
+
+    /// The same step with the real folder names, so a person can find the place by hand.
+    /// Only for the card shown on screen (R6-2); never for an error detail, a log, a
+    /// `needsAttention` line or anything copied into "Copy report".
+    pub fn help_on_screen(&self) -> String {
+        help_text(
+            &self.kind,
+            &self.path,
+            self.other.as_ref(),
+            EncodedPath::display_lossy,
+        )
     }
 
     pub fn at(kind: AttentionKind, path: &Path, other: Option<&Path>) -> Self {

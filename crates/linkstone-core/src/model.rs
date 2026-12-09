@@ -114,12 +114,39 @@ impl EncodedPath {
 /// folder's (the Battle.net account number), a realm's or a character's.
 pub const HIDDEN_NAME: &str = "*";
 
-/// The names of `p` as an error detail may show them, lossy, with the account folder
-/// (the folder directly under `Account`, any case) shown as [`HIDDEN_NAME`], and, when
-/// the path goes on into a realm and a character folder, those two as well (AP-06). Both
-/// `\` and `/` separate names on every platform. The one place [`short_path`] and
-/// [`shown_path`] work out what to hide, always from the whole path they are given.
+/// The extensions of the files the game and Linkstone keep directly in an account folder
+/// (`bindings-cache.wtf`, `macros-cache.txt`, `cache.md5`, a `.old` or `.bak` the game
+/// leaves, Linkstone's own `.tmp` names). A last name under the account folder that ends
+/// in one of these is a file and stays visible; any other is taken for a realm and hidden
+/// (R6-13: a realm name may hold a dot).
+const ACCOUNT_FILE_EXTENSIONS: [&str; 7] = ["wtf", "txt", "md5", "old", "bak", "tmp", "lua"];
+
+fn is_account_file(name: &str) -> bool {
+    name.rsplit_once('.').is_some_and(|(base, ext)| {
+        !base.is_empty()
+            && ACCOUNT_FILE_EXTENSIONS
+                .iter()
+                .any(|e| ext.eq_ignore_ascii_case(e))
+    })
+}
+
+/// The names of `p` as an error detail may show them, lossy, with these shown as
+/// [`HIDDEN_NAME`], worked out on the whole path before anything shortens it:
+/// - the user's own folder: the name directly after a `Users` component (Windows and
+///   macOS, any case) or a `home` component (Linux), which is the user name (R6-1);
+/// - the account folder (the Battle.net account number): the name directly after an
+///   `Account` component (any case) that directly follows a `WTF` component (any case),
+///   or that starts a relative path (R6-13: a folder named `Account` anywhere else is
+///   not the account root);
+/// - when the path goes on into a realm and a character folder, those two as well
+///   (AP-06). The account's own settings folder (`SavedVariables`, and Linkstone's names
+///   beside it) is not a realm, nor is a last name that is a file Linkstone knows at
+///   account level ([`ACCOUNT_FILE_EXTENSIONS`]).
+///
+/// Both `\` and `/` separate names on every platform. The one place [`short_path`] and
+/// [`shown_path`] work out what to hide.
 fn shown_names(p: &Path) -> Vec<String> {
+    let starts_relative = matches!(p.components().next(), Some(std::path::Component::Normal(_)));
     let names: Vec<String> = p
         .components()
         .filter_map(|c| match c {
@@ -133,21 +160,35 @@ fn shown_names(p: &Path) -> Vec<String> {
                 .collect::<Vec<_>>()
         })
         .collect();
+    // On a Unix build a Windows path is one name split above: its drive (`C:`) comes
+    // first and makes it absolute.
+    let starts_relative = starts_relative && !names.first().is_some_and(|n| n.ends_with(':'));
     let mut hide = vec![false; names.len()];
     for (i, name) in names.iter().enumerate() {
-        if !name.eq_ignore_ascii_case("account") || i + 1 >= names.len() {
+        if i + 1 >= names.len() {
+            continue;
+        }
+        // R6-1: the user name.
+        if name.eq_ignore_ascii_case("users") || name.eq_ignore_ascii_case("home") {
+            hide[i + 1] = true;
+            continue;
+        }
+        let account_root = name.eq_ignore_ascii_case("account")
+            && if i == 0 {
+                starts_relative
+            } else {
+                names[i - 1].eq_ignore_ascii_case("wtf")
+            };
+        if !account_root {
             continue;
         }
         hide[i + 1] = true;
         let Some(next) = names.get(i + 2) else {
             continue;
         };
-        // The account's own settings folder (and Linkstone's names beside it) is not a
-        // realm. A last name with a dot is a file in the account folder
-        // (`bindings-cache.wtf`); realm names have no dot.
         let settings = next.to_ascii_lowercase().starts_with("savedvariables");
         let last = i + 2 == names.len() - 1;
-        if !settings && !(last && next.contains('.')) {
+        if !settings && !(last && is_account_file(next)) {
             hide[i + 2] = true;
             if i + 3 < names.len() {
                 hide[i + 3] = true;
@@ -439,6 +480,127 @@ mod tests {
         assert_eq!(
             EncodedPath::new("WTF/Account/1#1/config-cache.wtf").display_shown(),
             j(&["WTF", "Account", "*", "config-cache.wtf"])
+        );
+    }
+
+    /// R6-1: the user name (the name directly after `Users`, any case, or `home`) is
+    /// hidden, worked out on the whole path before it is shortened.
+    #[test]
+    fn the_user_name_is_hidden() {
+        let s = std::path::MAIN_SEPARATOR_STR;
+        let j = |names: &[&str]| names.join(s);
+        for sep in ["\\", "/"] {
+            let p = |text: &str| PathBuf::from(text.replace('|', sep));
+            // The default backup folder, and a folder picked in the user folder.
+            assert_eq!(
+                short_path(&p("C:|Users|Sam|Linkstone backups")),
+                j(&["*", "Linkstone backups"])
+            );
+            assert_eq!(short_path(&p("C:|Users|Sam|Desktop")), j(&["*", "Desktop"]));
+            assert_eq!(short_path(&p("C:|users|Some User")), j(&["users", "*"]));
+            assert_eq!(short_path(&p("C:|USERS|Sam")), j(&["USERS", "*"]));
+            // Deeper: the user name is not among the last two names anyway.
+            assert_eq!(
+                short_path(&p("C:|Users|Sam|Linkstone backups|Retail 2026")),
+                j(&["Linkstone backups", "Retail 2026"])
+            );
+            assert_eq!(
+                shown_path(&p("Users|Sam|Documents")),
+                j(&["Users", "*", "Documents"])
+            );
+            // macOS and Linux.
+            assert_eq!(short_path(&p("|Users|sam|Desktop")), j(&["*", "Desktop"]));
+            assert_eq!(
+                short_path(&p("|home|sam|Linkstone backups")),
+                j(&["*", "Linkstone backups"])
+            );
+            assert_eq!(short_path(&p("|home|sam")), j(&["home", "*"]));
+            // `Users` as the last name: nothing after it to hide.
+            assert_eq!(short_path(&p("|Users")), "Users");
+        }
+        // The real temp folder of whoever runs this sits under their user folder on
+        // Windows and macOS: its user name never shows.
+        let tmp = std::env::temp_dir().join("Linkstone backups");
+        if let Some(user) = std::env::var_os(if cfg!(windows) { "USERNAME" } else { "USER" })
+            && tmp.components().any(|c| c.as_os_str() == user)
+        {
+            let user = user.to_string_lossy().into_owned();
+            assert!(
+                !shown_path(&tmp).split(['\\', '/']).any(|n| n == user),
+                "{}",
+                shown_path(&tmp)
+            );
+        }
+    }
+
+    /// R6-13: a realm name with a dot is hidden like any realm; only a known account-level
+    /// file stays visible. `Account` is the account root only directly after `WTF` (any
+    /// case) or at the start of a relative path.
+    #[test]
+    fn edge_shapes_of_account_paths() {
+        let s = std::path::MAIN_SEPARATOR_STR;
+        let j = |names: &[&str]| names.join(s);
+        for sep in ["\\", "/"] {
+            let p = |text: &str| PathBuf::from(text.replace('|', sep));
+            // A realm with a dot, last: hidden.
+            assert_eq!(
+                shown_path(&p("WTF|Account|123456789#2|Realm.Name")),
+                j(&["WTF", "Account", "*", "*"])
+            );
+            assert_eq!(
+                shown_path(&p(
+                    "WTF|Account|123456789#2|Realm.Name|Sam|macros-cache.txt"
+                )),
+                j(&["WTF", "Account", "*", "*", "*", "macros-cache.txt"])
+            );
+            // Known account-level files stay visible, any case.
+            for file in [
+                "bindings-cache.wtf",
+                "macros-cache.TXT",
+                "cache.md5",
+                "config-cache.wtf.old",
+                "bindings-cache.wtf.linkstone-0190c0de-0000-7000-8000-000000000000.tmp",
+            ] {
+                assert_eq!(
+                    shown_path(&p(&format!("WTF|Account|123456789#2|{file}"))),
+                    j(&["WTF", "Account", "*", file])
+                );
+            }
+            // An unknown name with no extension Linkstone knows: hidden.
+            assert_eq!(
+                shown_path(&p("WTF|Account|123456789#2|Something.else")),
+                j(&["WTF", "Account", "*", "*"])
+            );
+            // `Account` outside any `WTF`: nothing hidden.
+            assert_eq!(
+                shown_path(&p("Games|Account|Sam|World of Warcraft")),
+                j(&["Games", "Account", "Sam", "World of Warcraft"])
+            );
+            assert_eq!(
+                short_path(&p("D:|Stuff|Account|Games|Retail")),
+                j(&["Games", "Retail"])
+            );
+            // After `wtf` in any case it is the root.
+            assert_eq!(
+                shown_path(&p("wtf|ACCOUNT|123456789#2")),
+                j(&["wtf", "ACCOUNT", "*"])
+            );
+            // A relative path that starts with `Account` (relative to `WTF`).
+            assert_eq!(
+                shown_path(&p("Account|123456789#2|Realm|Char")),
+                j(&["Account", "*", "*", "*"])
+            );
+        }
+        // An absolute path that starts with `Account` is not one relative to `WTF`.
+        #[cfg(unix)]
+        assert_eq!(
+            shown_path(Path::new("/Account/Games")),
+            j(&["Account", "Games"])
+        );
+        #[cfg(windows)]
+        assert_eq!(
+            shown_path(Path::new("C:\\Account\\Games")),
+            j(&["Account", "Games"])
         );
     }
 

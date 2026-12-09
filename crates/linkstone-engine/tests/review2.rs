@@ -386,7 +386,12 @@ fn n2_a_main_other_than_where_links_lead_needs_an_answer() {
             .notes
             .contains(&Note::UsedByOthers { count: 2 })
     );
-    assert!(matches!(fx.exec_err(&p), EngineError::NotApplicable { .. }));
+    let e = fx.exec_err(&p);
+    assert!(matches!(e, EngineError::NotApplicable { .. }));
+    // R6-2: the refusal names the question by kind, never the account it is about.
+    let text = e.to_string();
+    assert!(text.contains("othersUseAnotherMain"), "{text}");
+    assert!(!text.contains("100#"), "{text}");
     linkstone_testkit::assert_same(&before, &fx.snap());
     // Answered: everyone moves onto 100#2's settings; 100#1's are kept in a backup.
     let shared = linkstone_testkit::Snapshot::take(&fx.p(0)).contents();
