@@ -505,9 +505,7 @@ fn check_expectations(ctx: &Ctx, spec: &UnitSpec) -> Result<(), EngineError> {
                 if *refuse_read_only
                     && crate::steps::locked_since_plan(ctx.platform.fs.as_ref(), &ctx.abs(from))
                 {
-                    return Err(EngineError::Core(linkstone_core::CoreError::Unexpected {
-                        what: crate::steps::locked_since_plan_message(from),
-                    }));
+                    return Err(crate::steps::locked_since_plan_error(from));
                 }
             }
             // The link target only exists at its place before a main change moves it.

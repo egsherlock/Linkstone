@@ -3359,11 +3359,15 @@ pub const RESET_FLOOR_BINDS: u64 = 10;
 pub const RESET_FLOOR_MACROS: u64 = 3;
 pub const RESET_FLOOR_LAYOUT_BYTES: u64 = 200;
 
+/// The reset guard's measure of a file. A UTF-8 byte-order mark is skipped before lines are
+/// counted, so a first `bind ` or `MACRO ` line after one still counts (as in
+/// [`hashed_count`]); the HUD layout is measured in bytes as stored.
 fn reset_measure(file: CopyFile, bytes: Option<&[u8]>) -> u64 {
     let Some(b) = bytes else { return 0 };
+    let body = || b.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(b);
     match file {
-        CopyFile::Keybinds => crate::settings::count_binds(b),
-        CopyFile::Macros => crate::settings::count_macros(b),
+        CopyFile::Keybinds => crate::settings::count_binds(body()),
+        CopyFile::Macros => crate::settings::count_macros(body()),
         _ => b.len() as u64,
     }
 }

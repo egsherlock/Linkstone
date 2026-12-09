@@ -95,14 +95,24 @@ tried it.
   on Windows; not run on Linux or macOS.
 
 Open from that review:
-- **R5-1:** that refusal reaches the player as the generic "Something went wrong". A proper
-  cause needs interface work as well: either the failed account carries the existing
-  `planChanged` code and the interface offers "review again" for it, or the run stops and
-  the result carries a new optional field, as a changed main folder does.
-- **Full paths in error details.** Several older engine messages put an absolute path into
-  the detail that "Copy report" copies (the Windows user name and the account folder
-  name). The new message does not. The older ones need the short form.
-- The reset guard's own count does not skip a byte-order mark; the note's count does.
+- **R5-1, the Rust half is done:** an account refused because a file was locked after the
+  review now fails with `planChanged` and a short detail naming the file. **The interface
+  half is not:** it should offer "review again" for a failed account carrying that code
+  (`src/api/CONTRACT.md`); today it shows the code's existing wording.
+- **Full paths in error details: fixed.** Every engine and core error that can reach the
+  interface shows the path inside the version folder, or its last two names. A test
+  drives eight failure kinds through the commands and checks no full path comes back.
+  Logs do not reach "Copy report". **Still open:** the short form keeps the account
+  folder name (the Battle.net account number, for example `Account\123456789#2`), which
+  the report otherwise promises never to carry (AP-06); and three places outside the
+  engine may still put a full path in a detail (`src-tauri/src/commands.rs` "could not
+  open the folder", `src-tauri/src/core/backup.rs` `{other:?}`, the backup crate's
+  `platform_stop`). Not covered by the new test: undo failures.
+- The reset guard's count now skips a byte-order mark. Done.
+- R5-7 (an undo replaces a read-only file without asking) is still open; it needs a
+  decision.
+- The "changed since the plan" refusal at the start of an account (I-3) still reaches the
+  player as `unknown`.
 
 To build next (the owner has agreed the shape of 1; the rest are drawn or asked for):
 1. **Needs Rust as well:** a different choice of what is copied for one version; class

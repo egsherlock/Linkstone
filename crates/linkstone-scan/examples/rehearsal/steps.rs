@@ -1944,6 +1944,7 @@ pub fn engine_error_text(e: &EngineError) -> String {
         EngineError::MainChanged { .. } => "main changed".into(),
         EngineError::MainFolderChanged { .. } => "main folder changed".into(),
         EngineError::InUse { cause, .. } => format!("in use: {cause:?}"),
+        EngineError::LockedSincePlan { .. } => "a file was locked after the plan".into(),
         EngineError::NeedsAttention { attention } => {
             format!("needs attention: {:?}", attention.kind)
         }

@@ -276,7 +276,7 @@ written over `windows-sys` in `crates/linkstone-core/src/platform/windows.rs` (6
 | Plugin | Version | Use |
 |---|---|---|
 | `tauri-plugin-single-instance` | 2.5.5 | A second launch focuses the first window |
-| `tauri-plugin-log` | 2.10.2 | Rotating log file in the app's log folder; "Copy report" reads the tail |
+| `tauri-plugin-log` | 2.10.2 | Rotating log file in the app's log folder; "Copy report" does not read it today (the report is built from the scan, the cards and the switches, and the interface adds the last error shown) |
 | `tauri-plugin-opener` | 2.7.3 | Open a folder in File Explorer or Finder, a fixed URL, Windows Security's page; from Rust only |
 | `tauri-plugin-dialog` | 2.9.0 | The folder pickers ("Find it myself", the backup destination), from Rust commands |
 
@@ -426,7 +426,11 @@ The full list, request and response shapes are `src/api/CONTRACT.md`; the names 
 | Opening things, from Rust | `pick_folder`, `reveal_version_folder`, `open_restore_point`, `open_system_settings` |
 
 Errors are a `UiError` with a code the interface maps to words in `en.ts`; detail is shown
-only inside "Copy report". The core never sends display text except names. Status is not
+only inside "Copy report". A detail from an engine, core or platform error never holds a
+full path (it would carry the Windows user name): a path in its message is relative to
+the version folder where that is known, otherwise its last two names
+(`linkstone_core::model::short_path`); the error's fields, the journal and restore point
+records keep the full paths. The core never sends display text except names. Status is not
 sent: the interface works it out from the account and card data, so card, rail and rows
 cannot disagree (`CONTRACT.md` "Status rules").
 

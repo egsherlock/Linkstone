@@ -683,6 +683,9 @@ closed) the main is compared with each account's own file, and only the accounts
 are held back (`MainHasFarLess`, `SettingsMissingOnMain`). A main file that is there but
 holds none at all always asks when an account holds any (fourth review L4-1). Floors: 10
 keybinds, 3 macros, 200 bytes of layout; below them a copy goes ahead without a question.
+Keybinds are counted by lines starting `bind `, macros by `MACRO ` or `VER ` lines, after
+a UTF-8 byte-order mark (so a first line right after one still counts); the layout by
+its bytes as stored.
 
 **CP-01 Main's file missing.** Skip; keep the target. Message (finished screen, one line):
 "Your main has no saved macros yet, so other accounts' macros were left as they are."
@@ -738,7 +741,9 @@ review and the run depends on the file.
 - Locked during the run, after that rebuild: caught when the account's turn starts
   (I-3), or right before the file is moved aside if it happens while that account is
   being changed. That account's change is refused and rolled back, the file left exactly
-  as it is and never unlocked; the player sees it as a failed account.
+  as it is and never unlocked; the player sees it as a failed account whose code is
+  `planChanged` (review again), the detail naming the file relative to the version
+  folder (R5-1). The other accounts go on as usual.
 - A lock set in the instant between that last check and the move itself can still get
   through (on Windows and Linux a rename moves a read-only file); the file then goes
   into the restore point as it was, still read-only.

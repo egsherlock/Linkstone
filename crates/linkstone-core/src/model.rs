@@ -105,6 +105,26 @@ impl EncodedPath {
     }
 }
 
+/// A path as an error message may show it: its last two names only, lossy. Error details
+/// reach the player's "Copy report", so they never carry a full path (a full path holds
+/// the Windows user name). For a path inside the version folder, prefer the path relative
+/// to it ([`EncodedPath::display_lossy`] of the relative path); this is for the rest.
+/// Never for anything that touches the disk, the journal or a restore point's records.
+pub fn short_path(p: &Path) -> String {
+    let names: Vec<&OsStr> = p
+        .components()
+        .filter_map(|c| match c {
+            std::path::Component::Normal(n) => Some(n),
+            _ => None,
+        })
+        .collect();
+    names[names.len().saturating_sub(2)..]
+        .iter()
+        .collect::<PathBuf>()
+        .to_string_lossy()
+        .into_owned()
+}
+
 impl fmt::Debug for EncodedPath {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         fmt::Debug::fmt(&self.0, f)
@@ -233,6 +253,61 @@ pub mod temp_names {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Error details never carry a full path: the last two names only, and the displays
+    /// of the core's errors that hold paths use that form.
+    #[test]
+    fn short_paths_in_error_details() {
+        use crate::CoreError;
+        use crate::platform::{PlatformError, PlatformErrorKind};
+        let root = std::env::temp_dir()
+            .join("Some User")
+            .join("World of Warcraft");
+        let deep = root
+            .join("_retail_")
+            .join("WTF")
+            .join("Account")
+            .join("1#2");
+        assert_eq!(
+            short_path(&deep),
+            Path::new("Account").join("1#2").to_string_lossy()
+        );
+        assert_eq!(short_path(Path::new("only")), "only");
+        assert_eq!(short_path(Path::new("")), "");
+        let full = deep.to_string_lossy().into_owned();
+        let shown = [
+            PlatformError::new(
+                "move",
+                Some(&deep),
+                PlatformErrorKind::ComponentIsLink { at: deep.clone() },
+                Some(5),
+            )
+            .to_string(),
+            PlatformError::new(
+                "remove",
+                Some(&deep),
+                PlatformErrorKind::TargetMismatch {
+                    found: deep.clone().into_os_string(),
+                },
+                None,
+            )
+            .to_string(),
+            CoreError::MovedByAnotherTool { at: deep.clone() }.to_string(),
+            CoreError::NotAFolder { at: deep.clone() }.to_string(),
+            CoreError::from(PlatformError::new(
+                "read",
+                Some(&deep),
+                PlatformErrorKind::Other,
+                Some(1),
+            ))
+            .to_string(),
+        ];
+        for s in shown {
+            assert!(!s.contains("Some User"), "{s}");
+            assert!(!s.contains(&full), "{s}");
+            assert!(s.contains("1#2"), "{s}");
+        }
+    }
 
     #[test]
     fn encoded_path_round_trips() {

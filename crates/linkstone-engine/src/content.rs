@@ -9,7 +9,7 @@
 use std::path::Path;
 
 use linkstone_core::CoreError;
-use linkstone_core::model::EncodedPath;
+use linkstone_core::model::{EncodedPath, short_path};
 use linkstone_core::platform::{EntryKind, Fs, LinkInfo, LinkOps, Node};
 use linkstone_core::restore::{InnerLink, ItemKind, ManifestEntry, ManifestItem};
 use linkstone_core::walk;
@@ -57,7 +57,10 @@ pub(crate) fn describe(
     let info = fs.file_info(path)?;
     if info.is_link {
         return Err(CoreError::Unexpected {
-            what: format!("a link cannot go into a restore point: {}", path.display()),
+            what: format!(
+                "a link cannot go into a restore point: {}",
+                short_path(path)
+            ),
         });
     }
     let mut entries = Vec::new();
@@ -106,7 +109,7 @@ pub(crate) fn describe(
                         return Err(CoreError::Unexpected {
                             what: format!(
                                 "not a plain file, folder or link inside: {} ({other:?})",
-                                at.display()
+                                short_path(&at)
                             ),
                         });
                     }

@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use linkstone_core::model::AccountId;
+use linkstone_core::model::{AccountId, short_path};
 use linkstone_core::{CoreError, ErrorCode};
 use serde::{Deserialize, Serialize};
 
@@ -57,7 +57,9 @@ pub enum EngineError {
 
     /// A path the engine was about to touch is not inside the version folder, checked by
     /// an identity walk (I-1, I-2).
-    #[error("refused a path outside the version folder: {path:?}")]
+    /// Paths in these displays are shortened to their last two names: error details
+    /// reach the player's "Copy report". The fields keep the full paths.
+    #[error("refused a path outside the version folder: {:?}", short_path(.path))]
     OutsideVersion { path: PathBuf },
 
     /// The request does not fit this version (unknown account, no main...).
@@ -79,12 +81,19 @@ pub enum EngineError {
 
     /// H-2: the main's settings folder is no longer the folder the plan saw (it moved, was
     /// replaced, or became a link). The current account was put back and the run stopped.
-    #[error("the main's settings folder changed during the run: {path:?}")]
+    #[error("the main's settings folder changed during the run: {:?}", short_path(.path))]
     MainFolderChanged { path: PathBuf },
 
     /// PM-01 after retries, diagnosed (A-10).
-    #[error("{path:?} is in use or protected: {cause:?}")]
+    #[error("{:?} is in use or protected: {cause:?}", short_path(.path))]
     InUse { cause: InUseCause, path: PathBuf },
+
+    /// CP-08 (R5-1): a file the plan saw unlocked was made read-only (or Locked) after
+    /// the plan was shown. That account's change is refused and put back, the file left
+    /// as it is; the interface offers to review again (`planChanged`). `file` is relative
+    /// to the version folder.
+    #[error("{file} was made read-only after the plan was shown; it is left as it is")]
+    LockedSincePlan { file: String },
 
     /// A state that matches nothing expected: nothing more is changed and the version is
     /// look-only until a person has looked (section 4.5).
@@ -109,6 +118,7 @@ impl EngineError {
                 ..
             } => ErrorCode::RansomwareProtection,
             EngineError::InUse { .. } => ErrorCode::FileInUse,
+            EngineError::LockedSincePlan { .. } => ErrorCode::PlanChanged,
             EngineError::StalePlan { .. }
             | EngineError::NotApplicable { .. }
             | EngineError::RecoveryNeeded

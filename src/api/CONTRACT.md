@@ -258,7 +258,7 @@ there is no need to slow anything down.
 |---|---|---|
 | `historyId` | `HistoryId` or null | |
 | `done` | number | |
-| `failed` | `{ accountId, error: UiError }[]` | Each failed account was put back as it was. |
+| `failed` | `{ accountId, error: UiError }[]` | Each failed account was put back as it was. An account's `error` can be `planChanged`: a file the review saw unlocked (keybinds, macros, HUD layout, or the account's game options file) was made read-only during the run, so that account was refused and put back with the file left exactly as it is; the other accounts went on as usual. The interface offers "review again" for it (`build_plan` with the same request: the new review asks about a locked keybinds, macros or HUD layout file, and leaves a locked game options file alone with a note); `detail` names the file relative to the game version's folder. The `accountFailed` progress event carries the same code. |
 | `refused` | `UiError?` | Refused before any account changed. |
 | `cancelled` | boolean? | `cancel_waiting` was called; nothing changed. |
 | `notes` | `FinishNote[]` | `mainHasNoMacros`, `{kind:'mainFileEmpty', thing}`, `{kind:'characterKeybinds', count}`, `{kind:'keybindsBroughtBack', accountId}`, `{kind:'linkNotRecreated', accountId}`. |
@@ -284,7 +284,8 @@ additions below). A refused move is diagnosed: a program with files open is
 `fileInUse` with `program` (names joined with ", "), the folder itself held or an unnamed
 holder is `fileInUse` without `program`, no permission is `accessDenied`.
 `program?` (fileInUse, when known), `drive?`, `neededBytes?`, `freeBytes?` (notEnoughSpace),
-`detail?` (for the report only).
+`detail?` (for the report only; never a full path: a path in it is relative to the game
+version's folder, or its last two names).
 
 ### History
 

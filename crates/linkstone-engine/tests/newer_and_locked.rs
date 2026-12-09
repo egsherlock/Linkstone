@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use common::*;
+use linkstone_core::ErrorCode;
 use linkstone_core::platform::{Fs, Native};
 use linkstone_engine::{
     Answers, CopyFile, EngineError, GameCheck, Note, NullSink, Plan, Request, RequestKind, exec,
@@ -356,6 +357,7 @@ fn read_only_while_another_account_is_being_changed_is_refused() {
     assert_eq!(r.failed.len(), 1, "{r:?}");
     assert_eq!(r.failed[0].account, fx.acct(2));
     assert!(r.failed[0].rolled_back);
+    is_plan_changed(&r.failed[0]);
     detail_is_short(&fx, &r.failed[0].detail);
     // Caught by the account-start check alone: nothing in account 3's folder was touched,
     // so its change never reached the move (or any step).
@@ -401,6 +403,7 @@ fn read_only_part_way_through_an_accounts_own_change_is_refused_and_rolled_back(
     );
     assert!(is_read_only(&t), "still read-only after the refusal");
     assert!(!fx.linked_to(1, 0));
+    is_plan_changed(&r.failed[0]);
     detail_is_short(&fx, &r.failed[0].detail);
     // Caught by the check right before the move alone: the account's change had started
     // (its temp copy was written in its folder, so the account-start check had passed),
@@ -445,6 +448,8 @@ fn a_file_given_the_macos_locked_flag_part_way_through_is_refused_and_never_unlo
     assert_eq!(r.failed.len(), 1, "{r:?}");
     assert!(r.failed[0].rolled_back, "{r:?}");
     assert_eq!(read(&t), b"100#2 bindings-cache.wtf\n");
+    is_plan_changed(&r.failed[0]);
+    detail_is_short(&fx, &r.failed[0].detail);
     assert!(
         fx.faulty.is_locked_like_macos(&t),
         "the Locked flag was cleared"
@@ -578,6 +583,14 @@ fn an_account_settings_file_locked_part_way_through_a_merge_is_left_alone() {
     assert_eq!(r.failed.len(), 1, "{r:?}");
     assert!(r.failed[0].rolled_back, "{r:?}");
     assert_eq!(read(&t), own, "a locked settings file was merged into");
+    is_plan_changed(&r.failed[0]);
+    let root = fx.install.guard().root().to_string_lossy().into_owned();
+    assert!(!r.failed[0].detail.contains(&root), "{:?}", r.failed[0]);
+    assert!(
+        r.failed[0].detail.contains(SETTINGS_FILE),
+        "{:?}",
+        r.failed[0]
+    );
     assert!(is_read_only(&t));
     assert_nothing_lost(&before, &fx.snap());
     assert_eq!(fx.journal_unfinished(), 0);
@@ -647,6 +660,11 @@ fn touched_under(fx: &Fx, dir: &Path) -> Vec<String> {
             .map(|(_, to)| format!("moved to {}", to.display())),
     );
     out
+}
+
+/// R5-1: the refusal fails the account with `planChanged` (review again), not `unknown`.
+fn is_plan_changed(f: &linkstone_engine::AccountFailure) {
+    assert_eq!(f.code, ErrorCode::PlanChanged, "{f:?}");
 }
 
 /// R5-2: the refusal's detail names the file inside the game folder only.

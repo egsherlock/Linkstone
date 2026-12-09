@@ -20,7 +20,7 @@ use sha2::{Digest, Sha256};
 
 use crate::error::CoreError;
 use crate::journal::LINKSTONE_DIR;
-use crate::model::{EncodedPath, OpId};
+use crate::model::{EncodedPath, OpId, short_path};
 use crate::platform::{
     EntryKind, FileIdentity, Fs, Identity, LinkKind, LinkOps, Node, PlatformErrorKind,
 };
@@ -164,7 +164,10 @@ pub fn describe(
     let info = fs.file_info(path)?;
     if info.is_link {
         return Err(CoreError::Unexpected {
-            what: format!("a link cannot go into a restore point: {}", path.display()),
+            what: format!(
+                "a link cannot go into a restore point: {}",
+                short_path(path)
+            ),
         });
     }
     let mut entries = Vec::new();
@@ -179,7 +182,7 @@ pub fn describe(
                     return Err(CoreError::Unexpected {
                         what: format!(
                             "a link inside cannot go into a restore point: {}",
-                            path.join(&e.rel).display()
+                            short_path(&path.join(&e.rel))
                         ),
                     });
                 }
@@ -400,7 +403,7 @@ impl Store {
                 Node::Directory { .. } => {}
                 _ => {
                     return Err(CoreError::Unexpected {
-                        what: format!("not a folder inside a restore point: {}", dir.display()),
+                        what: format!("not a folder inside a restore point: {}", short_path(&dir)),
                     });
                 }
             }

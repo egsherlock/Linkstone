@@ -588,6 +588,51 @@ fn n3_1_first_copy_boundary_9_of_20_asks_10_does_not() {
     assert_eq!(read(&fx, "100#2", "bindings-cache.wtf"), binds(10));
 }
 
+/// The reset guard skips a UTF-8 byte-order mark: a main whose first line is a `bind ` or
+/// `MACRO ` line right after one counts it. Counted without the skip, 10 binds would read
+/// as 9 against the account's 20 (asks), and 3 macros as 2 against 6 (asks).
+#[test]
+fn n3_1_a_byte_order_mark_does_not_hide_the_first_line() {
+    const BOM: &[u8] = b"\xEF\xBB\xBF";
+    let with_bom = |body: Vec<u8>| [BOM, &body].concat();
+    let bind_lines = |n: usize| -> Vec<u8> {
+        (0..n)
+            .flat_map(|i| format!("bind K{i} ACTION{i}\r\n").into_bytes())
+            .collect()
+    };
+    let fx = first_copy(Some(0), &[Some(20)]);
+    fx.v.account("100#1")
+        .write("bindings-cache.wtf", &with_bom(bind_lines(10)));
+    let p = fx.plan(&Request::new(RequestKind::Link));
+    assert!(far_less(&p).is_empty(), "{:?}", p.questions);
+    assert!(!held(&p, &fx, 1));
+    // The same main without the mark, one bind fewer: asks, so the boundary is real.
+    fx.v.account("100#1")
+        .write("bindings-cache.wtf", &bind_lines(9));
+    let p = fx.plan(&Request::new(RequestKind::Link));
+    assert_eq!(far_less(&p).len(), 1, "{:?}", p.questions);
+
+    let fx = Fx::new(|v| {
+        let m = v.add_account("100#1");
+        m.write("macros-cache.txt", &with_bom(macros(3)));
+        let a = v.add_account("100#2");
+        a.write("macros-cache.txt", &macros(6));
+        names(&["100#1", "100#2"])
+    });
+    let p = fx.plan(&Request::new(RequestKind::Link));
+    assert!(
+        !p.questions.iter().any(|q| matches!(
+            q,
+            Question::MainHasFarLess {
+                thing: CopyFile::Macros,
+                ..
+            }
+        )),
+        "{:?}",
+        p.questions
+    );
+}
+
 #[test]
 fn n3_1_main_missing_or_empty_asks_account_missing_or_tiny_never_does() {
     // The main has no keybinds file.

@@ -721,14 +721,42 @@ pub type Native = windows::WindowsPlatform;
 pub type Native = unix::UnixPlatform;
 
 /// Why a platform call failed. `code` is the raw OS error when there was one.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("{op} failed on {path:?}: {kind:?} (os error {code:?})")]
+///
+/// Its display is for error details, which reach the player's "Copy report": paths in it
+/// are shortened to their last two names ([`crate::model::short_path`]). The fields keep
+/// the full paths.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlatformError {
     pub op: &'static str,
     pub path: Option<PathBuf>,
     pub kind: PlatformErrorKind,
     pub code: Option<i32>,
 }
+
+impl fmt::Display for PlatformError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        use crate::model::short_path;
+        let path = self.path.as_deref().map(short_path);
+        write!(f, "{} failed on {path:?}: ", self.op)?;
+        match &self.kind {
+            PlatformErrorKind::ComponentIsLink { at } => {
+                write!(f, "ComponentIsLink {{ at: {:?} }}", short_path(at))?;
+            }
+            PlatformErrorKind::ComponentNotDirectory { at } => {
+                write!(f, "ComponentNotDirectory {{ at: {:?} }}", short_path(at))?;
+            }
+            PlatformErrorKind::TargetMismatch { found } => write!(
+                f,
+                "TargetMismatch {{ found: {:?} }}",
+                short_path(Path::new(found))
+            )?,
+            other => write!(f, "{other:?}")?,
+        }
+        write!(f, " (os error {:?})", self.code)
+    }
+}
+
+impl std::error::Error for PlatformError {}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PlatformErrorKind {

@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use crate::model::short_path;
 use crate::platform::{PlatformError, PlatformErrorKind};
 
 /// The UI's `ErrorCode` (`src/api/types.ts`). Variants after `Unknown` are reasons the
@@ -20,6 +21,9 @@ pub enum ErrorCode {
     GameRunning,
     OtherWindow,
     Busy,
+    /// Something on disk changed since the plan was shown, so that account was refused
+    /// and put back: show the review again (CP-08, a file made read-only during a run).
+    PlanChanged,
     Unknown,
     HistoryDamaged,
     NewerHistory,
@@ -79,11 +83,13 @@ pub enum CoreError {
     /// "Retail's settings have been moved to another place by another tool..." (EX-10),
     /// and the account-folder case of EX-09 ("This account's whole folder is shared with
     /// another account by another tool").
-    #[error("a folder on the path is a link: {at:?}")]
+    /// Its display, like every one here, shortens a path to its last two names: error
+    /// details reach the player's "Copy report".
+    #[error("a folder on the path is a link: {:?}", short_path(.at))]
     MovedByAnotherTool { at: PathBuf },
 
     /// A folder on the path is a file or otherwise not a folder (I-2). Unknown: stop.
-    #[error("a component on the path is not a folder: {at:?}")]
+    #[error("a component on the path is not a folder: {:?}", short_path(.at))]
     NotAFolder { at: PathBuf },
 
     /// "Linkstone's backup folder for Retail has been moved..." (EX-21).

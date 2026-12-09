@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use linkstone_core::CoreError;
 use linkstone_core::journal::LINKSTONE_DIR;
-use linkstone_core::model::EncodedPath;
+use linkstone_core::model::{EncodedPath, short_path};
 use linkstone_core::platform::denial::{self, Denial, DenialReason};
 use linkstone_core::platform::{
     Attributes, FileIdentity, LinkKind, Node, Platform, PlatformError, PlatformErrorKind,
@@ -286,13 +286,12 @@ pub(crate) fn locked_since_plan(fs: &dyn linkstone_core::platform::Fs, p: &Path)
         .is_ok_and(|i| !i.is_dir && !i.is_link && i.attributes.read_only)
 }
 
-/// The detail for that refusal: the path inside the version folder only (it reaches the
-/// player's "Copy report", so no user or drive names).
-pub(crate) fn locked_since_plan_message(from: &EncodedPath) -> String {
-    format!(
-        "{} was made read-only after the plan was shown; it is left as it is",
-        from.display_lossy()
-    )
+/// That refusal (R5-1): `planChanged` for the account, with the path inside the version
+/// folder only (it reaches the player's "Copy report", so no user or drive names).
+pub(crate) fn locked_since_plan_error(from: &EncodedPath) -> EngineError {
+    EngineError::LockedSincePlan {
+        file: from.display_lossy(),
+    }
 }
 
 fn attention(kind: AttentionKind, path: &EncodedPath, other: Option<&EncodedPath>) -> StepError {
@@ -740,11 +739,11 @@ pub(crate) fn run(
             let Some(x) = expected.filter(|_| found == expected) else {
                 return Err(unexpected(format!(
                     "{} is not what the plan expected",
-                    f.display()
+                    from.display_lossy()
                 )));
             };
             if *refuse_read_only && locked_since_plan(fs, &f) {
-                return Err(unexpected(locked_since_plan_message(from)));
+                return Err(StepError::Failed(locked_since_plan_error(from)));
             }
             let mut unlocked = false;
             match unlock.map(|_| fs.move_exclusive(&f, &t)) {
@@ -821,7 +820,10 @@ pub(crate) fn run(
             ctx.fenced(&t)?;
             ctx.fenced(&a)?;
             if !matches!(ctx.node(&t)?, Node::DirLink(_)) {
-                return Err(unexpected(format!("{} is not the new link", t.display())));
+                return Err(unexpected(format!(
+                    "{} is not the new link",
+                    temp.display_lossy()
+                )));
             }
             ctx.act(&t, || fs.move_exclusive(&t, &a))?;
             if let Some(parent) = a.parent() {
@@ -845,7 +847,7 @@ pub(crate) fn run(
             } else {
                 Err(unexpected(format!(
                     "{} does not reach the main's settings",
-                    a.display()
+                    at.display_lossy()
                 )))
             }
         }
@@ -863,7 +865,7 @@ pub(crate) fn run(
                 Node::DirLink(_) if fell_back => Ok(json!({ "fallback": "junction" })),
                 _ => Err(unexpected(format!(
                     "{} did not come back as recorded",
-                    ctx.abs(at).display()
+                    at.display_lossy()
                 ))),
             }
         }
@@ -875,7 +877,7 @@ pub(crate) fn run(
                 _ => {
                     return Err(unexpected(format!(
                         "{} changed since the plan",
-                        a.display()
+                        at.display_lossy()
                     )));
                 }
             }
@@ -890,7 +892,7 @@ pub(crate) fn run(
             } else {
                 Err(unexpected(format!(
                     "{} did not come back as expected",
-                    ctx.abs(at).display()
+                    at.display_lossy()
                 )))
             }
         }
@@ -1468,7 +1470,7 @@ fn read_settings(
         Ok(b) => Ok(b),
         Err(r) => Err(unexpected(format!(
             "{} is not a settings file Linkstone reads ({r:?})",
-            path.display()
+            short_path(path)
         ))),
     }
 }

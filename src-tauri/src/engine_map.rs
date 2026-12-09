@@ -145,6 +145,8 @@ pub fn error_code(c: CoreCode) -> (ErrorCode, Option<String>) {
         CoreCode::GameRunning => same(ErrorCode::GameRunning),
         CoreCode::OtherWindow => same(ErrorCode::OtherWindow),
         CoreCode::Busy => same(ErrorCode::Busy),
+        // R5-1: an account refused because a file was locked after the review.
+        CoreCode::PlanChanged => same(ErrorCode::PlanChanged),
         CoreCode::Unknown => same(ErrorCode::Unknown),
         other => (
             ErrorCode::Unknown,
@@ -767,6 +769,27 @@ mod tests {
         assert_eq!(c, ErrorCode::Unknown);
         assert_eq!(name.as_deref(), Some("historyDamaged"));
         assert_eq!(error_code(CoreCode::Busy).0, ErrorCode::Busy);
+    }
+
+    /// R5-1: a file locked after the review fails its account with `planChanged`, the
+    /// detail naming the file inside the version folder.
+    #[test]
+    fn a_file_locked_since_the_plan_is_plan_changed() {
+        assert_eq!(
+            error_code(CoreCode::PlanChanged),
+            (ErrorCode::PlanChanged, None)
+        );
+        let e = engine_error(&engine::EngineError::LockedSincePlan {
+            file: "WTF/Account/100#2/bindings-cache.wtf".into(),
+        });
+        assert_eq!(e.code, ErrorCode::PlanChanged);
+        assert!(
+            e.detail
+                .as_deref()
+                .unwrap()
+                .starts_with("WTF/Account/100#2/bindings-cache.wtf was made read-only"),
+            "{e:?}"
+        );
     }
 }
 

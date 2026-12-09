@@ -1262,6 +1262,7 @@ fn the_main_folder_replaced_mid_run_puts_the_current_account_back_and_stops() {
         res.failed.iter().any(|f| f.account_id == acc(3)),
         "the interface is told: {res:?}"
     );
+    assert_no_full_path(&fx, &to_json(&res));
     assert_nothing_lost(&before, &fx.snap());
 }
 
@@ -1300,6 +1301,7 @@ fn a_folder_appearing_in_the_way_mid_run_is_left_alone() {
     assert!(fx.linked_to(2, 1));
     assert!(fx.is_real(3));
     assert_eq!(std::fs::read(p3.join("Appeared.lua")).unwrap(), b"-- new\n");
+    assert_no_full_path(&fx, &to_json(&res));
     assert_nothing_lost(&before, &fx.snap());
     let d = detail(&core, &id);
     assert_eq!(st(&d), ["main", "linked", "notLinked"], "{d}");
@@ -2584,4 +2586,223 @@ fn replace_shared_answered_for_another_account_is_refused() {
     assert_eq!(refused_for(&res), json!(["othersUseAnotherMain"]));
     assert_same(&before, &fx.snap());
     assert!(fx.linked_to(3, 2));
+}
+
+// ---------------------------------------------------------------------------------------
+// R5-1: a file locked during the run; no full path in any error detail
+
+/// R5-1: a keybinds file made read-only while another account is being changed fails
+/// its own account with `planChanged` (the interface offers to review again), names the
+/// file inside the game folder only, and leaves it exactly as it was. The other account
+/// is linked as usual.
+#[test]
+fn a_file_locked_during_the_run_fails_that_account_with_plan_changed() {
+    let fx = Fx::retail();
+    let core = fx.start();
+    let id = fx.id(&core);
+    let plan = core.build_plan(link_req(&id, &[2, 3], Some(1))).unwrap();
+    assert!(plan.questions.is_empty(), "{plan:?}");
+    let before = fx.snap();
+    let locked: Mutex<Option<(u32, PathBuf)>> = Mutex::new(None);
+    let events = Events::default();
+    let res = core
+        .apply_plan(&plan.plan_id, &|e| {
+            let v = to_json(&e);
+            let mut l = locked.lock().unwrap();
+            if v["kind"] == "accountDone" && l.is_none() {
+                // The other account's keybinds are locked once this one is done: after
+                // the plan was checked again under the lock, before that account's turn.
+                let other = if v["accountId"] == json!(acc(2)) {
+                    3
+                } else {
+                    2
+                };
+                let t = fx.account_dir(other).join("bindings-cache.wtf");
+                set_read_only(fx.install.guard(), &t, true);
+                *l = Some((other, t));
+            }
+            events.push(e);
+        })
+        .unwrap();
+    let (other, t) = locked
+        .lock()
+        .unwrap()
+        .clone()
+        .expect("one account finished");
+    assert_eq!(res.done, 1, "{res:?}");
+    assert_eq!(res.failed.len(), 1, "{res:?}");
+    let f = &res.failed[0];
+    assert_eq!(f.account_id, acc(other));
+    assert_eq!(f.error.code, ErrorCode::PlanChanged, "{res:?}");
+    let d = f.error.detail.as_deref().unwrap_or_default();
+    assert!(d.contains("bindings-cache.wtf"), "{d}");
+    assert!(d.contains("read-only"), "{d}");
+    assert_no_full_path(&fx, &to_json(&res));
+    // The progress event for it says the same.
+    let failed_event: Vec<Value> = events
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .map(to_json)
+        .filter(|v| v["kind"] == "accountFailed")
+        .collect();
+    assert_eq!(failed_event.len(), 1, "{failed_event:?}");
+    assert_eq!(failed_event[0]["accountId"], json!(acc(other)));
+    assert_eq!(failed_event[0]["error"]["code"], json!("planChanged"));
+    assert_eq!(failed_event[0]["rolledBack"], json!(true));
+    // Left exactly as it was, still read-only; that account put back, the other linked.
+    assert_eq!(
+        std::fs::read(&t).unwrap(),
+        format!("{} bindings-cache.wtf\n", acc(other)).into_bytes()
+    );
+    assert!(
+        linkstone_core::platform::Fs::file_info(&Native::default(), &t)
+            .unwrap()
+            .attributes
+            .read_only,
+        "unlocked"
+    );
+    assert!(fx.is_real(other), "the locked account is put back");
+    assert!(fx.linked_to(5 - other, 1), "the other account is linked");
+    assert_nothing_lost(&before, &fx.snap());
+    set_read_only(fx.install.guard(), &t, false);
+}
+
+/// The fake install's own temp folder name (unique to this test) and the app data
+/// folder's: a full path to anything under either would carry one of them.
+fn full_path_tokens(fx: &Fx) -> Vec<String> {
+    let name = |p: &std::path::Path| p.file_name().unwrap().to_string_lossy().into_owned();
+    let test_dir = fx.install.root().parent().unwrap();
+    vec![name(test_dir), name(fx.app_dir.path())]
+}
+
+/// Nothing in `v` (a result as the interface receives it, every error's detail in it)
+/// holds a full path.
+fn assert_no_full_path(fx: &Fx, v: &Value) {
+    let text = v.to_string();
+    for t in full_path_tokens(fx) {
+        assert!(
+            !text.contains(&t),
+            "a full path ({t}) reached the interface: {text}"
+        );
+    }
+}
+
+/// A fault built for a fixture (some carry a path inside its install).
+type FaultFor = Box<dyn Fn(&Fx) -> Fault>;
+
+/// Every error detail that can come back from a run carries no full path: the path is
+/// relative to the game version's folder, or its last two names. Each failure kind that
+/// can be driven through the commands on a fake install: a platform call failing in
+/// each way the engine words (in use, no permission, no space, a link or a file on the
+/// path, a name already taken, anything else), before the run (a refusal) and inside an
+/// account (a failed account), and recovery failing at the next start.
+#[test]
+fn no_error_detail_carries_a_full_path() {
+    use linkstone_core::platform::PlatformErrorKind as K;
+    let setup = |v: &Version| {
+        let one = v.add_account(acc(1));
+        one.add_character("Silvermoon", "Thunderhoof");
+        v.add_account(acc(2));
+    };
+    // A full path inside the install, for the kinds that carry one of their own.
+    let deep = |fx: &Fx| fx.account_dir(2).join("SavedVariables");
+    let kinds: Vec<(&str, FaultFor)> = vec![
+        ("in use", Box::new(|_| Fault::sharing_violation())),
+        ("no permission", Box::new(|_| Fault::access_denied())),
+        ("no space", Box::new(|_| Fault::disk_full())),
+        ("name taken", Box::new(|_| Fault::already_exists())),
+        ("other", Box::new(|_| Fault::Fail(K::Other, Some(1)))),
+        (
+            "a link on the path",
+            Box::new(move |fx| Fault::Fail(K::ComponentIsLink { at: deep(fx) }, None)),
+        ),
+        (
+            "a file on the path",
+            Box::new(move |fx| Fault::Fail(K::ComponentNotDirectory { at: deep(fx) }, None)),
+        ),
+        (
+            "a link changed",
+            Box::new(move |fx| {
+                Fault::Fail(
+                    K::TargetMismatch {
+                        found: deep(fx).into_os_string(),
+                    },
+                    None,
+                )
+            }),
+        ),
+    ];
+    let mut seen_failed = 0;
+    let mut seen_refused = 0;
+    for (name, fault) in &kinds {
+        // Inside an account: the first move of the run (its settings set aside), and
+        // before the run: the first folder Linkstone makes for itself.
+        for (op, inside) in [(ops::MOVE_EXCLUSIVE, true), (ops::CREATE_DIR, false)] {
+            let fx = Fx::build(setup, true);
+            let faulty = fx.faulty.clone().unwrap();
+            let core = fx.start();
+            let id = fx.id(&core);
+            let plan = core.build_plan(link_req(&id, &[2], Some(1))).unwrap();
+            faulty.reset();
+            // In use and no permission are tried again (PM-01): fail every try.
+            let tries = if name.starts_with("in use") || name.starts_with("no permission") {
+                10
+            } else {
+                1
+            };
+            for nth in 1..=tries {
+                faulty.inject_named(op, nth, fault(&fx));
+            }
+            let res = core.apply_plan(&plan.plan_id, &|e| {
+                let _ = to_json(&e);
+            });
+            let v = match &res {
+                Ok(r) => to_json(r),
+                Err(e) => to_json(e),
+            };
+            assert_no_full_path(&fx, &v);
+            match &res {
+                Ok(r) if !r.failed.is_empty() => seen_failed += 1,
+                Ok(r) if r.refused.is_some() => seen_refused += 1,
+                Err(_) => seen_refused += 1,
+                Ok(r) => assert!(
+                    !inside || r.done == 1,
+                    "{name} at {op}: neither failed nor done: {v}"
+                ),
+            }
+        }
+    }
+    assert!(seen_failed >= kinds.len(), "{seen_failed} failed accounts");
+    assert!(seen_refused >= 1, "{seen_refused} refusals");
+
+    // Recovery failing at the next start: a crash mid-run, then a platform call failing
+    // while recovery puts the account back.
+    for (name, fault) in &kinds {
+        let fx = Fx::build(setup, true);
+        let faulty = fx.faulty.clone().unwrap();
+        let core = fx.start();
+        let id = fx.id(&core);
+        let plan = core.build_plan(link_req(&id, &[2], Some(1))).unwrap();
+        faulty.reset();
+        faulty.inject_named(ops::CREATE_DIR_LINK, 1, Fault::CrashAfter);
+        assert!(catch_crash(|| core.apply_plan(&plan.plan_id, &|_| {})).is_err());
+        drop(core);
+        faulty.reset();
+        // Every change recovery tries fails.
+        for n in 1..=50 {
+            faulty.inject_at(n, fault(&fx));
+        }
+        let core = fx.open();
+        let rep = to_json(&core.recover_pending());
+        assert_no_full_path(&fx, &rep);
+        assert!(
+            rep["rolledBack"] == json!([]) && rep["finished"] == json!([]),
+            "recovery, {name}: the fault was not met: {rep}"
+        );
+        // Whatever recovery left, what the version then shows carries none either.
+        faulty.reset();
+        assert_no_full_path(&fx, &detail(&core, &id));
+    }
 }
