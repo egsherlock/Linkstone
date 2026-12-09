@@ -14,6 +14,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+pub mod denial;
 pub mod session;
 #[cfg(unix)]
 pub mod unix;
@@ -196,6 +197,16 @@ pub struct CreatedLink {
     pub resolves_to: FileIdentity,
 }
 
+/// What an exact re-creation produced.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecreatedLink {
+    /// Identity of the new link object (I-11 temp item).
+    pub link_identity: FileIdentity,
+    /// Where it leads now, if it can be followed; a link re-created to a missing target
+    /// is broken, as it was before.
+    pub resolves_to: Result<FileIdentity, i32>,
+}
+
 /// What a link removal did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RemovedLink {
@@ -261,6 +272,31 @@ pub trait LinkOps: Send + Sync {
         link: &Path,
         expected_stored_target: &std::ffi::OsStr,
     ) -> Result<RemovedLink, PlatformError>;
+
+    /// Re-create, at the temporary name `temp`, a directory link exactly as it was
+    /// recorded (`kind`, `stored_target` and `print_name` from its [`LinkInfo`]), for
+    /// bring back (section 4: "re-create the recorded link"). The target need not exist,
+    /// so a broken link comes back broken. The only check is that what was written reads
+    /// back identically. `temp` must not exist (A-04); never call it on the final name
+    /// (I-5). Windows re-creates junctions only (a directory symbolic link needs
+    /// Developer Mode and is replaced by a junction, EX-13); Unix re-creates symlinks
+    /// only; other kinds, and a junction to a volume root, are refused. The default, for
+    /// implementations that cannot do it, is an [`PlatformErrorKind::Unsupported`] error.
+    fn recreate_dir_link(
+        &self,
+        temp: &Path,
+        kind: LinkKind,
+        stored_target: &std::ffi::OsStr,
+        print_name: Option<&std::ffi::OsStr>,
+    ) -> Result<RecreatedLink, PlatformError> {
+        let _ = (kind, stored_target, print_name);
+        Err(PlatformError::new(
+            "recreate_dir_link",
+            Some(temp),
+            PlatformErrorKind::Unsupported,
+            None,
+        ))
+    }
 }
 
 /// Identity by handle and the I-2 component walk.

@@ -23,8 +23,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Once};
 
 use linkstone_core::platform::{
-    CreatedLink, DirEntry, FileIdentity, FileInfo, FileLock, Fs, LinkOps, Native, Node, Platform,
-    PlatformError, PlatformErrorKind, RemovedLink,
+    CreatedLink, DirEntry, FileIdentity, FileInfo, FileLock, Fs, LinkKind, LinkOps, Native, Node,
+    Platform, PlatformError, PlatformErrorKind, RecreatedLink, RemovedLink,
 };
 
 use crate::fakes::{FakeClock, FakeProcesses};
@@ -49,6 +49,7 @@ pub mod ops {
     pub const INSPECT: &str = "inspect";
     pub const REMOVE_DIR_LINK: &str = "remove_dir_link";
     pub const LOCK_HELD: &str = "lock_held";
+    pub const RECREATE_DIR_LINK: &str = "recreate_dir_link";
 
     /// Operations that change the disk. Crash enumeration usually needs only these.
     pub const MUTATING: &[&str] = &[
@@ -63,6 +64,7 @@ pub mod ops {
         REMOVE_OWN_EMPTY_DIR,
         CREATE_DIR_LINK,
         REMOVE_DIR_LINK,
+        RECREATE_DIR_LINK,
     ];
 }
 
@@ -380,6 +382,18 @@ impl LinkOps for FaultyPlatform {
     fn remove_dir_link(&self, link: &Path, expected: &OsStr) -> Result<RemovedLink, PlatformError> {
         self.run(ops::REMOVE_DIR_LINK, link, || {
             self.links.remove_dir_link(link, expected)
+        })
+    }
+    fn recreate_dir_link(
+        &self,
+        temp: &Path,
+        kind: LinkKind,
+        stored_target: &OsStr,
+        print_name: Option<&OsStr>,
+    ) -> Result<RecreatedLink, PlatformError> {
+        self.run(ops::RECREATE_DIR_LINK, temp, || {
+            self.links
+                .recreate_dir_link(temp, kind, stored_target, print_name)
         })
     }
 }

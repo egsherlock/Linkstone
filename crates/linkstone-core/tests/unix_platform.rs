@@ -239,3 +239,104 @@ fn identity_ignores_how_the_path_is_written() {
         n().final_path(&target).unwrap()
     );
 }
+
+#[test]
+fn a_symlink_comes_back_exactly_including_a_broken_one() {
+    let t = TestDir::new();
+    let temp = t.join("T");
+    let stored = OsStr::new("../nowhere/SavedVariables");
+    let made = n()
+        .recreate_dir_link(&temp, LinkKind::Symlink { relative: true }, stored, None)
+        .unwrap();
+    assert!(made.resolves_to.is_err(), "still broken");
+    match n().inspect(&temp).unwrap() {
+        Node::DirLink(l) => assert_eq!(l.stored_target.as_os_str(), stored),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(
+        n().recreate_dir_link(&temp, LinkKind::Symlink { relative: true }, stored, None)
+            .unwrap_err()
+            .kind,
+        PlatformErrorKind::AlreadyExists
+    );
+    assert_eq!(
+        n().recreate_dir_link(&t.join("J"), LinkKind::Junction, stored, None)
+            .unwrap_err()
+            .kind,
+        PlatformErrorKind::Unsupported
+    );
+}
+
+#[test]
+fn restore_points_keep_symlinks_inside_as_links() {
+    use linkstone_core::model::{EncodedPath, OpId};
+    use linkstone_core::restore::{self, Check, CheckDepth, Manifest, RestorePointId, Store};
+    let install = FakeInstall::new();
+    let v = install.version("_retail_", "wow", "World of Warcraft.app");
+    let main = v.add_account("123456789#1");
+    let alt = v.add_account("123456789#2");
+    junction(
+        install.guard(),
+        &alt.settings().join("Shared addon"),
+        &main.settings(),
+    );
+    let main_before = Snapshot::take(&main.settings());
+    let original = std::path::Path::new("WTF")
+        .join("Account")
+        .join("123456789#2")
+        .join("SavedVariables");
+    let (item, inner) = restore::describe_keeping_links(
+        &n(),
+        &n(),
+        &alt.settings(),
+        EncodedPath::from(original.as_path()),
+        "x",
+    )
+    .unwrap();
+    assert_eq!(item.files, 3);
+    assert_eq!(inner.len(), 1);
+    let store = Store::new(v.path());
+    store.prepare(&n(), &n(), &n()).unwrap();
+    let id = RestorePointId::new("2026-12-09T15:30:05Z".parse().unwrap(), 1);
+    let m = Manifest {
+        v: restore::MANIFEST_VERSION,
+        id: id.clone(),
+        op: OpId::new(),
+        created: "2026-12-09T15:30:05Z".into(),
+        label: "x".into(),
+        version_name: "Retail".into(),
+        version_folder: EncodedPath::new("_retail_"),
+        product: None,
+        items: vec![item],
+        removed_links: Vec::new(),
+    };
+    let point = store.create_with_links(&n(), &m, &inner).unwrap();
+    let dest = store.prepare_item(&n(), &n(), &point, &original).unwrap();
+    n().move_exclusive(&alt.settings(), &dest).unwrap();
+    assert!(matches!(
+        store
+            .check_with(&n(), &n(), &id, CheckDepth::Content)
+            .unwrap(),
+        Check::Complete(_)
+    ));
+    assert_same(&main_before, &Snapshot::take(&main.settings()));
+}
+
+#[test]
+fn a_parent_without_write_permission_is_no_permission() {
+    use linkstone_core::platform::denial::{Denial, diagnose};
+    use linkstone_core::platform::session::current_user;
+    use std::os::unix::fs::PermissionsExt;
+    if current_user().unwrap().elevated {
+        eprintln!("running as root: permissions are not enforced; not run");
+        return;
+    }
+    let t = TestDir::new();
+    let parent = folder(&t, "parent");
+    let p = parent.join("a.lua");
+    assert_eq!(diagnose(&p).unwrap(), Denial::Unknown);
+    std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let result = diagnose(&p);
+    std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(result.unwrap(), Denial::NoPermission);
+}

@@ -27,8 +27,8 @@ use windows_sys::Win32::System::IO::DeviceIoControl;
 
 use super::{
     Attributes, CloudProvider, CreatedLink, DirEntry, EntryKind, FileIdentity, FileInfo, FileLock,
-    Fs, Identity, LinkInfo, LinkKind, LinkOps, Node, PlatformError, PlatformErrorKind, RemovedLink,
-    VolumeInfo, VolumeProbe,
+    Fs, Identity, LinkInfo, LinkKind, LinkOps, Node, PlatformError, PlatformErrorKind,
+    RecreatedLink, RemovedLink, VolumeInfo, VolumeProbe,
 };
 
 // Numeric constants are spelled out here rather than imported so the meaning of each
@@ -784,6 +784,46 @@ impl LinkOps for WindowsPlatform {
         }
         drop(h);
         Ok(RemovedLink { cleared_read_only })
+    }
+
+    fn recreate_dir_link(
+        &self,
+        temp: &Path,
+        kind: LinkKind,
+        stored_target: &OsStr,
+        print_name: Option<&OsStr>,
+    ) -> Result<RecreatedLink, PlatformError> {
+        const OP: &str = "recreate_dir_link";
+        let refuse = |k| PlatformError::new(OP, Some(temp), k, None);
+        super::require_plain_absolute(OP, temp)?;
+        if kind != LinkKind::Junction {
+            return Err(refuse(PlatformErrorKind::Unsupported));
+        }
+        let substitute: Vec<u16> = stored_target.encode_wide().collect();
+        let print: Vec<u16> = print_name
+            .map(|p| p.encode_wide().collect())
+            .unwrap_or_default();
+        if substitute.is_empty() || substitute.contains(&0) || print.contains(&0) {
+            return Err(refuse(PlatformErrorKind::BadPath));
+        }
+        if is_volume_root_target(&substitute) {
+            return Err(refuse(PlatformErrorKind::VolumeRootTarget));
+        }
+        make_mount_point(temp, &substitute, &print)?;
+        match self.inspect(temp)? {
+            Node::DirLink(info)
+                if info.kind == LinkKind::Junction
+                    && info.stored_target.as_os_str() == stored_target
+                    && info.print_name.as_deref().unwrap_or_default()
+                        == print_name.unwrap_or_default() =>
+            {
+                Ok(RecreatedLink {
+                    link_identity: info.identity,
+                    resolves_to: info.resolves_to,
+                })
+            }
+            _ => Err(refuse(PlatformErrorKind::LinkVerifyFailed)),
+        }
     }
 }
 

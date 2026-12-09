@@ -14,24 +14,41 @@ fn n() -> Native {
     Native::default()
 }
 
+/// Windows' built-in Administrators group: an elevated administrator's new files are
+/// usually owned by it rather than by the user.
+const ADMINISTRATORS: &str = "S-1-5-32-544";
+
 #[test]
-fn this_process_is_not_elevated_and_owns_what_it_makes() {
-    // Run on the owner's PC, not elevated. A CI runner that runs tests as an
-    // administrator would fail the first assertion by design.
+fn elevation_and_ownership_match_how_the_tests_run() {
     let me = current_user().unwrap();
-    assert!(!me.elevated, "tests are expected to run without elevation");
     assert!(me.user.as_str().starts_with("S-1-5-"), "{}", me.user);
     let t = TestDir::new();
     let d = t.join("made by me");
     mkdir(t.guard(), &d);
-    assert_eq!(owner(&d).unwrap(), me.user);
-    assert_eq!(owner(t.path()).unwrap(), me.user);
+    let made = owner(&d).unwrap();
+    if me.elevated {
+        // CI runners run elevated: the owner is this user or the Administrators group.
+        eprintln!("running elevated (CI?); owner is {made}");
+        assert!(
+            made == me.user || made.as_str() == ADMINISTRATORS,
+            "owner {made} is neither {} nor Administrators",
+            me.user
+        );
+    } else {
+        // The owner's PC: not elevated, and what this process makes is its own.
+        assert_eq!(made, me.user);
+        assert_eq!(owner(t.path()).unwrap(), me.user);
+    }
 }
 
 #[test]
 fn the_desktop_user_is_this_user_when_there_is_a_desktop() {
     match desktop_user() {
-        Ok(u) => assert_eq!(u, current_user().unwrap().user),
+        // Elevated as another user (PM-06) the two differ; only compare when not elevated.
+        Ok(u) if !current_user().unwrap().elevated => {
+            assert_eq!(u, current_user().unwrap().user)
+        }
+        Ok(u) => eprintln!("elevated run: desktop user {u} not compared"),
         Err(e) => eprintln!("no shell window in this session ({e}); comparison not run"),
     }
 }

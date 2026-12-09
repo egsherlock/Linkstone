@@ -251,3 +251,36 @@ pub fn set_case_sensitive(dir: &Path) -> std::io::Result<()> {
         Ok(())
     }
 }
+
+/// Replace the access list of `path` with one written in SDDL (for example
+/// `D:P(D;;SD;;;<sid>)(A;OICI;FA;;;<sid>)`), to build PM-01's deny-permission cases.
+/// The owner can always put a full-access list back.
+pub fn set_dacl_sddl(path: &Path, sddl: &str) -> std::io::Result<()> {
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW;
+    use windows_sys::Win32::Security::{PSECURITY_DESCRIPTOR, SetFileSecurityW};
+    const DACL_SECURITY_INFORMATION: u32 = 0x4;
+    let mut text: Vec<u16> = sddl.encode_utf16().collect();
+    text.push(0);
+    let mut sd: PSECURITY_DESCRIPTOR = null_mut();
+    // SAFETY: NUL-terminated SDDL; `sd` receives a LocalAlloc'd descriptor.
+    let ok = unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(text.as_ptr(), 1, &mut sd, null_mut())
+    };
+    if ok == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let w = z(path);
+    // SAFETY: NUL-terminated path and a valid descriptor.
+    let ok = unsafe { SetFileSecurityW(w.as_ptr(), DACL_SECURITY_INFORMATION, sd) };
+    let result = if ok == 0 {
+        Err(std::io::Error::last_os_error())
+    } else {
+        Ok(())
+    };
+    // SAFETY: allocated by the conversion above.
+    unsafe {
+        LocalFree(sd);
+    }
+    result
+}

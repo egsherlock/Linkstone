@@ -15,8 +15,8 @@ use std::path::{Component, Path, PathBuf};
 
 use super::{
     Attributes, CloudProvider, CreatedLink, DirEntry, EntryKind, FileIdentity, FileInfo, FileLock,
-    Fs, Identity, LinkInfo, LinkKind, LinkOps, Node, PlatformError, PlatformErrorKind, RemovedLink,
-    VolumeInfo, VolumeProbe,
+    Fs, Identity, LinkInfo, LinkKind, LinkOps, Node, PlatformError, PlatformErrorKind,
+    RecreatedLink, RemovedLink, VolumeInfo, VolumeProbe,
 };
 
 /// The real Unix platform.
@@ -199,6 +199,43 @@ impl LinkOps for UnixPlatform {
         Ok(RemovedLink {
             cleared_read_only: false,
         })
+    }
+
+    fn recreate_dir_link(
+        &self,
+        temp: &Path,
+        kind: LinkKind,
+        stored_target: &OsStr,
+        _print_name: Option<&OsStr>,
+    ) -> Result<RecreatedLink, PlatformError> {
+        const OP: &str = "recreate_dir_link";
+        super::require_plain_absolute(OP, temp)?;
+        if !matches!(kind, LinkKind::Symlink { .. }) || stored_target.is_empty() {
+            return Err(PlatformError::new(
+                OP,
+                Some(temp),
+                PlatformErrorKind::Unsupported,
+                None,
+            ));
+        }
+        // symlink(2) stores the text as given and fails with EEXIST if `temp` exists.
+        std::os::unix::fs::symlink(stored_target, temp).map_err(|e| io_err(OP, temp, &e))?;
+        match self.inspect(temp)? {
+            Node::DirLink(info) | Node::FileLink(info)
+                if info.stored_target.as_os_str() == stored_target =>
+            {
+                Ok(RecreatedLink {
+                    link_identity: info.identity,
+                    resolves_to: info.resolves_to,
+                })
+            }
+            _ => Err(PlatformError::new(
+                OP,
+                Some(temp),
+                PlatformErrorKind::LinkVerifyFailed,
+                None,
+            )),
+        }
     }
 }
 
