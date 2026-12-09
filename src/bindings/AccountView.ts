@@ -36,7 +36,7 @@ oldCharacterCount: number,
  */
 leftoverFolderCount: number, 
 /**
- * True only for a saved main.
+ * The main: saved, named by the journal, or found from links another tool made.
  */
 isMain: boolean, 
 /**

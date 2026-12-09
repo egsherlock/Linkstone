@@ -57,8 +57,8 @@ Conventions:
 | `open_system_settings` | `{ page: 'ransomwareProtection' }` | none | "Open Windows Security". Windows only. |
 | `copy_report` | none | `string` | Plain text for whoever helps the user. No passwords, no Battle.net numbers beyond the folder names. |
 | `set_update_notice` | `{ on: boolean }` | none | "Tell me if a game update breaks a link". Also sets `updateNoticeOffered`. |
-| `dismiss_question` | `{ versionId }` | none | "Not now" or "Leave it" on an account question. For `outsideFolder` the account stays not linked. |
-| `dismiss_found_linked` | `{ versionId }` | none | "Got it" on the one-time "Linkstone found your accounts already linked to WoW1" note. |
+| `dismiss_question` | `{ versionId }` | none | "Not now" or "Leave it" on an account question. Saved in the preferences per account and question kind; from then on that question no longer drives the card, and the row turns calm (`conditions` lose `broken`, gain `notLinked`; `reason` is kept). For `outsideFolder` the account is also switched off (`include` false). |
+| `dismiss_found_linked` | `{ versionId }` | none | "Got it" on the one-time "Linkstone found your accounts already linked to WoW1" note. Also saves the main that was found from the links (any other change to the version saves it too), so it stops being an inference. |
 
 `BuildPlanRequest`:
 
@@ -104,7 +104,7 @@ Conventions:
 | `oldInstall` | boolean | Battle.net no longer manages it. |
 | `lastPlayed` | `Time` or null | Newest dated `lastPlayed` of any account. Picks the first-run version. |
 | `playedAccountCount` | number | Accounts with at least one character or a game-written file. |
-| `firstRunState` | `'needsPick' \| 'alreadyLinkedNothingToDecide' \| 'twoMains' \| 'linked' \| 'putOff'` | `alreadyLinkedNothingToDecide`: every played account already follows one main, nothing differs, nothing broken: first run is skipped and Home shows the one-time note. |
+| `firstRunState` | `'needsPick' \| 'alreadyLinkedNothingToDecide' \| 'twoMains' \| 'linked' \| 'putOff'` | `linked` whenever there is a main: saved, named by Linkstone's history, or found from existing links (when no main is saved and every link between accounts of this version ends at one account, that account is the main and first run is skipped; the one-time note is `showFoundLinkedNote`). `twoMains`: links end at two or more accounts. `alreadyLinkedNothingToDecide` is no longer sent. |
 | `card` | `VersionCard` | |
 | `statuses` | `AccountStatus[]` | One per account, worked out with the same function as the rows (see Status rules). Used for the rail dot. |
 | `gameRunning` | boolean | Live. |
@@ -115,11 +115,11 @@ Conventions:
 | Field | Type | Notes |
 |---|---|---|
 | `version` | `VersionSummary` | |
-| `main` | `AccountId` or null | Null before a main is chosen. |
+| `main` | `AccountId` or null | The saved main, the one Linkstone's history names, or the one found from existing links (see `firstRunState`). Null only when there is none of these. |
 | `accounts` | `AccountView[]` | Licence order: this login's accounts by `licenceIndex`, then each other login, then old-style accounts whose login is unknown. Never sorted by status. |
 | `card` | `VersionCard` | Same as `version.card`. |
 | `drive` | string | Drive letter (or Mac volume) holding the version, for space messages. |
-| `showFoundLinkedNote` | boolean | The one-time note has not been dismissed. |
+| `showFoundLinkedNote` | boolean | The main was found from links another tool made (now, or saved from such a finding) and the one-time note has not been dismissed. |
 
 ### AccountView
 
@@ -139,7 +139,7 @@ Conventions:
 | `realmSummary` | `{kind:'single', place: Place} \| {kind:'many'} \| {kind:'none'}` | Over the counted characters. `none` when no place is known. |
 | `oldCharacterCount` | number | Listed characters last played over a year ago. |
 | `leftoverFolderCount` | number | Folders of characters no longer on the game's list. |
-| `isMain` | boolean | |
+| `isMain` | boolean | This account is `main` (saved, from history, or found from existing links). |
 | `include` | boolean | The user wants it linked (the Link switch). |
 | `isNew` | boolean | A licence that appeared since the user last answered about it. |
 | `conditions` | `('notLinked' \| 'changed' \| 'broken')[]` | `notLinked`: wanted but never linked. `changed`: the main's keybinds, macros or HUD layout changed since last brought over. `broken`: needs fixing (`reason` says why). |

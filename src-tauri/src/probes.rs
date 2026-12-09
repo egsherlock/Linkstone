@@ -1,6 +1,8 @@
 //! The real process and session probes, with a short memory: one scan evaluates every
 //! version and each evaluation asks for the process list, which is the slow part.
 
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -37,31 +39,31 @@ impl ProcessProbe for CachedProcesses {
     }
 }
 
-/// Whether Linkstone runs as the desktop's user, reused for up to `ttl`.
+/// Who Linkstone runs as, judged per game settings folder, reused for up to `ttl`.
 pub struct CachedSession {
     ttl: Duration,
-    last: Mutex<Option<(Instant, Session)>>,
+    last: Mutex<HashMap<PathBuf, (Instant, Session)>>,
 }
 
 impl CachedSession {
     pub fn new(ttl: Duration) -> Self {
         CachedSession {
             ttl,
-            last: Mutex::new(None),
+            last: Mutex::new(HashMap::new()),
         }
     }
 }
 
 impl SessionProbe for CachedSession {
-    fn session(&self) -> Session {
+    fn session(&self, folder: &Path) -> Session {
         let mut last = self.last.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((at, s)) = last.as_ref()
+        if let Some((at, s)) = last.get(folder)
             && at.elapsed() < self.ttl
         {
             return *s;
         }
-        let s = SystemSession.session();
-        *last = Some((Instant::now(), s));
+        let s = SystemSession.session(folder);
+        last.insert(folder.to_path_buf(), (Instant::now(), s));
         s
     }
 }

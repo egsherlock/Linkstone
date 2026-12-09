@@ -13,4 +13,9 @@ accounts: Array<AccountView>, card: VersionCard,
 /**
  * The drive letter holding the version (`C:`), or empty when there is none.
  */
-drive: string, showFoundLinkedNote: boolean, };
+drive: string, 
+/**
+ * The main was found from links another tool made, and the one-time "found your
+ * accounts already linked" note has not been dismissed.
+ */
+showFoundLinkedNote: boolean, };

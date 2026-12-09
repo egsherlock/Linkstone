@@ -6,7 +6,8 @@
 use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
 
-use linkstone_core::journal::{LINKSTONE_DIR, LOCK_FILE};
+use linkstone_core::journal::{self, LINKSTONE_DIR};
+use linkstone_core::platform::session::{self, ProcessUser, UserId};
 use linkstone_core::platform::{
     CloudProvider, Node, Platform, PlatformError, PlatformErrorKind, ProcessProbe, RunningProcess,
     VolumeInfo,
@@ -132,57 +133,95 @@ pub enum BattleNetState {
 // ---------------------------------------------------------------------------------------
 // Session (PM-06)
 
+/// Who Linkstone runs as, against the desktop's user and the owner of the game's settings
+/// folder. `None` anywhere means "cannot tell", which looks only (fail safe).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Session {
-    /// Linkstone runs elevated. `None`: not known (see [`SystemSession`]).
+    /// Started as administrator (an elevated token). Allowed when the user is the same.
     pub elevated: Option<bool>,
-    /// Linkstone runs as the same Windows user as the desktop shell. `None`: not known.
+    /// Linkstone runs as the same user as the desktop.
     pub same_user_as_shell: Option<bool>,
+    /// The game's settings folder belongs to a different Windows user account.
+    pub owned_by_other_user: Option<bool>,
+}
+
+impl Session {
+    /// The normal case: the desktop's own user, not elevated, owner of its game folder.
+    pub fn normal() -> Session {
+        Session {
+            elevated: Some(false),
+            same_user_as_shell: Some(true),
+            owned_by_other_user: Some(false),
+        }
+    }
+
+    /// Look only (PM-06): a different user from the desktop's, a folder owned by another
+    /// user account, or anything that could not be read.
+    pub fn look_only(&self) -> bool {
+        self.same_user_as_shell != Some(true) || self.owned_by_other_user != Some(false)
+    }
+}
+
+/// A user ID that is a person's account rather than a group or the system: on Windows a
+/// SID in the local or domain account range (`S-1-5-21-...`); elsewhere any uid but 0.
+/// Folders owned by Administrators, SYSTEM or TrustedInstaller (common under Program
+/// Files) say nothing about which person plays.
+pub fn is_person(id: &str) -> bool {
+    if id.starts_with("S-") {
+        id.starts_with("S-1-5-21-")
+    } else {
+        id != "0"
+    }
+}
+
+/// The PM-06 decision from the core's probes, as a pure function. `current`: this
+/// process's user and elevation; `desktop`: the desktop's user; `owner`: the owner of the
+/// game's settings folder. An `Err` (passed as `None`) is "cannot tell".
+pub fn decide_session(
+    current: Option<&ProcessUser>,
+    desktop: Option<&UserId>,
+    owner: Option<&UserId>,
+) -> Session {
+    Session {
+        elevated: current.map(|c| c.elevated),
+        same_user_as_shell: match (current, desktop) {
+            (Some(c), Some(d)) => Some(c.user == *d),
+            _ => None,
+        },
+        owned_by_other_user: match (current, owner) {
+            (Some(c), Some(o)) => Some(is_person(o.as_str()) && *o != c.user),
+            _ => None,
+        },
+    }
 }
 
 pub trait SessionProbe: Send + Sync {
-    fn session(&self) -> Session;
+    /// The session, judged for the game settings folder `folder`.
+    fn session(&self, folder: &Path) -> Session;
 }
 
-/// The real session probe: compares this process's user with the desktop shell's
-/// (`explorer.exe`) through `sysinfo`. Elevation cannot be read without a raw token call,
-/// which this crate does not make (no unsafe code), so it is always `None`.
+/// The real session probe over the core's `platform::session` functions.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct SystemSession;
 
 impl SessionProbe for SystemSession {
-    fn session(&self) -> Session {
-        Session {
-            elevated: None,
-            same_user_as_shell: same_user_as_shell(),
-        }
+    fn session(&self, folder: &Path) -> Session {
+        let current = session::current_user().ok();
+        let desktop = session::desktop_user().ok();
+        let owner = session::owner(folder).ok();
+        decide_session(current.as_ref(), desktop.as_ref(), owner.as_ref())
     }
 }
 
-fn same_user_as_shell() -> Option<bool> {
-    if !cfg!(windows) {
-        return None;
+/// The folder whose owner says who plays: `WTF` when the game has made it, else the
+/// version folder.
+pub fn settings_folder(platform: &Platform, version: &Version) -> PathBuf {
+    let wtf = version.path.join("WTF");
+    match platform.links.inspect(&wtf) {
+        Ok(Node::Directory { .. }) => wtf,
+        _ => version.path.clone(),
     }
-    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
-    let mut system = System::new().ok()?;
-    system.refresh_processes_specifics(
-        ProcessesToUpdate::All,
-        true,
-        ProcessRefreshKind::nothing().with_user(UpdateKind::Always),
-    );
-    let me = sysinfo::get_current_pid().ok()?;
-    let my_user = system.process(me)?.user_id()?.clone();
-    let shells: Vec<_> = system
-        .processes()
-        .values()
-        .filter(|p| p.name().eq_ignore_ascii_case("explorer.exe"))
-        .filter_map(|p| p.user_id().cloned())
-        .collect();
-    if shells.is_empty() {
-        return None;
-    }
-    Some(shells.contains(&my_user))
 }
 
 /// A fixed answer, for tests and for callers that already know.
@@ -190,7 +229,7 @@ fn same_user_as_shell() -> Option<bool> {
 pub struct FixedSession(pub Session);
 
 impl SessionProbe for FixedSession {
-    fn session(&self) -> Session {
+    fn session(&self, _folder: &Path) -> Session {
         self.0
     }
 }
@@ -419,25 +458,11 @@ pub fn restore_points_moved(platform: &Platform, version: &Version) -> bool {
     }
 }
 
-/// Another Linkstone window holds this version's lock (CR-05, I-6). Only an existing lock
-/// file is probed (opening it creates nothing); the probe holds it for an instant. If the
-/// app itself is running an operation on this version, the caller already knows.
+/// Another Linkstone window holds this version's lock (CR-05, I-6), asked without taking
+/// it or creating the lock file. "Cannot tell" counts as held (fail safe). If the app
+/// itself is running an operation on this version, the caller already knows.
 pub fn lock_held_elsewhere(platform: &Platform, version: &Version) -> bool {
-    let lock = version.path.join(LINKSTONE_DIR).join(LOCK_FILE);
-    match platform.links.inspect(&lock) {
-        Ok(Node::File { .. }) => {}
-        _ => return false,
-    }
-    match platform.fs.try_lock(&lock) {
-        Ok(held) => {
-            drop(held);
-            false
-        }
-        Err(e) => matches!(
-            e.kind,
-            PlatformErrorKind::Locked | PlatformErrorKind::SharingViolation
-        ),
-    }
+    journal::lock_held(platform.fs.as_ref(), &version.path.join(LINKSTONE_DIR)).unwrap_or(true)
 }
 
 // ---------------------------------------------------------------------------------------
@@ -487,9 +512,10 @@ pub struct Checks {
 }
 
 impl Checks {
-    /// Different Windows user: look only (PM-06). Elevated as the same user is allowed.
+    /// Different Windows user, or a settings folder owned by one, or cannot tell: look
+    /// only (PM-06). Started as administrator by the same user is allowed.
     pub fn other_windows_user(&self) -> bool {
-        self.session.same_user_as_shell == Some(false)
+        self.session.look_only()
     }
 }
 
@@ -497,7 +523,7 @@ impl Checks {
 pub fn blockers(platform: &Platform, version: &Version, options: &CheckOptions<'_>) -> Checks {
     let game = game_running(platform, version);
     let drive = drive_check(platform, version, options.sync_roots);
-    let session = options.session.session();
+    let session = options.session.session(&settings_folder(platform, version));
     let moved = moved_by_another_tool(platform, version);
     let rp_moved = restore_points_moved(platform, version);
     let other_window = lock_held_elsewhere(platform, version);
@@ -521,7 +547,7 @@ pub fn blockers(platform: &Platform, version: &Version, options: &CheckOptions<'
     if rp_moved {
         list.push(Blocker::RestorePointsMoved);
     }
-    if session.same_user_as_shell == Some(false) {
+    if session.look_only() {
         list.push(Blocker::OtherWindowsUser);
     }
     if other_window {
@@ -566,6 +592,47 @@ mod tests {
             ));
         }
         assert!(!is_within(Path::new("/a/b"), Path::new("")));
+    }
+
+    fn user(id: &str, elevated: bool) -> ProcessUser {
+        ProcessUser {
+            user: serde_json::from_value(serde_json::json!(id)).unwrap(),
+            elevated,
+        }
+    }
+
+    fn id(s: &str) -> UserId {
+        serde_json::from_value(serde_json::json!(s)).unwrap()
+    }
+
+    #[test]
+    fn session_decision() {
+        let me = "S-1-5-21-1-2-3-1001";
+        let other = "S-1-5-21-1-2-3-1002";
+        let admins = "S-1-5-32-544";
+        // The normal case, elevated or not, and a Program Files folder owned by a group.
+        for elevated in [false, true] {
+            let s = decide_session(Some(&user(me, elevated)), Some(&id(me)), Some(&id(me)));
+            assert!(!s.look_only(), "{s:?}");
+            assert_eq!(s.elevated, Some(elevated));
+        }
+        let s = decide_session(Some(&user(me, false)), Some(&id(me)), Some(&id(admins)));
+        assert!(!s.look_only());
+        // "Run as administrator" on a standard account runs as another user.
+        let s = decide_session(Some(&user(other, true)), Some(&id(me)), Some(&id(me)));
+        assert_eq!(s.same_user_as_shell, Some(false));
+        assert!(s.look_only());
+        // The settings belong to another person on this PC.
+        let s = decide_session(Some(&user(me, false)), Some(&id(me)), Some(&id(other)));
+        assert_eq!(s.owned_by_other_user, Some(true));
+        assert!(s.look_only());
+        // Anything unreadable fails safe.
+        assert!(decide_session(None, Some(&id(me)), Some(&id(me))).look_only());
+        assert!(decide_session(Some(&user(me, false)), None, Some(&id(me))).look_only());
+        assert!(decide_session(Some(&user(me, false)), Some(&id(me)), None).look_only());
+        assert!(!Session::normal().look_only());
+        // Unix ids: root owns nothing that tells who plays.
+        assert!(is_person("501") && !is_person("0"));
     }
 
     #[test]

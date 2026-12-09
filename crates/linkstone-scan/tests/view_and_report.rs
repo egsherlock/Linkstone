@@ -79,10 +79,7 @@ fn version_views_snapshot() {
         nickname: Some("Raid alt".into()),
         include: None,
     };
-    let session = FixedSession(Session {
-        elevated: Some(false),
-        same_user_as_shell: Some(true),
-    });
+    let session = FixedSession(Session::normal());
     let evaluate = |v: &linkstone_scan::detect::Version| {
         let found = checks::blockers(
             &fake.platform,

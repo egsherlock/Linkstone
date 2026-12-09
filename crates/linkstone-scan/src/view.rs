@@ -199,7 +199,7 @@ pub struct AccountView {
     pub old_character_count: u32,
     /// Folders beyond the game's list: "Older characters on this PC (n)".
     pub leftover_folder_count: u32,
-    /// True only for a saved main.
+    /// The main: saved, named by the journal, or found from links another tool made.
     pub is_main: bool,
     /// Against the saved main, or the proposal before one is saved.
     pub include: bool,
@@ -456,6 +456,8 @@ pub struct VersionDetail {
     pub card: VersionCardView,
     /// The drive letter holding the version (`C:`), or empty when there is none.
     pub drive: String,
+    /// The main was found from links another tool made, and the one-time "found your
+    /// accounts already linked" note has not been dismissed.
     pub show_found_linked_note: bool,
 }
 
@@ -783,9 +785,7 @@ pub fn version_detail(
         accounts: account_views(version, status, ctx),
         card: summary.card.clone(),
         drive: checks.map(|c| c.drive.drive.clone()).unwrap_or_default(),
-        show_found_linked_note: status.first_run_state
-            == FirstRunState::AlreadyLinkedNothingToDecide
-            && !found_linked_dismissed,
+        show_found_linked_note: status.found_linked && !found_linked_dismissed,
         version: summary,
     }
 }

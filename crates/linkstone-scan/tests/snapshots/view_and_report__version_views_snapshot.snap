@@ -11,12 +11,13 @@ expression: result
       "oldInstall": false,
       "lastPlayed": "2026-12-08T12:00:00Z",
       "playedAccountCount": 3,
-      "firstRunState": "needsPick",
+      "firstRunState": "linked",
       "card": {
-        "kind": "notSetUp"
+        "kind": "notLinked",
+        "count": 1
       },
       "statuses": [
-        "notLinked",
+        "main",
         "notLinked",
         "linked",
         "notLinked"

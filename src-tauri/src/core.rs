@@ -15,13 +15,13 @@ use linkstone_scan::checks::{self, CheckOptions, Checks, SessionProbe, SyncRoot}
 use linkstone_scan::detect::{self, PickedFolder, Scan, Version};
 use linkstone_scan::report::{self, ReportContext};
 use linkstone_scan::settings::{self, LoadState, Preferences};
-use linkstone_scan::status::{self, Card, Reason, StatusInput, VersionStatus};
+use linkstone_scan::status::{self, Card, MainSource, Reason, StatusInput, VersionStatus};
 use linkstone_scan::view::{
     self, BlockerView, CharacterView, MainProposalView, ScanResult, VersionDetail, ViewContext,
 };
 use linkstone_scan::{Locations, ScanOptions};
 
-use crate::app_prefs::{self, AppPrefs, DismissedQuestion};
+use crate::app_prefs::{self, AppPrefs};
 use crate::guard::{ReadOnlyFs, ReadOnlyLinks, ScopedFs};
 use crate::history;
 use crate::wire::{
@@ -106,10 +106,24 @@ impl AppCore {
         if !matches!(load_state, LoadState::Ok | LoadState::Missing) {
             log::warn!("preferences: {load_state:?}");
         }
-        let app = app_prefs::load(&prefs_fs, &config.app_dir);
+        let mut app = app_prefs::load(&prefs_fs, &config.app_dir);
+        let mut prefs = prefs;
+        // Answered questions used to live in app-settings.json; they belong to the
+        // detection crate's preferences now, which the evaluation reads.
+        let moved = app_prefs::take_dismissed_questions(&mut app, &mut prefs);
         // The data folder must be usable; if it cannot even be created, say so in the
         // interface (AP-02) and carry on with defaults.
         let prefs_read_only = app_prefs::create_dirs(&prefs_fs, &config.app_dir).is_err();
+        if moved && !prefs_read_only {
+            let saved = settings::save(&prefs_fs, &config.app_dir, &prefs)
+                .map_err(|e| e.to_string())
+                .and_then(|()| {
+                    app_prefs::save(&prefs_fs, &config.app_dir, &app).map_err(|e| e.to_string())
+                });
+            if let Err(e) = saved {
+                log::warn!("answered questions could not be moved: {e}");
+            }
+        }
         AppCore {
             platform,
             prefs_fs,
@@ -280,6 +294,31 @@ impl AppCore {
             Err(e) => {
                 log::error!("preferences could not be saved: {e}");
                 st.prefs_read_only = true;
+            }
+        }
+    }
+
+    /// The main the evaluation found from links another tool made, if that is where this
+    /// version's main comes from.
+    fn inferred_main(&self, version_id: &str) -> Result<Option<AccountId>, UiError> {
+        let (prefs, app) = self.snapshot();
+        self.with_version(version_id, |v| {
+            let st = self.evaluate(v, &prefs, app.include_old_accounts).status;
+            Ok(match st.main_source {
+                Some(MainSource::InferredFromLinks) => st.main,
+                _ => None,
+            })
+        })
+    }
+
+    /// Any change the user makes to a version saves a main found from existing links, so
+    /// it stops being an inference (it keeps its "found from links" mark for the note).
+    fn keep_inferred_main(prefs: &mut Preferences, version_id: &str, main: Option<AccountId>) {
+        if let Some(m) = main {
+            let vp = prefs.version_mut(&VersionId(version_id.to_string()));
+            if vp.main.is_none() {
+                vp.main = Some(m.0);
+                vp.main_found_from_links = true;
             }
         }
     }
@@ -492,9 +531,11 @@ impl AppCore {
                 .map(|_| ())
                 .ok_or_else(|| no_account(account_id))
         })?;
+        let inferred = self.inferred_main(version_id)?;
         let vid = VersionId(version_id.to_string());
         let aid = AccountId(account_id.to_string());
         self.update_prefs(|prefs, _| {
+            Self::keep_inferred_main(prefs, version_id, inferred);
             let a = prefs.version_mut(&vid).account_mut(&aid);
             if let Some(n) = nickname {
                 let n = n.trim();
@@ -507,9 +548,12 @@ impl AppCore {
     }
 
     pub fn put_off_first_run(&self, version_id: &str) -> Result<(), UiError> {
-        self.with_version(version_id, |_| Ok(()))?;
+        let inferred = self.inferred_main(version_id)?;
         let vid = VersionId(version_id.to_string());
-        self.update_prefs(|prefs, _| prefs.version_mut(&vid).first_run_put_off = true)
+        self.update_prefs(|prefs, _| {
+            Self::keep_inferred_main(prefs, version_id, inferred);
+            prefs.version_mut(&vid).first_run_put_off = true;
+        })
     }
 
     /// First run only: records the chosen main in preferences. Once a main is in place,
@@ -538,24 +582,31 @@ impl AppCore {
                 _ => Ok(()),
             }
         })?;
+        let found = self
+            .inferred_main(version_id)?
+            .is_some_and(|m| m.0 == account_id);
         let vid = VersionId(version_id.to_string());
         self.update_prefs(|prefs, _| {
             let vp = prefs.version_mut(&vid);
             vp.main = Some(account_id.to_string());
             vp.first_run_put_off = false;
+            vp.main_found_from_links |= found;
         })
     }
 
-    /// "Not now" or "Leave it" on the version's account question. For `outsideFolder` the
-    /// account is switched off (it stays not linked), which the evaluation honours; the
-    /// others are recorded.
+    /// "Not now" or "Leave it" on the version's account question: recorded in the
+    /// preferences, which the evaluation reads, so the question stops driving the card and
+    /// the row keeps a calm reason. For `outsideFolder` the account is also switched off
+    /// (it stays not linked).
     pub fn dismiss_question(&self, version_id: &str) -> Result<(), UiError> {
         let (prefs, app) = self.snapshot();
-        let card = self.with_version(version_id, |v| {
-            Ok(self
-                .evaluate(v, &prefs, app.include_old_accounts)
-                .status
-                .card)
+        let (card, inferred) = self.with_version(version_id, |v| {
+            let st = self.evaluate(v, &prefs, app.include_old_accounts).status;
+            let inferred = match st.main_source {
+                Some(MainSource::InferredFromLinks) => st.main.clone(),
+                _ => None,
+            };
+            Ok((st.card, inferred))
         })?;
         let Card::AccountQuestion {
             question,
@@ -566,27 +617,21 @@ impl AppCore {
             return Ok(());
         };
         let vid = VersionId(version_id.to_string());
-        self.update_prefs(|prefs, app| {
+        self.update_prefs(|prefs, _| {
+            Self::keep_inferred_main(prefs, version_id, inferred);
+            let vp = prefs.version_mut(&vid);
             if question == status::AccountQuestion::OutsideFolder {
-                prefs.version_mut(&vid).account_mut(&account_id).include = Some(false);
+                vp.account_mut(&account_id).include = Some(false);
             }
-            let list = app
-                .dismissed_questions
-                .entry(version_id.to_string())
-                .or_default();
-            let entry = DismissedQuestion {
-                question: question.into(),
-                account_id: account_id.0.clone(),
-            };
-            if !list.contains(&entry) {
-                list.push(entry);
-            }
+            vp.dismiss(&account_id, question);
         })
     }
 
+    /// "Got it" on the one-time note. Also saves the main found from existing links.
     pub fn dismiss_found_linked(&self, version_id: &str) -> Result<(), UiError> {
-        self.with_version(version_id, |_| Ok(()))?;
-        self.update_prefs(|_, app| {
+        let inferred = self.inferred_main(version_id)?;
+        self.update_prefs(|prefs, app| {
+            Self::keep_inferred_main(prefs, version_id, inferred);
             app.found_linked_dismissed.insert(version_id.to_string());
         })
     }

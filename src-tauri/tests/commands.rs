@@ -74,10 +74,7 @@ impl Fixture {
             app_dir: self.app_dir(),
             product_dbs: Vec::new(),
             platform: Platform::native(self.processes.clone()),
-            session: Arc::new(FixedSession(Session {
-                elevated: Some(false),
-                same_user_as_shell: Some(true),
-            })),
+            session: Arc::new(FixedSession(Session::normal())),
             sync_roots: Vec::new(),
             user_profile: None,
             app_version: "0.1.0-test".into(),
@@ -430,10 +427,9 @@ fn already_linked_accounts_skip_first_run_and_show_the_note_once() {
     let id = f.retail_id(&core);
     let d = to_json(&core.version_detail(&id).unwrap());
     assert_detail(&d);
-    assert_eq!(
-        d["version"]["firstRunState"],
-        json!("alreadyLinkedNothingToDecide")
-    );
+    // Linked by another tool, no preferences: the account they follow is the main.
+    assert_eq!(d["version"]["firstRunState"], json!("linked"));
+    assert_eq!(d["main"], json!(account(1)));
     assert_eq!(d["showFoundLinkedNote"], json!(true));
     let p = to_json(&core.propose_main(&id).unwrap());
     assert_eq!(p["reason"], json!("alreadyLinked"));
@@ -442,10 +438,110 @@ fn already_linked_accounts_skip_first_run_and_show_the_note_once() {
     core.dismiss_found_linked(&id).unwrap();
     let d = to_json(&core.version_detail(&id).unwrap());
     assert_eq!(d["showFoundLinkedNote"], json!(false));
+    // "Got it" saved the main, so it is no longer an inference.
+    let saved = std::fs::read_to_string(f.app_dir().join("preferences.json")).unwrap();
+    assert!(
+        saved.contains(&account(1)) && saved.contains("mainFoundFromLinks"),
+        "{saved}"
+    );
     // Remembered by a fresh start.
     let again = f.core_with_install();
     let d = to_json(&again.version_detail(&id).unwrap());
     assert_eq!(d["showFoundLinkedNote"], json!(false));
+    f.assert_game_untouched();
+}
+
+#[test]
+fn an_old_script_setup_shows_main_and_linked_rows_and_the_note() {
+    // The real setup: eight accounts an old script linked to one, no preferences, no
+    // journal, plus one licence that was never part of it.
+    let f = Fixture::build(|v| {
+        let one = v.add_account(format!("{LOGIN}#1"));
+        one.add_character("Silvermoon", "Thunderhoof");
+        for n in 2..=9 {
+            v.old_tool_shared_account(format!("{LOGIN}#{n}"), &one, "20240101");
+        }
+        v.add_account(format!("{LOGIN}#10"))
+            .add_character("Kazzak", "Embervale");
+    });
+    let core = f.core_with_install();
+    let id = f.retail_id(&core);
+    let d = to_json(&core.version_detail(&id).unwrap());
+    assert_detail(&d);
+    assert_eq!(d["main"], json!(account(1)));
+    assert_eq!(d["version"]["firstRunState"], json!("linked"));
+    assert_eq!(d["showFoundLinkedNote"], json!(true));
+    let accounts = d["accounts"].as_array().unwrap();
+    let by_id = |n: u32| {
+        accounts
+            .iter()
+            .find(|a| a["id"] == json!(account(n)))
+            .unwrap()
+    };
+    // Main: the main's row. Linked: no conditions, included. Not linked: wanted, not linked.
+    assert_eq!(by_id(1)["isMain"], json!(true));
+    for n in 2..=9 {
+        let a = by_id(n);
+        assert_eq!(a["isMain"], json!(false));
+        assert_eq!(a["include"], json!(true));
+        assert_eq!(a["conditions"], json!([]), "{a}");
+        assert_eq!(a["uses"], json!(["addonSettings"]));
+    }
+    assert_eq!(by_id(10)["conditions"], json!(["notLinked"]));
+    assert_eq!(
+        d["version"]["statuses"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|s| **s == json!("linked"))
+            .count(),
+        8
+    );
+    assert_eq!(d["card"], json!({"kind": "notLinked", "count": 1}));
+    // The interface's own rule (src/logic/status.ts) needs `main` to show Main and Linked.
+    assert!(!d["main"].is_null());
+
+    // Any change saves the main; the note stays until "Got it".
+    core.set_account_prefs(&id, &account(10), Some("Bank".into()), None)
+        .unwrap();
+    let d = to_json(&core.version_detail(&id).unwrap());
+    assert_eq!(d["main"], json!(account(1)));
+    assert_eq!(d["showFoundLinkedNote"], json!(true));
+    core.dismiss_found_linked(&id).unwrap();
+    let again = f.core_with_install();
+    let d = to_json(&again.version_detail(&id).unwrap());
+    assert_eq!(d["showFoundLinkedNote"], json!(false));
+    assert_eq!(d["main"], json!(account(1)));
+    f.assert_game_untouched();
+}
+
+#[test]
+fn answered_questions_move_out_of_app_settings() {
+    let f = Fixture::build(|v| {
+        let one = v.add_account(format!("{LOGIN}#1"));
+        one.add_character("Silvermoon", "Thunderhoof");
+        v.broken_link_account(format!("{LOGIN}#2"));
+    });
+    let core = f.core_with_install();
+    let id = f.retail_id(&core);
+    core.set_main(&id, &account(1), false).unwrap();
+    drop(core);
+    // An older app-settings.json that still holds the answer.
+    std::fs::write(
+        f.app_dir().join("app-settings.json"),
+        format!(
+            r#"{{"schema":1,"dismissedQuestions":{{"{id}":[{{"question":"linkBroke","accountId":"{}"}}]}}}}"#,
+            account(2)
+        ),
+    )
+    .unwrap();
+    let core = f.core_with_install();
+    let d = to_json(&core.version_detail(&id).unwrap());
+    assert_ne!(d["card"]["kind"], json!("accountQuestion"), "{d}");
+    let app = std::fs::read_to_string(f.app_dir().join("app-settings.json")).unwrap();
+    assert!(!app.contains("dismissedQuestions"), "{app}");
+    let prefs = std::fs::read_to_string(f.app_dir().join("preferences.json")).unwrap();
+    assert!(prefs.contains("linkBroke"), "{prefs}");
     f.assert_game_untouched();
 }
 
@@ -744,10 +840,25 @@ fn a_broken_link_is_needs_fixing_and_can_be_dismissed() {
     assert_eq!(two["reason"], json!("linkBroke"));
     core.dismiss_question(&id).unwrap();
     assert!(
-        std::fs::read_to_string(f.app_dir().join("app-settings.json"))
+        std::fs::read_to_string(f.app_dir().join("preferences.json"))
             .unwrap()
             .contains("linkBroke")
     );
+    // The question stops driving the card; the row keeps a calm reason.
+    let d = to_json(&core.version_detail(&id).unwrap());
+    assert_ne!(d["card"]["kind"], json!("accountQuestion"), "{d}");
+    let two = &d["accounts"][1];
+    assert_eq!(two["reason"], json!("linkBroke"));
+    assert!(
+        !two["conditions"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("broken"))
+    );
+    // Remembered by a fresh start.
+    let again = f.core_with_install();
+    let d = to_json(&again.version_detail(&id).unwrap());
+    assert_ne!(d["card"]["kind"], json!("accountQuestion"), "{d}");
     f.assert_game_untouched();
 }
 

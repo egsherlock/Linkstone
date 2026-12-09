@@ -62,10 +62,7 @@ fn scan_of(platform: &Platform, install: &FakeInstall) -> Scan {
 }
 
 fn good_session() -> FixedSession {
-    FixedSession(Session {
-        elevated: Some(false),
-        same_user_as_shell: Some(true),
-    })
+    FixedSession(Session::normal())
 }
 
 fn checks_with(
@@ -232,26 +229,245 @@ fn every_k_class_with_a_main() {
 }
 
 #[test]
-fn links_are_k4_before_a_main_is_chosen_and_proposal_follows_them() {
+fn links_another_tool_made_name_the_main() {
     let (install, v) = retail();
     let main = v.add_account(MAIN);
     v.shared_account("100#2", &main);
     v.old_tool_shared_account("100#3", &main, "20240101");
     v.add_account("200#1"); // another login, its own settings
     let (scan, st) = eval(&platform(), &install, None);
-    assert_eq!(kind(&st, "100#2"), Some(Kind::SharedWithAccount));
     let p = st.proposal.clone().unwrap();
     assert_eq!(p.account_id, id(MAIN));
     assert_eq!(p.reason, ProposalReason::AlreadyShared);
-    // Not set up: only the accounts another tool linked show as linked.
-    assert_eq!(st.card, Card::NotSetUp);
+    // Every link ends at one account: that is the main, evaluated as a set-up version.
+    assert_eq!(st.main, Some(id(MAIN)));
+    assert_eq!(st.main_source, Some(status::MainSource::InferredFromLinks));
+    assert!(st.found_linked);
+    assert_eq!(st.first_run_state, status::FirstRunState::Linked);
+    assert_eq!(kind(&st, "100#2"), Some(Kind::SharedWithMain));
+    assert_eq!(row(&st, MAIN).status, Status::Main);
     assert_eq!(row(&st, "100#2").status, Status::Linked);
     assert_eq!(row(&st, "100#3").status, Status::Linked);
-    assert_eq!(row(&st, MAIN).status, Status::NotLinked);
-    assert!(st.rows.iter().all(|r| !r.is_main));
+    assert_eq!(row(&st, "200#1").status, Status::NotLinked);
+    assert_eq!(row(&st, "200#1").reason, Some(Reason::DifferentLogin));
+    assert!(
+        matches!(st.card, Card::Linked { count: 3, .. }),
+        "{:?}",
+        st.card
+    );
     // The leftover backup beside the old link is counted, never a realm.
     let v = scan.versions().next().unwrap();
     assert_eq!(v.account("100#3").unwrap().older_settings_backups, 1);
+}
+
+/// The real setup: one account and eight others an old script linked to it, no
+/// preferences, no journal.
+fn old_script_setup(v: &linkstone_testkit::Version) -> FakeAccount {
+    let main = v.add_account(MAIN);
+    for n in 2..=9 {
+        v.old_tool_shared_account(format!("100#{n}"), &main, "20240101");
+    }
+    main
+}
+
+#[test]
+fn an_old_script_setup_is_set_up_not_first_run() {
+    let (install, v) = retail();
+    old_script_setup(&v);
+    let p = platform();
+    // Before a main is chosen the links read K4 (to another account's folder).
+    let scan = scan_of(&p, &install);
+    let ver = scan.versions().next().unwrap();
+    let pass1 = linkstone_scan::links::classify_accounts(&p, ver, None);
+    assert_eq!(
+        pass1
+            .iter()
+            .filter(|l| l.kind == Some(Kind::SharedWithAccount))
+            .count(),
+        8
+    );
+    let (_, st) = eval(&p, &install, None);
+    assert_eq!(st.main_source, Some(status::MainSource::InferredFromLinks));
+    assert_eq!(st.first_run_state, status::FirstRunState::Linked);
+    assert!(st.found_linked);
+    assert_eq!(
+        st.rows.iter().filter(|r| r.status == Status::Main).count(),
+        1
+    );
+    assert_eq!(
+        st.rows
+            .iter()
+            .filter(|r| r.status == Status::Linked)
+            .count(),
+        8
+    );
+    assert!(
+        st.rows.iter().all(|r| r.conditions.is_empty()),
+        "{:?}",
+        st.rows
+    );
+    assert!(
+        matches!(st.card, Card::Linked { count: 9, .. }),
+        "{:?}",
+        st.card
+    );
+    assert_eq!(st.actions, vec![CardAction::CheckAgain]);
+    // No journal, so no copy baseline: nothing can need an update.
+    assert!(st.watch.as_ref().unwrap().main_changed.is_empty());
+}
+
+#[test]
+fn an_old_script_setup_with_one_account_left_out() {
+    let (install, v) = retail();
+    old_script_setup(&v);
+    v.add_account("100#10"); // played, never part of the old setup
+    let (_, st) = eval(&platform(), &install, None);
+    assert_eq!(st.main_source, Some(status::MainSource::InferredFromLinks));
+    assert_eq!(row(&st, "100#10").status, Status::NotLinked);
+    assert!(
+        row(&st, "100#10")
+            .conditions
+            .contains(&status::Condition::NotLinked)
+    );
+    assert!(!row(&st, "100#10").is_new);
+    assert_eq!(st.card, Card::NotLinked { count: 1 });
+}
+
+#[test]
+fn a_chain_ending_at_one_account_names_it_the_main() {
+    let (install, v) = retail();
+    let main = v.add_account(MAIN);
+    let middle = v.shared_account("100#3", &main);
+    v.shared_account("100#2", &middle);
+    let (_, st) = eval(&platform(), &install, None);
+    assert_eq!(st.main, Some(id(MAIN)));
+    assert_eq!(st.main_source, Some(status::MainSource::InferredFromLinks));
+    assert_eq!(row(&st, "100#3").status, Status::Linked);
+    assert_eq!(row(&st, "100#2").reason, Some(Reason::LinkedThroughAnother));
+    assert!(matches!(st.card, Card::SmallFix { count: 1, .. }));
+}
+
+#[test]
+fn links_to_two_accounts_are_two_mains_not_an_inference() {
+    let (install, v) = retail();
+    let a = v.add_account(MAIN);
+    let b = v.add_account("100#2");
+    v.shared_account("100#3", &a);
+    v.shared_account("100#4", &b);
+    let (_, st) = eval(&platform(), &install, None);
+    assert_eq!(st.main, None);
+    assert!(!st.found_linked);
+    assert!(matches!(
+        st.card,
+        Card::LookOnly {
+            reason: LookOnlyReason::TwoMains,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn a_stray_link_outside_the_game_names_no_main() {
+    let (install, v) = retail();
+    v.add_account(MAIN);
+    v.add_account("100#2");
+    v.outside_shared_account("100#3");
+    let (_, st) = eval(&platform(), &install, None);
+    assert_eq!(st.main, None);
+    assert_eq!(st.main_source, None);
+    assert!(!st.found_linked);
+    assert_eq!(st.card, Card::NotSetUp);
+    assert!(st.rows.iter().all(|r| r.status != Status::Linked));
+}
+
+#[test]
+fn a_saved_inferred_main_keeps_its_note() {
+    let (install, v) = retail();
+    old_script_setup(&v);
+    let (_, st) = eval_prefs(&platform(), &install, Some(MAIN), |prefs| {
+        for vp in prefs.versions.values_mut() {
+            vp.main_found_from_links = true;
+        }
+    });
+    assert_eq!(st.main_source, Some(status::MainSource::Preferences));
+    assert!(st.found_linked);
+    // A main picked by hand has no note.
+    let (_, st) = eval(&platform(), &install, Some(MAIN));
+    assert!(!st.found_linked);
+}
+
+#[test]
+fn a_dismissed_question_stops_driving_the_card() {
+    let (install, v) = retail();
+    let main = v.add_account(MAIN);
+    v.shared_account("100#2", &main);
+    v.broken_link_account("100#3");
+    let (_, st) = eval(&platform(), &install, Some(MAIN));
+    assert!(matches!(
+        st.card,
+        Card::AccountQuestion {
+            question: AccountQuestion::LinkBroke,
+            ..
+        }
+    ));
+    let (_, st) = eval_prefs(&platform(), &install, Some(MAIN), |prefs| {
+        for vp in prefs.versions.values_mut() {
+            vp.dismiss(&id("100#3"), AccountQuestion::LinkBroke);
+        }
+    });
+    let r = row(&st, "100#3");
+    assert!(r.dismissed);
+    assert_eq!(r.status, Status::NotLinked);
+    assert_eq!(r.reason, Some(Reason::LinkBroke));
+    assert!(!r.conditions.contains(&status::Condition::Broken));
+    assert!(
+        matches!(st.card, Card::Linked { count: 2, .. }),
+        "{:?}",
+        st.card
+    );
+    // Dismissing a different kind of question changes nothing.
+    let (_, st) = eval_prefs(&platform(), &install, Some(MAIN), |prefs| {
+        for vp in prefs.versions.values_mut() {
+            vp.dismiss(&id("100#3"), AccountQuestion::OutsideFolder);
+        }
+    });
+    assert_eq!(row(&st, "100#3").status, Status::NeedsFixing);
+}
+
+#[cfg(not(target_os = "linux"))]
+#[test]
+fn case_sensitive_or_unknown_account_folders_are_left_alone() {
+    for answer in [Some(true), None] {
+        let (install, v) = retail();
+        let main = v.add_account(MAIN);
+        v.shared_account("100#2", &main);
+        let mut p = platform();
+        p.volumes = Arc::new(FakeVolumes {
+            unsupported: false,
+            cloud: None,
+            case_sensitive: answer,
+        });
+        // Without a main: nobody can be the main, and each account says why.
+        let (_, st) = eval(&p, &install, None);
+        assert_eq!(st.main, None, "{answer:?}");
+        for r in &st.rows {
+            assert_eq!(
+                r.reason,
+                Some(Reason::UnsupportedFolderSetting),
+                "{answer:?}"
+            );
+            assert!(!r.include);
+        }
+        // With a saved main: the main cannot be used.
+        let (_, st) = eval(&p, &install, Some(MAIN));
+        assert!(matches!(
+            st.card,
+            Card::LookOnly {
+                reason: LookOnlyReason::MainUnusable,
+                ..
+            }
+        ));
+    }
 }
 
 #[test]
@@ -626,8 +842,9 @@ fn look_only_other_window_and_other_user() {
     let scan = scan_of(&p, &install);
     let ver = scan.versions().next().unwrap();
     let other_user = FixedSession(Session {
-        elevated: Some(true),
         same_user_as_shell: Some(false),
+        elevated: Some(true),
+        ..Session::normal()
     });
     let c = checks_with(&p, ver, &other_user, &[]);
     assert!(c.blockers.contains(&Blocker::OtherWindowsUser));
@@ -679,6 +896,8 @@ fn look_only_moved_folders() {
 struct FakeVolumes {
     unsupported: bool,
     cloud: Option<CloudProvider>,
+    /// `Some(answer)` for every account folder, `None` for "cannot tell".
+    case_sensitive: Option<bool>,
 }
 
 impl VolumeProbe for FakeVolumes {
@@ -696,6 +915,17 @@ impl VolumeProbe for FakeVolumes {
     fn cloud_sync(&self, _path: &Path) -> Option<CloudProvider> {
         self.cloud
     }
+    fn case_sensitive_dir(&self, path: &Path) -> Result<bool, PlatformError> {
+        match self.case_sensitive {
+            Some(answer) => Ok(answer),
+            None => Err(PlatformError::new(
+                "case_sensitive_dir",
+                Some(path),
+                linkstone_core::platform::PlatformErrorKind::Unsupported,
+                None,
+            )),
+        }
+    }
 }
 
 #[test]
@@ -705,6 +935,7 @@ fn look_only_drives_and_cloud_folders() {
     p.volumes = Arc::new(FakeVolumes {
         unsupported: true,
         cloud: None,
+        case_sensitive: Some(false),
     });
     let (_, st) = eval(&p, &install, Some(MAIN));
     assert_look_only(&st, LookOnlyReason::UnsupportedDrive);
@@ -712,6 +943,7 @@ fn look_only_drives_and_cloud_folders() {
     p.volumes = Arc::new(FakeVolumes {
         unsupported: false,
         cloud: Some(CloudProvider::Dropbox),
+        case_sensitive: Some(false),
     });
     let (_, st) = eval(&p, &install, Some(MAIN));
     assert_look_only(&st, LookOnlyReason::CloudFolder);
@@ -1055,7 +1287,7 @@ mod invariants {
             let scan = scan_of(&p, &install);
             let ver = scan.versions().next().unwrap();
             let session = match environment {
-                Env::OtherUser => FixedSession(Session { elevated: Some(true), same_user_as_shell: Some(false) }),
+                Env::OtherUser => FixedSession(Session { same_user_as_shell: Some(false), elevated: Some(true), ..Session::normal() }),
                 _ => good_session(),
             };
             let c = checks_with(&p, ver, &session, &[]);

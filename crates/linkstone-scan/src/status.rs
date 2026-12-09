@@ -133,7 +133,7 @@ pub enum LookOnlyReason {
     MainUnusable,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, serde::Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub enum AccountQuestion {
     LinkBroke,
@@ -306,6 +306,9 @@ pub enum MainSource {
     Preferences,
     /// Named by the journal's last committed operation (preferences lost, AP-02).
     History,
+    /// Not saved anywhere, but other accounts' addon settings are linked to this one and
+    /// to no other account (an old script or another tool set it up; EX-01, EX-11).
+    InferredFromLinks,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -325,6 +328,9 @@ pub struct Row {
     pub own_things: Vec<LinkThing>,
     pub notes: Vec<Note>,
     pub needs_update: Vec<LinkThing>,
+    /// Its question was answered "Not now" or "Leave it": the row is calm and does not
+    /// drive the card.
+    pub dismissed: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -340,6 +346,10 @@ pub struct VersionStatus {
     pub links: Vec<AccountLink>,
     pub history: History,
     pub watch: Option<WatchReport>,
+    /// The main was found from links another tool made (inferred now, or saved from such
+    /// an inference): the interface shows the one-time "found your accounts already
+    /// linked" note until it is dismissed.
+    pub found_linked: bool,
 }
 
 impl VersionStatus {
@@ -388,6 +398,7 @@ fn row(account: &Account, link: Option<&AccountLink>, include: Include) -> Row {
             Vec::new()
         },
         needs_update: Vec::new(),
+        dismissed: false,
     }
 }
 
@@ -407,14 +418,25 @@ pub fn evaluate(platform: &Platform, version: &Version, input: &StatusInput<'_>)
     let inputs1 = links::link_inputs(&pass1, None);
     let proposal = propose::propose_main(version, &inputs1, now);
 
+    let existing = propose::existing_sharing(version, &inputs1);
     let exists = |id: &str| version.account(id).is_some();
     let (main, main_source) = match (
         vprefs.and_then(|p| p.main.clone()).filter(|m| exists(m)),
         history.main.clone().filter(|m| exists(m)),
+        &existing,
     ) {
-        (Some(m), _) => (Some(AccountId(m)), Some(MainSource::Preferences)),
-        (None, Some(m)) => (Some(AccountId(m)), Some(MainSource::History)),
+        (Some(m), _, _) => (Some(AccountId(m)), Some(MainSource::Preferences)),
+        (None, Some(m), _) => (Some(AccountId(m)), Some(MainSource::History)),
+        // Every link inside this version ends at one account: that account is the main.
+        (None, None, ExistingSharing::One(m)) => {
+            (Some(m.clone()), Some(MainSource::InferredFromLinks))
+        }
         _ => (None, None),
+    };
+    let found_linked = match main_source {
+        Some(MainSource::InferredFromLinks) => true,
+        Some(MainSource::Preferences) => vprefs.is_some_and(|p| p.main_found_from_links),
+        _ => false,
     };
     let links_now = match &main {
         Some(m) if readable => links::classify_accounts(platform, version, Some(m)),
@@ -440,7 +462,6 @@ pub fn evaluate(platform: &Platform, version: &Version, input: &StatusInput<'_>)
     };
     let link_of = |id: &AccountId| links_now.iter().find(|l| &l.account == id);
 
-    let existing = propose::existing_sharing(version, &inputs1);
     let first_run_state = if main_source.is_some() {
         FirstRunState::Linked
     } else if vprefs.is_some_and(|p| p.first_run_put_off) {
@@ -476,6 +497,7 @@ pub fn evaluate(platform: &Platform, version: &Version, input: &StatusInput<'_>)
         links: links_now.clone(),
         history: history.clone(),
         watch,
+        found_linked,
     };
 
     // Look only: every row but the main's is "not checked".
@@ -541,6 +563,8 @@ pub fn evaluate(platform: &Platform, version: &Version, input: &StatusInput<'_>)
                 r
             })
             .collect();
+        let mut rows = rows;
+        apply_overrides(&mut rows, &links_now, vprefs);
         let card = if let Some(q) = question_card(&rows) {
             q
         } else if version.accounts.is_empty() || played == 0 {
@@ -679,6 +703,7 @@ pub fn evaluate(platform: &Platform, version: &Version, input: &StatusInput<'_>)
         rows.push(r);
     }
 
+    apply_overrides(&mut rows, &links_now, vprefs);
     let card = if version.accounts.len() == 1 {
         Card::OnlyOneAccount
     } else if settings_reset {
@@ -687,6 +712,58 @@ pub fn evaluate(platform: &Platform, version: &Version, input: &StatusInput<'_>)
         main_card(&rows, input.prefs, version, now)
     };
     finish(rows, card, Some(watch_report))
+}
+
+/// The question a row would raise, if any.
+fn question_of(r: &Row) -> Option<AccountQuestion> {
+    match r.reason? {
+        Reason::LinkBroke if r.status == Status::NeedsFixing => Some(AccountQuestion::LinkBroke),
+        Reason::DriveNotConnected if r.status == Status::NeedsFixing => {
+            Some(AccountQuestion::UnpluggedDrive)
+        }
+        Reason::PlayedWhileUnlinked if r.status == Status::NeedsFixing => {
+            Some(AccountQuestion::PlayedWhileUnlinked)
+        }
+        Reason::OutsideFolder => Some(AccountQuestion::OutsideFolder),
+        _ => None,
+    }
+}
+
+/// Last word on each row: an account folder Linkstone cannot support (EX-25), and
+/// questions the user put off (the row keeps its reason but turns calm, so the card stops
+/// asking).
+fn apply_overrides(
+    rows: &mut [Row],
+    links_now: &[AccountLink],
+    vprefs: Option<&crate::settings::VersionPrefs>,
+) {
+    for r in rows.iter_mut().filter(|r| !r.is_main) {
+        if links_now
+            .iter()
+            .any(|l| l.account == r.account && l.unsupported_folder)
+        {
+            r.status = Status::NotLinked;
+            r.reason = Some(Reason::UnsupportedFolderSetting);
+            r.conditions.clear();
+            r.include = false;
+            r.is_new = false;
+            r.needs_update.clear();
+            continue;
+        }
+        let Some(q) = question_of(r) else {
+            continue;
+        };
+        if vprefs.is_some_and(|p| p.is_dismissed(&r.account, q)) {
+            r.dismissed = true;
+            if r.status == Status::NeedsFixing {
+                r.status = Status::NotLinked;
+                r.conditions.retain(|c| *c != Condition::Broken);
+                if r.include && !r.conditions.contains(&Condition::NotLinked) {
+                    r.conditions.push(Condition::NotLinked);
+                }
+            }
+        }
+    }
 }
 
 /// A not-linked row's reason from the account folder, K5, K8, K9 and its Include.
@@ -767,7 +844,7 @@ fn main_card(rows: &[Row], prefs: &Preferences, version: &Version, now: Timestam
     };
     if let Some(r) = rows
         .iter()
-        .find(|r| r.reason == Some(Reason::OutsideFolder) && !dismissed(&r.account))
+        .find(|r| r.reason == Some(Reason::OutsideFolder) && !r.dismissed && !dismissed(&r.account))
     {
         return Card::AccountQuestion {
             question: AccountQuestion::OutsideFolder,
@@ -780,6 +857,7 @@ fn main_card(rows: &[Row], prefs: &Preferences, version: &Version, now: Timestam
         .filter(|r| {
             r.status == Status::NotLinked
                 && r.include
+                && !r.dismissed
                 && r.conditions.contains(&Condition::NotLinked)
         })
         .count() as u32;
@@ -891,6 +969,9 @@ fn look_only(
     };
     let main_link = links_now.iter().find(|l| &l.account == main)?;
     let just_main = || Some(vec![main.clone()]);
+    if main_link.unsupported_folder {
+        return Some(look(L::MainUnusable, just_main()));
+    }
     match &main_link.state {
         LinkState::AccountFolderIsLink
         | LinkState::StrayFile

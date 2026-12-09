@@ -71,6 +71,11 @@ impl Fs for ReadOnlyFs {
     fn try_lock(&self, path: &Path) -> Result<FileLock, PlatformError> {
         Err(refused("try_lock", path))
     }
+    /// A read: asks whether another window holds the lock without taking it or creating
+    /// the lock file, so "another Linkstone window is working on this version" can show.
+    fn lock_held(&self, path: &Path) -> Result<bool, PlatformError> {
+        self.0.lock_held(path)
+    }
 }
 
 /// Inspection passes through; creating and removing links is refused.
@@ -218,6 +223,25 @@ mod tests {
         } else {
             PathBuf::from("/home/x/.local/share/io.example.app")
         }
+    }
+
+    #[test]
+    fn read_only_fs_reads_the_lock_but_never_takes_it() {
+        let dir = linkstone_testkit::TestDir::new();
+        let real = linkstone_core::platform::Native::default();
+        let ro = ReadOnlyFs(Arc::new(linkstone_core::platform::Native::default()));
+        let lock = dir.join("lock");
+        // No lock file: not held, and none is created.
+        assert!(!ro.lock_held(&lock).unwrap());
+        assert!(!lock.exists());
+        assert!(ro.try_lock(&lock).is_err());
+        assert!(!lock.exists());
+        // Another holder has it: the read-only wrapper sees that.
+        let held = real.try_lock(&lock).unwrap();
+        assert!(ro.lock_held(&lock).unwrap());
+        assert!(ro.try_lock(&lock).is_err());
+        drop(held);
+        assert!(!ro.lock_held(&lock).unwrap());
     }
 
     #[test]

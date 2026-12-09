@@ -153,10 +153,11 @@ fn main() {
                 other => other.kind_name().to_string(),
             };
             println!(
-                "    card: {card}; actions {:?}; first run {:?}; main source {:?}; history {:?}, unfinished operations {}",
+                "    card: {card}; actions {:?}; first run {:?}; main source {:?}; found from links {}; history {:?}, unfinished operations {}",
                 st.actions,
                 st.first_run_state,
                 st.main_source,
+                st.found_linked,
                 st.history.health,
                 st.history.unfinished.len()
             );

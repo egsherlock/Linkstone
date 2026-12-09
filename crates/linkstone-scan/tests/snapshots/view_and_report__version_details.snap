@@ -11,12 +11,13 @@ expression: details
       "oldInstall": false,
       "lastPlayed": "2026-12-08T12:00:00Z",
       "playedAccountCount": 3,
-      "firstRunState": "needsPick",
+      "firstRunState": "linked",
       "card": {
-        "kind": "notSetUp"
+        "kind": "notLinked",
+        "count": 1
       },
       "statuses": [
-        "notLinked",
+        "main",
         "notLinked",
         "linked",
         "notLinked"
@@ -24,7 +25,7 @@ expression: details
       "gameRunning": false,
       "battleNetBusy": false
     },
-    "main": null,
+    "main": "987654321#1",
     "accounts": [
       {
         "id": "987654321#1",
@@ -88,12 +89,14 @@ expression: details
         },
         "oldCharacterCount": 3,
         "leftoverFolderCount": 0,
-        "isMain": false,
+        "isMain": true,
         "include": true,
         "isNew": false,
         "conditions": [],
         "reason": null,
-        "ownThings": [],
+        "ownThings": [
+          "addonSettings"
+        ],
         "uses": [],
         "broken": [],
         "notes": [],
@@ -202,7 +205,9 @@ expression: details
         "isMain": false,
         "include": true,
         "isNew": false,
-        "conditions": [],
+        "conditions": [
+          "notLinked"
+        ],
         "reason": null,
         "ownThings": [],
         "uses": [],
@@ -263,10 +268,11 @@ expression: details
       }
     ],
     "card": {
-      "kind": "notSetUp"
+      "kind": "notLinked",
+      "count": 1
     },
     "drive": "<drive>",
-    "showFoundLinkedNote": false
+    "showFoundLinkedNote": true
   },
   {
     "version": {

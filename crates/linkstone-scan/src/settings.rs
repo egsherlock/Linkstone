@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::codes::ForeverServers;
+use crate::status::AccountQuestion;
 
 pub const FILE_NAME: &str = "preferences.json";
 pub const SCHEMA: u32 = 1;
@@ -34,7 +35,22 @@ pub struct VersionPrefs {
     /// "Do this later" was chosen on first run (FLOW 6.4).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub first_run_put_off: bool,
+    /// `main` was found from links another tool made, not picked (the one-time "found your
+    /// accounts already linked" note belongs to it).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub main_found_from_links: bool,
     pub accounts: BTreeMap<String, AccountPrefs>,
+    /// Account questions answered "Not now" or "Leave it" (`status::evaluate` honours them).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub dismissed_questions: Vec<DismissedQuestion>,
+}
+
+/// One answered account question.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DismissedQuestion {
+    pub account: String,
+    pub question: AccountQuestion,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -126,6 +142,22 @@ impl Preferences {
 impl VersionPrefs {
     pub fn account(&self, id: &AccountId) -> Option<&AccountPrefs> {
         self.accounts.get(&id.0)
+    }
+
+    pub fn is_dismissed(&self, account: &AccountId, question: AccountQuestion) -> bool {
+        self.dismissed_questions
+            .iter()
+            .any(|d| d.account == account.0 && d.question == question)
+    }
+
+    /// Record a dismissal once.
+    pub fn dismiss(&mut self, account: &AccountId, question: AccountQuestion) {
+        if !self.is_dismissed(account, question) {
+            self.dismissed_questions.push(DismissedQuestion {
+                account: account.0.clone(),
+                question,
+            });
+        }
     }
 
     pub fn account_mut(&mut self, id: &AccountId) -> &mut AccountPrefs {

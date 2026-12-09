@@ -43,6 +43,9 @@ pub enum LinkState {
 #[derive(Clone, Debug)]
 pub struct AccountLink {
     pub account: AccountId,
+    /// The account folder treats names case-sensitively, or that cannot be told (EX-25):
+    /// Linkstone leaves the account alone.
+    pub unsupported_folder: bool,
     /// The K-class; `None` for an account folder that is a link.
     pub kind: Option<Kind>,
     pub state: LinkState,
@@ -103,6 +106,7 @@ pub fn classify_accounts(
             let Some(p) = &paths[i] else {
                 return AccountLink {
                     account: account.id.clone(),
+                    unsupported_folder: false,
                     kind: None,
                     state: LinkState::AccountFolderIsLink,
                     classification: None,
@@ -127,6 +131,7 @@ pub fn classify_accounts(
                     let state = state_of(platform, version, &c);
                     AccountLink {
                         account: account.id.clone(),
+                        unsupported_folder: unsupported_folder(platform, &account.path),
                         kind: Some(c.kind),
                         state,
                         classification: Some(c),
@@ -134,6 +139,7 @@ pub fn classify_accounts(
                 }
                 Err(_) => AccountLink {
                     account: account.id.clone(),
+                    unsupported_folder: unsupported_folder(platform, &account.path),
                     kind: Some(Kind::Unreadable),
                     state: LinkState::Unreadable,
                     classification: None,
@@ -185,6 +191,19 @@ fn missing_drive(platform: &Platform, target: &Path) -> Option<String> {
     }
 }
 
+/// EX-25: a case-sensitive account folder, where `SavedVariables` and `savedvariables` can
+/// both exist. An error means "cannot tell" and refuses the account. Linux is skipped: the
+/// core reports every Linux folder as case-sensitive, and Linux only runs the tests.
+fn unsupported_folder(platform: &Platform, account_dir: &Path) -> bool {
+    if cfg!(target_os = "linux") {
+        return false;
+    }
+    platform
+        .volumes
+        .case_sensitive_dir(account_dir)
+        .unwrap_or(true)
+}
+
 /// The proposal's inputs from real link states.
 pub fn link_inputs(links: &[AccountLink], main: Option<&AccountId>) -> LinkStates {
     links
@@ -205,6 +224,11 @@ pub fn link_inputs(links: &[AccountLink], main: Option<&AccountId>) -> LinkState
                 LinkState::OtherReparse
                 | LinkState::Unreadable
                 | LinkState::AccountFolderIsLink => LinkInput::Unusable,
+            };
+            let input = if l.unsupported_folder {
+                LinkInput::Unusable
+            } else {
+                input
             };
             (l.account.clone(), input)
         })

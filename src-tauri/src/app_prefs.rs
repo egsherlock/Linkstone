@@ -1,6 +1,7 @@
 //! The app's own preferences that the detection crate's `preferences.json` has no field
-//! for: the link switches, "Show hidden versions", "Include old accounts", answered
-//! account questions and the dismissed "already linked" note. One small JSON file beside
+//! for: the link switches, "Show hidden versions", "Include old accounts" and the
+//! dismissed "already linked" note. Answered account questions moved to
+//! `preferences.json`; older files that still hold some are read once and moved. One small JSON file beside
 //! `preferences.json` in the app data folder, written atomically through [`ScopedFs`]
 //! (a fresh temp file, then the one deliberate replace). A missing or damaged file means
 //! defaults; it never stops the app.
@@ -8,7 +9,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+use linkstone_core::model::{AccountId, VersionId};
 use linkstone_core::platform::{Fs, PlatformError, PlatformErrorKind};
+use linkstone_scan::settings::Preferences;
 use linkstone_scan::status::AccountQuestion;
 use serde::{Deserialize, Serialize};
 
@@ -35,6 +38,17 @@ pub enum AccountQuestionKey {
     OutsideFolder,
 }
 
+impl From<AccountQuestionKey> for AccountQuestion {
+    fn from(q: AccountQuestionKey) -> Self {
+        match q {
+            AccountQuestionKey::LinkBroke => AccountQuestion::LinkBroke,
+            AccountQuestionKey::PlayedWhileUnlinked => AccountQuestion::PlayedWhileUnlinked,
+            AccountQuestionKey::UnpluggedDrive => AccountQuestion::UnpluggedDrive,
+            AccountQuestionKey::OutsideFolder => AccountQuestion::OutsideFolder,
+        }
+    }
+}
+
 impl From<AccountQuestion> for AccountQuestionKey {
     fn from(q: AccountQuestion) -> Self {
         match q {
@@ -53,7 +67,9 @@ pub struct AppPrefs {
     pub link: LinkSet,
     pub show_hidden_versions: bool,
     pub include_old_accounts: bool,
-    /// Per version id: the account questions answered "Not now" or "Leave it".
+    /// Older files only: answered questions, moved into `preferences.json` at start
+    /// ([`take_dismissed_questions`]) and never written again.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub dismissed_questions: BTreeMap<String, Vec<DismissedQuestion>>,
     /// Version ids whose "already linked" note got "Got it".
     pub found_linked_dismissed: BTreeSet<String>,
@@ -70,6 +86,21 @@ impl Default for AppPrefs {
             found_linked_dismissed: BTreeSet::new(),
         }
     }
+}
+
+/// Moves answered questions from an older `app-settings.json` into the preferences.
+/// Returns whether anything moved (both files then need saving).
+pub fn take_dismissed_questions(app: &mut AppPrefs, prefs: &mut Preferences) -> bool {
+    if app.dismissed_questions.is_empty() {
+        return false;
+    }
+    for (version, list) in std::mem::take(&mut app.dismissed_questions) {
+        let vp = prefs.version_mut(&VersionId(version));
+        for d in list {
+            vp.dismiss(&AccountId(d.account_id), d.question.into());
+        }
+    }
+    true
 }
 
 /// Reads `<dir>/app-settings.json`. Never fails: the worst case is defaults.
