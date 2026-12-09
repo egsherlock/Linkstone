@@ -23,17 +23,18 @@ first; a Mac version may follow later as a preview.
 
 ## State of the build (2026-12-09)
 
-Built, not released. The Windows app runs and, in its default form, only looks: it finds
-this PC's installs, accounts and characters (with class colours where the game records a
-class) and shows what it would do, but every write under a game folder is refused in code.
-"Back up everything now" works in that build too: it copies a version's whole settings
-folder to a folder you pick outside the game and checks every file. The part that changes
-files (the engine) is switched on only in a separate build (`npm run app:build:full`, the
-Cargo feature `changes`). It has been tested on fake installs, including crashes at every
-step, on Windows and Linux, reviewed independently four times (the last found nothing that
-stands in the way of a first supervised run on one real account on Windows), and rehearsed
-on a copy of a real install with the original left unchanged. No build that changes files
-has been run against a real install. Not built yet: the opt-in notice after a game update,
+Built, not released. The Windows exe (`npm run app:build`) is the whole app: it finds this
+PC's installs, accounts and characters (with class colours where the game records a
+class), shows what it will do, and links, copies, updates and undoes. "Back up everything
+now" copies a version's whole settings folder to a folder you pick outside the game and
+checks every file. The part that changes files (the engine) is the Cargo feature `changes`,
+which that build switches on. Without it (`npm run app:dev`, `npm run app:build:look-only`)
+the app only looks: every write under a game folder is refused in code. The engine has been
+tested on fake installs, including crashes at every step, on Windows and Linux, reviewed
+independently four times (the last found nothing that stands in the way of a first
+supervised run on one real account on Windows), and rehearsed on a copy of a real install
+with the original left unchanged. When this was written, no build that changes files had
+been run against a real install. Not built yet: the opt-in notice after a game update,
 and noticing when the Battle.net app is busy updating a version. The four game-option
 copies (camera, nameplates, chat options, gameplay options) stay off by default until an
 in-game test shows the game accepts the merged file. On macOS every Rust test passes on
@@ -50,10 +51,9 @@ Windows SDK (`docs/ARCHITECTURE.md` section 2). Run everything from the repo roo
 npm ci                       install the web dependencies
 npm run dev                  the interface in a browser, on sample data
 npm run app:dev              the real app window (look-only)
-npm run app:build            portable exe: target/release/linkstone.exe (look-only)
-npm run app:build:full       the app that can change game files, built in target/full and
-                             copied to target/release/linkstone-full.exe (never launch it
-                             against a real install without the owner's word for that run)
+npm run app:build            portable exe: target/release/linkstone.exe, the app that
+                             changes game files
+npm run app:build:look-only  a look-only exe for testing, in target/look-only/release/
 
 cargo test --workspace                                 Rust tests, fake installs in temp folders only
 LINKSTONE_EXHAUSTIVE=1 cargo test -p linkstone-engine  every crash point (slow)

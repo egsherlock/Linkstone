@@ -3,8 +3,9 @@
 //! `linkstone-engine` (changes, recovery, history; changes only in the `changes` build)
 //! and `linkstone-backup` ("Back up everything now", in every build).
 //!
-//! Built without the `changes` feature (the default) the app only reads game folders:
-//! see [`guard`] and [`CHANGES`].
+//! Built without the `changes` feature (Cargo's default, and what `npm run app:dev`
+//! runs) the app only reads game folders: see [`guard`] and [`CHANGES`]. The exe people
+//! use, from `npm run app:build`, is built with it.
 
 #![deny(unsafe_code)]
 

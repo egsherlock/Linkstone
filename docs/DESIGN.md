@@ -309,7 +309,8 @@ followed.
 
 Two different things show the same calm, look-only face:
 
-- **The look-only build** (the default build today, `ARCHITECTURE.md` 6.9). It shows real
+- **The look-only build** (a testing build since 2026-12-09, when the exe people use became
+  the one that changes files; `ARCHITECTURE.md` 6.9). It shows real
   installs, accounts, characters and statuses, and the review shows what *would* change,
   but nothing that cannot work looks pressable: change buttons are absent, with the reason
   said once ("This copy of Linkstone can only look. It changes nothing."). "Back up

@@ -55,7 +55,7 @@ jobs:
       - run: npm run lint
       - run: npm run test
       - run: npm run build
-      - name: Build the portable exe
+      - name: Build the portable exe (the app that links; built with the changes feature)
         run: npm run app:build
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

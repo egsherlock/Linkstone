@@ -9,12 +9,18 @@ keeps the original research in its `docs/account-link-tool.md`).
 
 ## Where it stands
 
-Linkstone is built. It has not been released and has never changed a real game folder.
+Linkstone is built. It has not been released. As of 2026-12-09 afternoon it had not changed
+a real game folder: the owner was about to make his first real link, on Forever. **Ask him
+how it went and update this paragraph.**
 
-- **The look-only app works** on the owner's PC: `target/release/linkstone.exe`. It shows
-  every install, account and character, and refuses every write to a game folder in code.
-- **The full app is built and has never been launched:**
-  `target/release/linkstone-full.exe` (from `npm run app:build:full`).
+- **One exe, the app that links:** `target/release/linkstone.exe` (from `npm run app:build`,
+  built with the `changes` feature). The owner asked for one exe on 2026-12-09, after he
+  opened the look-only build and found it could not link (`docs/DECISIONS.md`, top). No
+  agent has launched it; the owner opens it himself.
+- **A look-only build still exists for testing**, in its own folder so it can never be
+  mistaken for the real one: `npm run app:build:look-only` makes
+  `target/look-only/release/linkstone.exe`. It shows every install, account and character
+  and refuses every write to a game folder in code.
 - **Everything that changes files has been run on a copy.** The rehearsal
   (`crates/linkstone-scan/examples/rehearsal.rs`) copies a real install's settings into a
   temp folder and takes the copy through sixteen steps: back up everything and verify it,
@@ -46,15 +52,17 @@ Nothing is in flight. Every agent's work is committed and pushed.
 
 | To | Do this |
 |---|---|
-| Look at the app with real data (safe, look-only) | Open `target/release/linkstone.exe` |
+| Link, update, undo, unlink, back up | Open `target/release/linkstone.exe` (the first real run has a checklist below) |
 | See every screen on sample data | Start `linkstone-ui` (in `.claude/launch.json`), then open `http://localhost:1420/?scenario=linked`. `src/api/mock/scenarios.ts` lists the scenario names |
 | Read every word on screen | `src/text/en.ts`. New wording is marked for review |
 | See the screenshots | `.dev/screenshots/` (not in git; `npm run screenshots` remakes them, including a set at 150% text) |
 
 ## Needs the owner's word (never do these without it)
 
-1. **Launching `linkstone-full.exe`, or any build with the `changes` feature, on this PC.**
-   One yes covers one run.
+1. **An agent launching `target/release/linkstone.exe`, or any build with the `changes`
+   feature, on this PC.** It is the owner's to open. One yes covers one run. To see the
+   real window start, build and launch the look-only one (`npm run app:build:look-only`);
+   for screens, use the sample scenarios.
 2. **The first real run.** The checklist is below.
 3. **Running the rehearsal on the real install** (`rehearsal` without `--fake`). It only
    reads the real folders, but it reads all of them. `--fake` needs no permission.
@@ -72,12 +80,12 @@ Do this once, together, when the owner says go.
    2026-12-09 before anything was linked: `.dev/safety-copies/forever-WTF-2026-12-09`,
    427 files, each compared with the original, not in git. Make a fresh one if the game
    has been played since. Retail's has not been made.)
-3. Open the look-only app first and check it shows what you expect: the right main, which
-   accounts are already linked, which are not.
+3. Open `linkstone.exe` and, before pressing anything, check Home shows what you expect:
+   the right main, which accounts are already linked, which are not.
 4. In game, check the main's keybinds, macros and HUD layout are complete. A wiped main is
    the one thing a copy would spread. Linkstone asks when it sees one, but look anyway.
-5. Open `linkstone-full.exe`. In History, press "Back up everything now" and choose a plain
-   local folder (not a network path). Wait for it to finish.
+5. In History, press "Back up everything now" and choose a plain local folder (not a
+   network path). Wait for it to finish.
 6. Start with the version that has the least to lose (on the owner's PC: Forever, where
    nothing is linked yet). Pick the main. On the review screen switch off every account
    except one, and leave the four game options off.
@@ -161,8 +169,9 @@ PowerShell, from this folder. Cargo is not on the Bash tool's path here.
 ```
 npm run dev                         interface on sample data, port 1420
 npm run typecheck; npm run lint; npm run test; npm run build
-npm run app:build                   look-only exe
-npm run app:build:full              full exe (never launch without the owner's word)
+npm run app:build                   the exe: target/release/linkstone.exe, the app that links
+                                    (an agent never launches it without the owner's word)
+npm run app:build:look-only         a look-only exe in target/look-only/release/, for testing
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace

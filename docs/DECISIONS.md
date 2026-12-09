@@ -8,6 +8,25 @@ fills in the detail. Everything here stands until the owner overturns it. Entrie
 From 2026-12-09 evening the newest sections are placed first, newest at the top; the
 sections after them run oldest first, as they were written.
 
+## 2026-12-09, afternoon: one exe (the owner's decision)
+
+1. **One exe, and it is the app that links.** `npm run app:build` builds
+   `target/release/linkstone.exe` with the `changes` feature. `linkstone-full.exe`,
+   `npm run app:build:full` and `target/full` are gone. Reason: the owner opened the
+   look-only exe, could not link, and asked why the app was not finished; a finished app
+   is the one that does the job. Supersedes item 7 of the evening section below and item 4
+   of "later still" ("The default build is look-only").
+2. **Cargo's own default stays look-only.** `changes` is still a feature, off unless asked
+   for, so `npm run app:dev`, a plain `cargo run` and a plain `cargo test` cannot change a
+   game folder, and the look-only tests keep running in CI. The Mac workflow is unchanged:
+   its default bundle is look-only and its tester bundle is named as one, because the app
+   has never been opened on a Mac.
+3. **A look-only exe is built into its own folder** (`npm run app:build:look-only`,
+   `target/look-only/release/`), never beside or over the real one. Reason: an agent that
+   needs to see the real window start must not launch a build that can change files on the
+   owner's PC without the owner's word, and a look-only exe under the real one's name is
+   what caused the confusion.
+
 ## 2026-12-09, night: the third review closed, the fourth review, plan identity (newest first)
 
 Recorded from the commits `f1354a6` to `af6b961` and the code at `af6b961`. Each says what
@@ -101,7 +120,7 @@ was decided and why. Where an older entry below disagrees, these win.
 7. **A separate build for the app that changes files:** `npm run app:build:full` builds
    with `changes` into `target/full` and copies it beside the look-only exe as
    `linkstone-full.exe`. Reason: the look-only exe must never be overwritten by the one
-   that can change files.
+   that can change files. *Superseded the next afternoon: one exe (top of this file).*
 8. **An account unlinked by choice is recorded in the install's own history** and not
    offered for linking again, whoever opens the app (third review N3-12). Reason: a
    per-user preference alone would nag another Windows user.
@@ -418,7 +437,8 @@ older entry above disagrees, these win, and the older entry is marked.
    crate. Reason: `junction::create` passes the target through `GetFullPathNameW`, which
    trims trailing dots and spaces from names, so a link could point at a different folder
    (FAILURE-MODES I-10, FS-09).
-4. **The default build is look-only.** The Cargo feature `changes` is off by default;
+4. **The default build is look-only.** *(Superseded for the exe people use, 2026-12-09
+   afternoon, "one exe"; still true of Cargo's default.)* The Cargo feature `changes` is off by default;
    without it every write to a game folder is refused in code (`src-tauri/src/guard.rs`),
    and the engine is wired in only with it on. Reason: the app could be run on real PCs
    before the engine had ever touched a real install. No `changes` build has been run

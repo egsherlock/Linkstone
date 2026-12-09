@@ -17,9 +17,10 @@ name = "linkstone"
 path = "src/main.rs"
 
 [features]
-# Off by default: without it the app only ever reads game folders (the look-only build).
-# With it, the commands that change game files are real. `crate::CHANGES` is the one
-# constant the code reads.
+# With `changes`, the commands that change game files are real. `crate::CHANGES` is the
+# one constant the code reads. The exe people use is built with it (`npm run app:build`).
+# It stays off in Cargo's own default, so `cargo run`, `npm run app:dev` and a plain
+# `cargo test` only ever read game folders unless the feature is asked for.
 default = []
 changes = []
 

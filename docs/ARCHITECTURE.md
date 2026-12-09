@@ -10,11 +10,12 @@ machine, and the engine test list; `REVIEW-ENGINE.md`, `REVIEW-ENGINE-2.md` and
 over an earlier one); `MAC.md` holds the macOS facts;
 `DECISIONS.md` records why.
 
-**Where things stand.** Six Rust crates and a React interface are built. The default build
-is look-only: it refuses every write under a game folder in code; it can still make a
+**Where things stand.** Six Rust crates and a React interface are built. Built without the
+Cargo feature `changes` the app is look-only: it refuses every write under a game folder in code; it can still make a
 backup ("Back up everything now") in a folder the user picks outside the game. The engine
 that changes files is built and tested on fake installs, and is wired into the app only
-with the Cargo feature `changes`. No build with `changes` on has been run against a real
+with the Cargo feature `changes`, which `npm run app:build` (the exe people use) has
+switched on since 2026-12-09. When this was written no build with `changes` on had been run against a real
 install. Section 11 lists what is not built and not verified.
 
 Status words: **verified** (read in source code, a registry or official docs on the date
@@ -106,9 +107,11 @@ user picks for "Back up everything now" (6.13; never under a game folder), and, 
 folder (journal, lock, restore points). No admin rights and no registry writes (the
 sign-in entry for the update notice is designed, not built; 6.8).
 
-`npm run app:build:full` builds the app with the `changes` feature into its own folder,
-`target/full`, so the look-only exe is never overwritten, then copies it beside the
-look-only one as `target/release/linkstone-full.exe` (`src-tauri/copy-full-build.mjs`).
+`npm run app:build` builds the exe people use, `target/release/linkstone.exe`, with the
+`changes` feature. `npm run app:build:look-only` builds a look-only exe into its own
+folder, `target/look-only`, so it can never overwrite the real one or be mistaken for it;
+it is for seeing the real window start without a build that can change files
+(`DECISIONS.md`, 2026-12-09 afternoon, "one exe").
 
 **App identifier:** `io.github.egsherlock.linkstone` (in `tauri.conf.json`; provisional,
 the owner has not confirmed it). Once a build has been given to anyone it must not change:
@@ -307,7 +310,7 @@ licence allow-list, crates.io only) runs in CI; `Cargo.lock` is committed.
          linkstone-scan/
   src-tauri/            the app: src/, tests/, capabilities/, windows/ (manifest),
                         icons/, tauri.conf.json, tauri.macos.conf.json, Info.plist,
-                        build.rs, dev-server.mjs, copy-full-build.mjs
+                        build.rs, dev-server.mjs
   .github/workflows/    test.yml, mac-app.yml
   target/  dist/  node_modules/  .dev/   build output and local scratch, git-ignored
 ```
@@ -483,10 +486,12 @@ the Settings switch (`src/logic/features.ts`).
 
 ### 6.9 The look-only build and the `changes` feature
 
-The app crate has one Cargo feature, `changes`, **off by default**. `crate::CHANGES` is
+The app crate has one Cargo feature, `changes`, **off in Cargo's default and on in the exe
+people use** (`npm run app:build` passes it; `DECISIONS.md`, 2026-12-09 afternoon).
+`crate::CHANGES` is
 `cfg!(feature = "changes")`, the one constant the code reads.
 
-- **Without it (`npm run app:build`):** every platform handle the app uses to read game
+- **Without it (`npm run app:dev`, a plain `cargo run`, `npm run app:build:look-only`):** every platform handle the app uses to read game
   folders is wrapped in `ReadOnlyFs` and `ReadOnlyLinks` (`src-tauri/src/guard.rs`), which
   refuse every move, write, removal, link change, lock and directory sync before it reaches
   the operating system. Two narrow writers exist: `ScopedFs`, only inside Linkstone's own
@@ -496,7 +501,7 @@ The app crate has one Cargo feature, `changes`, **off by default**. `crate::CHAN
   report, `AppInfo.lookOnly` is true, and the interface shows no pressable change action.
   The second review read this path and found no way for it to change a game folder
   (`REVIEW-ENGINE-2.md` section 3; read, not run).
-- **With it (`npm run app:build:full`):** the core keeps the real platform as well and
+- **With it (`npm run app:build`):** the core keeps the real platform as well and
   uses it only inside the commands in `src-tauri/src/core/changes.rs`, one change at a time.
   The engine is wired in only here. Tested end to end on fake installs
   (`src-tauri/tests/changes.rs`). **It has never been run against a real install.**
@@ -789,7 +794,7 @@ Actions are pinned by commit. Jobs:
 
 | Job | Runner | Runs |
 |---|---|---|
-| `windows` | `windows-latest` | `npm ci`; the ban grep; `cargo fmt --all --check`; `cargo clippy --workspace --all-targets -- -D warnings`; `cargo test --workspace` (real junctions); `git diff --exit-code src/bindings`; `npm run typecheck`, `lint`, `test`, `build`; `cargo test -p linkstone-app --features changes` (the full app's end-to-end tests); `npm run app:build` and the exe uploaded as an artifact for 7 days |
+| `windows` | `windows-latest` | `npm ci`; the ban grep; `cargo fmt --all --check`; `cargo clippy --workspace --all-targets -- -D warnings`; `cargo test --workspace` (real junctions); `git diff --exit-code src/bindings`; `npm run typecheck`, `lint`, `test`, `build`; `cargo test -p linkstone-app --features changes` (the full app's end-to-end tests); `npm run app:build` (the exe people use, built with `changes`) and the exe uploaded as an artifact for 7 days |
 | `linux` | `ubuntu-latest` | `cargo fmt`; clippy on the workspace without the app crate (it needs WebKitGTK); the tests of the core, test kit, detection, engine and backup (real symlinks) |
 | `deny` | `ubuntu-latest` | `cargo deny check` |
 | `macos` | `macos-latest`, **only weekly, on tags and when run by hand** | clippy without the app crate; the tests of the core, test kit, detection, engine and backup on APFS; then the app crate's tests, look-only and with `changes` (end to end on fake installs). No web or app build |
@@ -855,7 +860,7 @@ marked there.
 
 | Risk | Mitigation |
 |---|---|
-| **The engine has never touched a real install** | The look-only default build; the rehearsal on a copy; then one real non-main account under `REVIEW-ENGINE-3.md` section 5's conditions |
+| **The engine has never touched a real install** | A look-only build for testing; the rehearsal on a copy; then one real non-main account under `REVIEW-ENGINE-3.md` section 5's conditions |
 | **A wiped main spread to every account** | The guards for later and first copies, asking whenever the main holds none at all; small sets under the floors (fewer than 10 binds, 3 macros) are still copied without a question, by design |
 | **The settings merge and the game** | The merge resisted every form the reviews tried; the four game-option switches stay off by default until an in-game test shows the game accepts a merged file |
 | **WebView2 missing or broken** (AP-01) | Checked before the window with a native message box (built, not tried) |

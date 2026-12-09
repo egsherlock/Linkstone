@@ -11,15 +11,18 @@ Stack: Tauri 2 (pinned to the current 2.x minor), Rust stable (MSVC toolchain on
 web UI in React 19 + TypeScript + Vite + Tailwind 4.
 
 **Status (2026-12-09, night, at `af6b961`): built, not released.** Detection, the
-interface, the app and "Back up everything now" are built. The default build is look-only:
-it reads game folders and refuses every write under them in code; outside its own app data
-folder it writes only a backup, when asked, in a folder the user picks outside the game.
-The engine that changes files is built, tested on fake installs on Windows and Linux, and
+interface, the app and "Back up everything now" are built. Since 2026-12-09 there is one
+exe, `target/release/linkstone.exe` from `npm run app:build`, and it is the app that changes
+files (the owner asked for one exe; `docs/DECISIONS.md`). The engine that changes files is
+wired in by the Cargo feature `changes`, which that script switches on. Cargo's own default
+leaves it off: a look-only app (`npm run app:dev`, a plain `cargo run`,
+`npm run app:build:look-only`) reads game folders and refuses every write under them in
+code; outside its own app data folder it writes only a backup, when asked, in a folder the
+user picks outside the game. The engine is tested on fake installs on Windows and Linux and
 reviewed four times; the fourth review found no blocker for the first supervised run on
-one real non-main account on Windows, under its conditions. It is wired into the app only
-with the Cargo feature `changes` (`npm run app:build:full`). The rehearsal has run on a copy
-of a real install with the source left unchanged (the overseer's record). No build with
-`changes` on has been run against a real install. On GitHub's macOS runner every Rust test
+one real non-main account on Windows, under its conditions. The rehearsal has run on a copy
+of a real install with the source left unchanged (the overseer's record). `HANDOFF.md` says
+whether a build with `changes` on has yet been run against a real install. On GitHub's macOS runner every Rust test
 passes, the app's end-to-end tests included (run by hand at `b1d14fc`); the app has never
 been opened on a Mac and nothing has run against the game on a Mac. What is not built or
 not verified is
@@ -164,11 +167,12 @@ LINKSTONE_EXHAUSTIVE=1 cargo test -p linkstone-engine   every crash point (slow)
 cargo test -p linkstone-app --features changes          end-to-end through the commands
 LINKSTONE_WRITE_BINDINGS=1 cargo test -p linkstone-app bindings   regenerate src/bindings
 npm run app:dev                                         the real app window (look-only)
-npm run app:build                                       portable exe in target/release/ (look-only)
-npm run app:build:full                                  the app that can change game files, built in
-                                                        target/full and copied to target/release/linkstone-full.exe
-                                                        (never launch it against a real install without the
-                                                        owner's word for that run)
+npm run app:build                                       the exe people use: target/release/linkstone.exe,
+                                                        the app that changes game files (an agent never
+                                                        launches it without the owner's word for that run)
+npm run app:build:look-only                             a look-only exe in its own folder,
+                                                        target/look-only/release/, for an agent to see the
+                                                        real window start; never copy it over the real one
 cargo deny check
 ```
 
