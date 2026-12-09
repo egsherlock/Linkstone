@@ -5,7 +5,9 @@ import type { LinkThing } from "./LinkThing";
 
 export type PlanNote = { "kind": "differentLogin" } | { "kind": "unexpectedFile" } | { "kind": "changedMoreRecently", thing: LinkThing, } | { "kind": "readOnly", thing: LinkThing, } | { "kind": "takesOverOtherTool" } | { "kind": "alreadyLinked" } | { "kind": "mainFileMissing", thing: LinkThing, } | { "kind": "mainFileEmpty", thing: LinkThing, } | { "kind": "savedWhileUnlinked" } | { "kind": "emptyFolder" } | { "kind": "copyOfMain" } | { "kind": "olderBackups", count: number, } | { "kind": "sharedWithAccount", accountId?: AccountId, chain: boolean, } | { "kind": "sharedOutside" } | { "kind": "broken", osError?: number, } | { "kind": "charactersKeepOwn", count: number, } | { "kind": "linksInsideSkipped", count: number, } | { "kind": "linksInside" } | { "kind": "targetNotAFile", thing: LinkThing, } | { "kind": "notLinked" } | { "kind": "accountFolderIsLink" } | { "kind": "backupMissing" } | { "kind": "backupPartial", have: number, total: number, } | { "kind": "linkTargetGone" } | { "kind": "isMain" } | { "kind": "nothingCopied" } | { "kind": "usedByOthers", count: number, } | { "kind": "caseSensitiveFolder" } | { "kind": "resetByGameUpdate" } | { "kind": "linksInsideKept", count: number, } | { "kind": "linkTargetNotAFolder", target: string, } | { "kind": "linkNotRecreated" } | { "kind": "settingsFileRefused", onMain: boolean, 
 /**
- * `tooLarge`, `notAPlainFile` or `composedCheckFailed` (the merged file failed
- * its check; the account's file is left exactly as it was).
+ * `tooLarge`, `notAPlainFile`, `composedCheckFailed` (the merged file failed its
+ * check; the account's file is left exactly as it was) or `readOnly` (the
+ * account's file is read-only or Locked, as players set it on purpose; it is left
+ * as it is and never unlocked).
  */
 reason: string, } | { "kind": "backupHoldsLinks", accountId: AccountId, } | { "kind": "backupDamaged", accountId: AccountId, } | { "kind": "sameFolderAsAnother" } | { "kind": "heldBack", thing: LinkThing, reason: HeldBackReason, } | { "kind": "other", name: string, };

@@ -3562,6 +3562,15 @@ impl Builder<'_> {
                 return Ok(());
             }
         };
+        // A read-only account file (locked on purpose) is left alone, never unlocked.
+        if target.is_some() && fs.file_info(&tgt_path)?.attributes.read_only {
+            notes.push(Note::SettingsFileRefused {
+                on_main: false,
+                reason: crate::steps::SettingsRefusal::ReadOnly,
+            });
+            self.s.basis.push(format!("settings {folder:?} read-only"));
+            return Ok(());
+        }
         // IMPROVEMENTS 1.3 for settings: a group whose every name vanished from the main's file
         // while the accounts hold it from the last copy.
         let mut active = Vec::new();

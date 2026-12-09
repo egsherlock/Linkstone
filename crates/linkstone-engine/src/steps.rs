@@ -633,6 +633,37 @@ impl Ctx<'_> {
     fn is_empty_dir(&self, p: &Path) -> Result<bool, StepError> {
         Ok(self.platform.fs.read_dir(p)?.is_empty())
     }
+
+    /// Empty but for the system's litter (Finder's `.DS_Store` on macOS).
+    fn is_empty_but_litter(&self, p: &Path) -> Result<bool, StepError> {
+        let fs = self.platform.fs.as_ref();
+        Ok(fs.read_dir(p)?.iter().all(|e| {
+            e.kind == linkstone_core::platform::EntryKind::File && fs.is_system_litter(&e.name)
+        }))
+    }
+
+    /// The item at `p` carries the macOS Locked flag (or the test kit's fake of it).
+    pub(crate) fn is_locked(&self, p: &Path) -> bool {
+        self.platform
+            .fs
+            .file_info(p)
+            .is_ok_and(|i| i.attributes.lock_flags != 0)
+    }
+
+    /// Putting back a link creation: a torn folder at this step's own temp name is
+    /// removed when empty. One that holds Finder's litter or is Locked is left where it
+    /// is, never emptied or unlocked (I-11): the start-up tidy (EX-18) moves it into a
+    /// restore point, or reports it if it cannot. Undo then carries on, so it never
+    /// leaves the version stuck.
+    fn undo_torn_folder(&self, p: &Path) -> Result<(), StepError> {
+        let info = self.platform.fs.file_info(p)?;
+        self.fenced(p)?;
+        match self.platform.fs.remove_own_empty_dir(p, info.identity) {
+            Err(e) if e.kind == PlatformErrorKind::DirectoryNotEmpty => Ok(()),
+            Err(e) if e.kind == PlatformErrorKind::AccessDenied && self.is_locked(p) => Ok(()),
+            other => Ok(other?),
+        }
+    }
 }
 
 /// Do the step. Returns what its done record should hold.
@@ -1155,7 +1186,7 @@ pub(crate) fn undo(
                     ctx.act(&t, || links.remove_dir_link(&t, &l.stored_target))?;
                     Ok(())
                 }
-                Node::Directory { .. } if ctx.is_empty_dir(&t)? => ctx.remove_torn_folder(&t, temp),
+                Node::Directory { .. } if ctx.is_empty_but_litter(&t)? => ctx.undo_torn_folder(&t),
                 _ => Err(attention(AttentionKind::UnexpectedTempItem, temp, None)),
             }
         }
@@ -1176,7 +1207,7 @@ pub(crate) fn undo(
                     ctx.act(&t, || links.remove_dir_link(&t, &l.stored_target))?;
                     Ok(())
                 }
-                Node::Directory { .. } if ctx.is_empty_dir(&t)? => ctx.remove_torn_folder(&t, temp),
+                Node::Directory { .. } if ctx.is_empty_but_litter(&t)? => ctx.undo_torn_folder(&t),
                 _ => Err(attention(AttentionKind::UnexpectedTempItem, temp, None)),
             }
         }
@@ -1231,7 +1262,12 @@ pub(crate) fn undo(
             };
             if whole {
                 ctx.fenced(&t)?;
-                fs.remove_own_file(&t, found)?;
+                match fs.remove_own_file(&t, found) {
+                    // Locked (macOS) after it was written: left in place, never unlocked;
+                    // the start-up tidy (EX-18) reports it. Never leaves the version stuck.
+                    Err(e) if e.kind == PlatformErrorKind::AccessDenied && ctx.is_locked(&t) => {}
+                    r => r?,
+                }
                 return Ok(());
             }
             // A partial write cut off by a power cut (M-2): kept, never deleted.
@@ -1364,6 +1400,11 @@ pub enum SettingsRefusal {
     /// N3-4: the merged file failed the check made after composing it; the account's
     /// file is left exactly as it is.
     ComposedCheckFailed,
+    /// The account's file is read-only (the Windows attribute, no write bit or the macOS
+    /// Locked flag): players lock it on purpose to keep their game options. It is left
+    /// exactly as it is, never unlocked, and no question is asked; the user can clear it
+    /// themself. A read-only main file is only read, so it is never refused for this.
+    ReadOnly,
 }
 
 /// Read a settings file: `None` when absent; refused when it is a link, a folder or over

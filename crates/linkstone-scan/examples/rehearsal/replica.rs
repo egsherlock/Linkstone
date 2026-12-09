@@ -177,6 +177,22 @@ impl Fs for GuardedPlatform {
         self.write_check(to);
         self.native.copy_file_fresh(from, to)
     }
+    fn read_own_file(&self, path: &Path) -> Result<Vec<u8>, PlatformError> {
+        self.read_check("read_own_file", path)?;
+        self.native.read_own_file(path)
+    }
+    fn restore_read_only(
+        &self,
+        path: &Path,
+        expected: FileIdentity,
+        before: &linkstone_core::platform::Attributes,
+    ) -> Result<(), PlatformError> {
+        self.write_check(path);
+        self.native.restore_read_only(path, expected, before)
+    }
+    fn is_system_litter(&self, name: &std::ffi::OsStr) -> bool {
+        self.native.is_system_litter(name)
+    }
 }
 
 impl LinkOps for GuardedPlatform {

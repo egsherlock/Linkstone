@@ -716,11 +716,14 @@ pub enum PlanNote {
     /// put back; its name is left free.
     LinkNotRecreated,
     /// The settings file (`config-cache.wtf`) on the main (`onMain`) or on this account
-    /// is too large or not a plain file: chosen settings are not copied for it.
+    /// is too large, not a plain file, or (this account's only) read-only: chosen
+    /// settings are not copied for it.
     SettingsFileRefused {
         on_main: bool,
-        /// `tooLarge`, `notAPlainFile` or `composedCheckFailed` (the merged file failed
-        /// its check; the account's file is left exactly as it was).
+        /// `tooLarge`, `notAPlainFile`, `composedCheckFailed` (the merged file failed its
+        /// check; the account's file is left exactly as it was) or `readOnly` (the
+        /// account's file is read-only or Locked, as players set it on purpose; it is left
+        /// as it is and never unlocked).
         reason: String,
     },
     /// Bring back: this account's restore point holds a link it should not; it is not

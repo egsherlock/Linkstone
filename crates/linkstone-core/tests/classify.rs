@@ -208,6 +208,15 @@ impl LinkOps for Faked {
     fn remove_dir_link(&self, l: &Path, e: &OsStr) -> Result<RemovedLink, PlatformError> {
         n().remove_dir_link(l, e)
     }
+    fn recreate_dir_link(
+        &self,
+        temp: &Path,
+        kind: linkstone_core::platform::LinkKind,
+        stored: &OsStr,
+        print: Option<&OsStr>,
+    ) -> Result<linkstone_core::platform::RecreatedLink, PlatformError> {
+        n().recreate_dir_link(temp, kind, stored, print)
+    }
 }
 
 #[test]

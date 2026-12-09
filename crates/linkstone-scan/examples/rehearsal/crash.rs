@@ -127,6 +127,20 @@ impl Fs for StopAt {
     fn copy_file_fresh(&self, from: &Path, to: &Path) -> Result<CopiedFile, PlatformError> {
         self.inner.copy_file_fresh(from, to)
     }
+    fn read_own_file(&self, path: &Path) -> Result<Vec<u8>, PlatformError> {
+        self.inner.read_own_file(path)
+    }
+    fn restore_read_only(
+        &self,
+        path: &Path,
+        expected: FileIdentity,
+        before: &linkstone_core::platform::Attributes,
+    ) -> Result<(), PlatformError> {
+        self.inner.restore_read_only(path, expected, before)
+    }
+    fn is_system_litter(&self, name: &std::ffi::OsStr) -> bool {
+        self.inner.is_system_litter(name)
+    }
 }
 
 impl LinkOps for StopAt {

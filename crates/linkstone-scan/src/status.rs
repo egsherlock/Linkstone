@@ -1059,6 +1059,9 @@ fn same_content(fs: &dyn Fs, main: &std::path::Path, other: &std::path::Path) ->
         entries
             .iter()
             .filter(|e| e.kind == linkstone_core::platform::EntryKind::File)
+            // Finder's .DS_Store (macOS) is not settings: it never stops a folder being
+            // a copy of the main.
+            .filter(|e| !walk::is_litter(fs, e))
             .map(|e| (e.rel.clone(), e.len))
             .collect()
     };
@@ -1075,4 +1078,29 @@ fn same_content(fs: &dyn Fs, main: &std::path::Path, other: &std::path::Path) ->
             _ => false,
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use linkstone_testkit::{FaultyPlatform, TestDir, tree};
+
+    #[test]
+    fn litter_never_stops_a_folder_being_a_copy_of_the_main() {
+        let dir = TestDir::new();
+        let (main, other) = (dir.join("main"), dir.join("other"));
+        for d in [&main, &other] {
+            tree::mkdir(dir.guard(), d);
+            tree::write(dir.guard(), &d.join("Addon.lua"), b"x = 1\n");
+        }
+        tree::write(dir.guard(), &other.join(".DS_Store"), b"Finder");
+        let fs = FaultyPlatform::native();
+        // Elsewhere than macOS it is an ordinary file, which makes the folders differ.
+        assert_eq!(same_content(&fs, &main, &other), cfg!(target_os = "macos"));
+        fs.treat_as_litter(".DS_Store");
+        assert!(same_content(&fs, &main, &other));
+        // A real difference still counts.
+        tree::write(dir.guard(), &other.join("Other.lua"), b"y = 2\n");
+        assert!(!same_content(&fs, &main, &other));
+    }
 }

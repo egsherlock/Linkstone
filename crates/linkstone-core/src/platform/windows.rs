@@ -1289,6 +1289,10 @@ impl Fs for WindowsPlatform {
         set_attributes(&h, attrs | FILE_ATTRIBUTE_READONLY).map_err(|c| err(OP, path, c))
     }
 
+    fn is_system_litter(&self, name: &OsStr) -> bool {
+        super::is_system_litter(name)
+    }
+
     fn remove_own_file(&self, path: &Path, expected: FileIdentity) -> Result<(), PlatformError> {
         const OP: &str = "remove_own_file";
         let (h, basic) = open_checked(OP, path, DELETE | FILE_READ_ATTRIBUTES, expected)?;

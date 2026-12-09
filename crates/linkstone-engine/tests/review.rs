@@ -573,6 +573,32 @@ impl Fs for Torn {
     fn lock_held(&self, p: &Path) -> Result<bool, PlatformError> {
         self.inner.lock_held(p)
     }
+    fn read_own_file(&self, path: &Path) -> Result<Vec<u8>, PlatformError> {
+        self.inner.read_own_file(path)
+    }
+    fn restore_read_only(
+        &self,
+        path: &Path,
+        expected: FileIdentity,
+        before: &linkstone_core::platform::Attributes,
+    ) -> Result<(), PlatformError> {
+        self.inner.restore_read_only(path, expected, before)
+    }
+    fn is_system_litter(&self, name: &std::ffi::OsStr) -> bool {
+        self.inner.is_system_litter(name)
+    }
+    /// Through this wrapper's own reads, as before (said, not defaulted).
+    fn hash_file(&self, p: &Path) -> Result<linkstone_core::platform::FileDigest, PlatformError> {
+        linkstone_core::platform::fallback::hash_file(self, p)
+    }
+    /// Through this wrapper's own `write_new_file`, so its torn-write crash covers copies.
+    fn copy_file_fresh(
+        &self,
+        from: &Path,
+        to: &Path,
+    ) -> Result<linkstone_core::platform::CopiedFile, PlatformError> {
+        linkstone_core::platform::fallback::copy_file_fresh(self, from, to)
+    }
 }
 
 impl LinkOps for Torn {
@@ -938,6 +964,30 @@ impl Fs for NoLock {
     }
     fn lock_held(&self, _p: &Path) -> Result<bool, PlatformError> {
         Ok(false)
+    }
+    fn read_own_file(&self, path: &Path) -> Result<Vec<u8>, PlatformError> {
+        self.0.read_own_file(path)
+    }
+    fn restore_read_only(
+        &self,
+        path: &Path,
+        expected: FileIdentity,
+        before: &linkstone_core::platform::Attributes,
+    ) -> Result<(), PlatformError> {
+        self.0.restore_read_only(path, expected, before)
+    }
+    fn is_system_litter(&self, name: &std::ffi::OsStr) -> bool {
+        self.0.is_system_litter(name)
+    }
+    fn hash_file(&self, p: &Path) -> Result<linkstone_core::platform::FileDigest, PlatformError> {
+        self.0.hash_file(p)
+    }
+    fn copy_file_fresh(
+        &self,
+        from: &Path,
+        to: &Path,
+    ) -> Result<linkstone_core::platform::CopiedFile, PlatformError> {
+        self.0.copy_file_fresh(from, to)
     }
 }
 

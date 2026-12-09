@@ -763,6 +763,21 @@ impl Fs for Spy {
         }
         r
     }
+    fn read_own_file(&self, path: &Path) -> Result<Vec<u8>, PlatformError> {
+        self.n.read_own_file(path)
+    }
+    fn restore_read_only(
+        &self,
+        path: &Path,
+        expected: FileIdentity,
+        before: &linkstone_core::platform::Attributes,
+    ) -> Result<(), PlatformError> {
+        self.change(&[path]);
+        self.n.restore_read_only(path, expected, before)
+    }
+    fn is_system_litter(&self, name: &std::ffi::OsStr) -> bool {
+        self.n.is_system_litter(name)
+    }
 }
 
 impl LinkOps for Spy {

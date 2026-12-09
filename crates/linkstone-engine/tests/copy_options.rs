@@ -907,3 +907,90 @@ fn n3_2_n3_4_loose_and_unsafe_main_lines_leave_the_account_as_it_was() {
         b"SET cameraSmoothStyle \"0\"\r\nSET cameraView \"1\"\r\nSET cameraYawA \"9\"\r\n".to_vec()
     );
 }
+
+// ---------------------------------------------------------------------------------------
+// A read-only config-cache.wtf: locked on purpose, left alone
+
+fn camera_link() -> Request {
+    Request::new(RequestKind::Link)
+        .with_share(no_files())
+        .with_settings(camera())
+}
+
+fn refused_read_only(p: &linkstone_engine::Plan) -> bool {
+    p.accounts[1].notes.contains(&Note::SettingsFileRefused {
+        on_main: false,
+        reason: SettingsRefusal::ReadOnly,
+    })
+}
+
+/// The account's file, made read-only by `lock`, is byte-identical and still read-only
+/// afterwards, with the note and no question.
+fn check_left_alone(fx: &Fx, still_read_only: impl Fn(&std::path::Path) -> bool) {
+    let target = fx.v.account("100#2").path().join(SETTINGS_FILE);
+    let p = fx.plan(&camera_link());
+    assert!(refused_read_only(&p), "{:?}", p.accounts[1]);
+    assert!(p.questions.is_empty(), "{:?}", p.questions);
+    assert!(
+        !p.accounts[1]
+            .actions
+            .iter()
+            .any(|a| matches!(a, Action::CopySettings { .. })),
+        "{:?}",
+        p.accounts[1]
+    );
+    let r = fx.exec(&p);
+    assert!(r.failed.is_empty(), "{r:?}");
+    assert_eq!(read(fx, "100#2", SETTINGS_FILE), OWN_SETTINGS);
+    assert!(still_read_only(&target));
+    assert!(
+        fx.faulty
+            .log()
+            .iter()
+            .all(|c| c.op != linkstone_testkit::ops::CLEAR_READ_ONLY)
+    );
+}
+
+#[test]
+fn a_read_only_settings_file_on_the_account_is_left_alone() {
+    // The attribute on Windows, no write bits on Linux, the Locked flag on macOS.
+    let fx = two_accounts();
+    let target = fx.v.account("100#2").path().join(SETTINGS_FILE);
+    let g = fx.install.guard().clone();
+    linkstone_testkit::portable::set_read_only(&g, &target, true);
+    check_left_alone(&fx, |p| {
+        Native::default().file_info(p).unwrap().attributes.read_only
+    });
+    linkstone_testkit::portable::set_read_only(&g, &target, false);
+}
+
+#[test]
+fn a_locked_settings_file_on_the_account_is_left_alone_and_stays_locked() {
+    let fx = two_accounts();
+    let target = fx.v.account("100#2").path().join(SETTINGS_FILE);
+    fx.faulty.lock_like_macos(&target);
+    check_left_alone(&fx, |p| fx.faulty.is_locked_like_macos(p));
+}
+
+#[test]
+fn a_read_only_main_settings_file_is_read_as_usual() {
+    let fx = two_accounts();
+    let main = fx.v.account("100#1").path().join(SETTINGS_FILE);
+    let g = fx.install.guard().clone();
+    linkstone_testkit::portable::set_read_only(&g, &main, true);
+    let p = fx.plan(&camera_link());
+    assert!(!refused_read_only(&p), "{:?}", p.accounts[1]);
+    assert!(
+        !p.accounts
+            .iter()
+            .flat_map(|a| &a.notes)
+            .any(|n| matches!(n, Note::SettingsFileRefused { .. })),
+        "{:?}",
+        p.accounts
+    );
+    let r = fx.exec(&p);
+    assert!(r.failed.is_empty(), "{r:?}");
+    assert_ne!(read(&fx, "100#2", SETTINGS_FILE), OWN_SETTINGS, "merged");
+    assert_eq!(read(&fx, "100#1", SETTINGS_FILE), MAIN_SETTINGS);
+    linkstone_testkit::portable::set_read_only(&g, &main, false);
+}

@@ -1149,6 +1149,10 @@ impl Fs for UnixPlatform {
         Ok(())
     }
 
+    fn is_system_litter(&self, name: &OsStr) -> bool {
+        super::is_system_litter(name)
+    }
+
     fn remove_own_file(&self, path: &Path, expected: FileIdentity) -> Result<(), PlatformError> {
         const OP: &str = "remove_own_file";
         let md = checked_md(OP, path, expected)?;

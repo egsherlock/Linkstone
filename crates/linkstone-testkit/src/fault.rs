@@ -257,7 +257,8 @@ impl FaultyPlatform {
 
     /// Give the file at `path` a fake macOS Locked flag (`uchg`), which travels with the
     /// file by identity: it is reported as read-only with [`FAKE_LOCK_FLAG`], and a
-    /// rename of it, [`Fs::remove_own_file`] on it or [`Fs::replace_file`] onto it fails
+    /// rename of it, [`Fs::remove_own_file`] or [`Fs::remove_own_empty_dir`] on it, or
+    /// [`Fs::replace_file`] onto it fails
     /// with access denied until [`Fs::clear_read_only`] is called on it.
     /// [`Fs::restore_read_only`] with that flag in `before` puts it back.
     pub fn lock_like_macos(&self, path: &Path) {
@@ -507,6 +508,9 @@ impl Fs for FaultyPlatform {
         expected: FileIdentity,
     ) -> Result<(), PlatformError> {
         self.run(ops::REMOVE_OWN_EMPTY_DIR, path, || {
+            if self.lock().locked.contains(&expected) {
+                return Err(Self::refused(ops::REMOVE_OWN_EMPTY_DIR, path));
+            }
             self.fs.remove_own_empty_dir(path, expected)
         })
     }

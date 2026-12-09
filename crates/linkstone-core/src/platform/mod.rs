@@ -373,23 +373,15 @@ pub trait LinkOps: Send + Sync {
     /// only; other kinds, and a junction to a volume root, are refused. An empty stored
     /// text (a link macOS lets other tools make) is never re-created: refused as
     /// [`PlatformErrorKind::Unsupported`] on Unix and [`PlatformErrorKind::BadPath`] on
-    /// Windows. The default, for
-    /// implementations that cannot do it, is an [`PlatformErrorKind::Unsupported`] error.
+    /// Windows. An implementation that cannot do it says so with
+    /// [`fallback::recreate_dir_link`].
     fn recreate_dir_link(
         &self,
         temp: &Path,
         kind: LinkKind,
         stored_target: &std::ffi::OsStr,
         print_name: Option<&std::ffi::OsStr>,
-    ) -> Result<RecreatedLink, PlatformError> {
-        let _ = (kind, stored_target, print_name);
-        Err(PlatformError::new(
-            "recreate_dir_link",
-            Some(temp),
-            PlatformErrorKind::Unsupported,
-            None,
-        ))
-    }
+    ) -> Result<RecreatedLink, PlatformError>;
 }
 
 /// Identity by handle and the I-2 component walk.
@@ -477,11 +469,9 @@ pub trait Fs: Send + Sync {
     fn read_file(&self, path: &Path) -> Result<Vec<u8>, PlatformError>;
     /// Read one of Linkstone's own files (journal, manifests, link lists) without
     /// following a link at its name (N3-8): a link there fails with
-    /// [`PlatformErrorKind::ComponentIsLink`], which the engine treats as look-only. The
-    /// default, for implementations that cannot tell, reads through [`Fs::read_file`].
-    fn read_own_file(&self, path: &Path) -> Result<Vec<u8>, PlatformError> {
-        self.read_file(path)
-    }
+    /// [`PlatformErrorKind::ComponentIsLink`], which the engine treats as look-only. An
+    /// implementation that cannot tell says so with [`fallback::read_own_file`].
+    fn read_own_file(&self, path: &Path) -> Result<Vec<u8>, PlatformError>;
     /// List a folder without following links in it. Names as enumerated.
     fn read_dir(&self, path: &Path) -> Result<Vec<DirEntry>, PlatformError>;
     /// Facts about `path` itself, not following a final link.
@@ -497,30 +487,20 @@ pub trait Fs: Send + Sync {
     /// [`Fs::clear_read_only`] cleared, as `before` (its attributes read before that) had
     /// it: the Windows attribute, the Unix mode bits, the macOS lock flags. Acts on the
     /// object itself, never through a link; adds nothing `before` did not have. For a
-    /// rollback after the user said "Replace it" and the change was put back. The
-    /// default, for implementations that cannot, is an
-    /// [`PlatformErrorKind::Unsupported`] error.
+    /// rollback after the user said "Replace it" and the change was put back. An
+    /// implementation that cannot says so with [`fallback::restore_read_only`].
     fn restore_read_only(
         &self,
         path: &Path,
         expected: FileIdentity,
         before: &Attributes,
-    ) -> Result<(), PlatformError> {
-        let _ = (expected, before);
-        Err(PlatformError::new(
-            "restore_read_only",
-            Some(path),
-            PlatformErrorKind::Unsupported,
-            None,
-        ))
-    }
+    ) -> Result<(), PlatformError>;
     /// Whether `name` is a file the system itself leaves in folders (see
     /// [`is_system_litter`]): never content, never counted or hashed, never a reason to
-    /// call a folder changed or not empty; it moves with its folder. The default is
-    /// [`is_system_litter`]; a test double may widen it to exercise the macOS paths.
-    fn is_system_litter(&self, name: &std::ffi::OsStr) -> bool {
-        is_system_litter(name)
-    }
+    /// call a folder changed or not empty; it moves with its folder. The platforms answer
+    /// [`is_system_litter`]; a wrapper forwards it; a test double may widen it to
+    /// exercise the macOS paths.
+    fn is_system_litter(&self, name: &std::ffi::OsStr) -> bool;
     /// Remove a file Linkstone created, only if its identity is `expected` (I-11).
     fn remove_own_file(&self, path: &Path, expected: FileIdentity) -> Result<(), PlatformError>;
     /// Remove an empty folder Linkstone created, only if its identity is `expected` and it
@@ -544,24 +524,15 @@ pub trait Fs: Send + Sync {
     /// Unix takes a shared lock. Either is dropped at once, but for that instant another
     /// window's [`Fs::try_lock`] fails as if a second window were working; it then says
     /// "already working in another window" and the user tries again. Nothing is changed
-    /// and the answer given here is always correct. The default, for implementations
-    /// that cannot tell, is an [`PlatformErrorKind::Unsupported`] error.
-    fn lock_held(&self, path: &Path) -> Result<bool, PlatformError> {
-        Err(PlatformError::new(
-            "lock_held",
-            Some(path),
-            PlatformErrorKind::Unsupported,
-            None,
-        ))
-    }
+    /// and the answer given here is always correct. An implementation that cannot tell
+    /// says so with [`fallback::lock_held`].
+    fn lock_held(&self, path: &Path) -> Result<bool, PlatformError>;
 
     /// SHA-256 and length of a file, read in chunks of [`STREAM_CHUNK`] so nothing is
     /// held whole in memory (CP-05, CP-14, manifests). Never follows a link: a link,
     /// reparse point or folder at `path` is refused with [`PlatformErrorKind::BadPath`].
-    /// The default reads the whole file through [`Fs::read_file`].
-    fn hash_file(&self, path: &Path) -> Result<FileDigest, PlatformError> {
-        Ok(digest_of(&self.read_file(path)?))
-    }
+    /// [`fallback::hash_file`] reads the whole file through [`Fs::read_file`].
+    fn hash_file(&self, path: &Path) -> Result<FileDigest, PlatformError>;
 
     /// Copy `from` into a new file `to` in chunks: `to` must not exist (it is created
     /// exclusively), is written with normal attributes and never by a system copy call
@@ -570,15 +541,139 @@ pub trait Fs: Send + Sync {
     /// source's digest without reading again (CP-05). `from` is never followed if it is a
     /// link (refused with [`PlatformErrorKind::BadPath`]). If it fails part-way, a partial
     /// file may be left at `to`; the caller named it, so it finds it there and removes
-    /// it with [`Fs::remove_own_file`] after reading its identity (I-11). The default
-    /// goes through [`Fs::read_file`] and [`Fs::write_new_file`].
-    fn copy_file_fresh(&self, from: &Path, to: &Path) -> Result<CopiedFile, PlatformError> {
-        let bytes = self.read_file(from)?;
-        let identity = self.write_new_file(to, &bytes)?;
+    /// it with [`Fs::remove_own_file`] after reading its identity (I-11).
+    /// [`fallback::copy_file_fresh`] goes through [`Fs::read_file`] and
+    /// [`Fs::write_new_file`].
+    fn copy_file_fresh(&self, from: &Path, to: &Path) -> Result<CopiedFile, PlatformError>;
+}
+
+/// What an [`Fs`] or [`LinkOps`] that cannot do better says it does instead, by name.
+///
+/// The traits have no default methods: a wrapper that left a method at a default would
+/// silently skip its own checks and the platform's (it happened twice: `read_own_file`
+/// and `restore_read_only`). Every implementation writes every method, forwarding it or
+/// calling one of these on purpose, and the build fails when one is missing.
+///
+/// A wrapper that forwards every method builds:
+///
+/// ```
+/// use std::path::Path;
+/// use linkstone_core::platform::*;
+/// struct Wrapper(Native);
+/// impl Fs for Wrapper {
+///     fn move_exclusive(&self, a: &Path, b: &Path) -> Result<(), PlatformError> { self.0.move_exclusive(a, b) }
+///     fn replace_file(&self, a: &Path, b: &Path) -> Result<(), PlatformError> { self.0.replace_file(a, b) }
+///     fn write_new_file(&self, p: &Path, b: &[u8]) -> Result<FileIdentity, PlatformError> { self.0.write_new_file(p, b) }
+///     fn append_sync(&self, p: &Path, b: &[u8]) -> Result<(), PlatformError> { self.0.append_sync(p, b) }
+///     fn create_dir(&self, p: &Path) -> Result<FileIdentity, PlatformError> { self.0.create_dir(p) }
+///     fn read_file(&self, p: &Path) -> Result<Vec<u8>, PlatformError> { self.0.read_file(p) }
+///     fn read_own_file(&self, p: &Path) -> Result<Vec<u8>, PlatformError> { self.0.read_own_file(p) }
+///     fn read_dir(&self, p: &Path) -> Result<Vec<DirEntry>, PlatformError> { self.0.read_dir(p) }
+///     fn file_info(&self, p: &Path) -> Result<FileInfo, PlatformError> { self.0.file_info(p) }
+///     fn sync_dir(&self, p: &Path) -> Result<(), PlatformError> { self.0.sync_dir(p) }
+///     fn clear_read_only(&self, p: &Path, e: FileIdentity) -> Result<bool, PlatformError> { self.0.clear_read_only(p, e) }
+///     fn restore_read_only(&self, p: &Path, e: FileIdentity, b: &Attributes) -> Result<(), PlatformError> { self.0.restore_read_only(p, e, b) }
+///     fn remove_own_file(&self, p: &Path, e: FileIdentity) -> Result<(), PlatformError> { self.0.remove_own_file(p, e) }
+///     fn remove_own_empty_dir(&self, p: &Path, e: FileIdentity) -> Result<(), PlatformError> { self.0.remove_own_empty_dir(p, e) }
+///     fn try_lock(&self, p: &Path) -> Result<FileLock, PlatformError> { self.0.try_lock(p) }
+///     fn lock_held(&self, p: &Path) -> Result<bool, PlatformError> { self.0.lock_held(p) }
+///     fn hash_file(&self, p: &Path) -> Result<FileDigest, PlatformError> { self.0.hash_file(p) }
+///     fn copy_file_fresh(&self, a: &Path, b: &Path) -> Result<CopiedFile, PlatformError> { self.0.copy_file_fresh(a, b) }
+///     fn is_system_litter(&self, n: &std::ffi::OsStr) -> bool { self.0.is_system_litter(n) }
+/// }
+/// ```
+///
+/// One that leaves a method out does not (this is the test that it stays so):
+///
+/// ```compile_fail
+/// use std::path::Path;
+/// use linkstone_core::platform::*;
+/// struct Wrapper(Native);
+/// impl Fs for Wrapper {
+///     fn move_exclusive(&self, a: &Path, b: &Path) -> Result<(), PlatformError> { self.0.move_exclusive(a, b) }
+///     fn replace_file(&self, a: &Path, b: &Path) -> Result<(), PlatformError> { self.0.replace_file(a, b) }
+///     fn write_new_file(&self, p: &Path, b: &[u8]) -> Result<FileIdentity, PlatformError> { self.0.write_new_file(p, b) }
+///     fn append_sync(&self, p: &Path, b: &[u8]) -> Result<(), PlatformError> { self.0.append_sync(p, b) }
+///     fn create_dir(&self, p: &Path) -> Result<FileIdentity, PlatformError> { self.0.create_dir(p) }
+///     fn read_file(&self, p: &Path) -> Result<Vec<u8>, PlatformError> { self.0.read_file(p) }
+///     fn read_own_file(&self, p: &Path) -> Result<Vec<u8>, PlatformError> { self.0.read_own_file(p) }
+///     fn read_dir(&self, p: &Path) -> Result<Vec<DirEntry>, PlatformError> { self.0.read_dir(p) }
+///     fn file_info(&self, p: &Path) -> Result<FileInfo, PlatformError> { self.0.file_info(p) }
+///     fn sync_dir(&self, p: &Path) -> Result<(), PlatformError> { self.0.sync_dir(p) }
+///     fn clear_read_only(&self, p: &Path, e: FileIdentity) -> Result<bool, PlatformError> { self.0.clear_read_only(p, e) }
+///     fn restore_read_only(&self, p: &Path, e: FileIdentity, b: &Attributes) -> Result<(), PlatformError> { self.0.restore_read_only(p, e, b) }
+///     fn remove_own_file(&self, p: &Path, e: FileIdentity) -> Result<(), PlatformError> { self.0.remove_own_file(p, e) }
+///     fn remove_own_empty_dir(&self, p: &Path, e: FileIdentity) -> Result<(), PlatformError> { self.0.remove_own_empty_dir(p, e) }
+///     fn try_lock(&self, p: &Path) -> Result<FileLock, PlatformError> { self.0.try_lock(p) }
+///     fn lock_held(&self, p: &Path) -> Result<bool, PlatformError> { self.0.lock_held(p) }
+///     fn hash_file(&self, p: &Path) -> Result<FileDigest, PlatformError> { self.0.hash_file(p) }
+///     fn copy_file_fresh(&self, a: &Path, b: &Path) -> Result<CopiedFile, PlatformError> { self.0.copy_file_fresh(a, b) }
+///     // is_system_litter left out: the build fails.
+/// }
+/// ```
+pub mod fallback {
+    use std::path::Path;
+
+    use super::{
+        Attributes, CopiedFile, FileDigest, FileIdentity, Fs, LinkKind, PlatformError,
+        PlatformErrorKind, RecreatedLink, digest_of,
+    };
+
+    fn unsupported<T>(op: &'static str, path: &Path) -> Result<T, PlatformError> {
+        Err(PlatformError::new(
+            op,
+            Some(path),
+            PlatformErrorKind::Unsupported,
+            None,
+        ))
+    }
+
+    /// Reads through [`Fs::read_file`], which may follow a link at the name.
+    pub fn read_own_file<F: Fs + ?Sized>(fs: &F, path: &Path) -> Result<Vec<u8>, PlatformError> {
+        fs.read_file(path)
+    }
+
+    /// Cannot put read-only back: [`PlatformErrorKind::Unsupported`].
+    pub fn restore_read_only(
+        path: &Path,
+        _expected: FileIdentity,
+        _before: &Attributes,
+    ) -> Result<(), PlatformError> {
+        unsupported("restore_read_only", path)
+    }
+
+    /// Cannot tell: [`PlatformErrorKind::Unsupported`].
+    pub fn lock_held(path: &Path) -> Result<bool, PlatformError> {
+        unsupported("lock_held", path)
+    }
+
+    /// The whole file through [`Fs::read_file`], held in memory.
+    pub fn hash_file<F: Fs + ?Sized>(fs: &F, path: &Path) -> Result<FileDigest, PlatformError> {
+        Ok(digest_of(&fs.read_file(path)?))
+    }
+
+    /// Through [`Fs::read_file`] and [`Fs::write_new_file`], held in memory.
+    pub fn copy_file_fresh<F: Fs + ?Sized>(
+        fs: &F,
+        from: &Path,
+        to: &Path,
+    ) -> Result<CopiedFile, PlatformError> {
+        let bytes = fs.read_file(from)?;
+        let identity = fs.write_new_file(to, &bytes)?;
         Ok(CopiedFile {
             identity,
             digest: digest_of(&bytes),
         })
+    }
+
+    /// Cannot re-create a link: [`PlatformErrorKind::Unsupported`].
+    pub fn recreate_dir_link(
+        temp: &Path,
+        _kind: LinkKind,
+        _stored_target: &std::ffi::OsStr,
+        _print_name: Option<&std::ffi::OsStr>,
+    ) -> Result<RecreatedLink, PlatformError> {
+        unsupported("recreate_dir_link", temp)
     }
 }
 

@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use common::*;
 use linkstone_core::classify::Kind;
 use linkstone_core::model::ShareSet;
+use linkstone_core::platform::LinkOps;
 use linkstone_engine::{Answers, CopyFile, Question, Request, RequestKind};
 use linkstone_testkit::portable::ds_store;
 use linkstone_testkit::{Fault, assert_nothing_lost, ops};
@@ -262,5 +263,120 @@ fn a_stop_right_after_unlocking_is_recovered_with_the_lock_back_or_the_file_repl
             "put back without its Locked flag"
         );
     }
+    assert_nothing_lost(&before, &fx.snap());
+}
+
+// ---------------------------------------------------------------------------------------
+// A Locked item among Linkstone's own leftovers never blocks the version
+
+/// Linkstone's temp items beside account `i`'s settings.
+fn temp_items(fx: &Fx, i: usize) -> Vec<PathBuf> {
+    let dir = fx.p(i).parent().unwrap().to_path_buf();
+    std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap())
+        .filter(|e| linkstone_core::model::temp_names::parse(&e.file_name()).is_some())
+        .map(|e| e.path())
+        .collect()
+}
+
+fn is_reported(r: &linkstone_engine::RecoveryReport, p: &Path) -> bool {
+    r.attention.iter().any(|a| {
+        a.kind == linkstone_engine::AttentionKind::UnexpectedTempItem
+            && a.path.as_path().file_name() == p.file_name()
+    })
+}
+
+#[test]
+fn a_locked_leftover_is_left_in_place_and_reported_and_the_rest_is_tidied() {
+    let fx = Fx::new(|v| {
+        v.add_account("100#1");
+        v.add_account("100#2");
+        names(&["100#1", "100#2"])
+    });
+    fx.run(&link());
+    let op = linkstone_core::model::OpId::new();
+    let dir = fx.v.account("100#2").path().to_path_buf();
+    let name = |f: &str| {
+        dir.join(linkstone_core::model::temp_names::for_file(
+            std::ffi::OsStr::new(f),
+            op,
+        ))
+    };
+    let (locked, plain) = (name("macros-cache.txt"), name("bindings-cache.wtf"));
+    linkstone_testkit::tree::write(fx.install.guard(), &locked, b"locked\n");
+    linkstone_testkit::tree::write(fx.install.guard(), &plain, b"plain\n");
+    fx.faulty.lock_like_macos(&locked);
+    let before = fx.snap();
+    let r = fx.recover();
+    assert_eq!(r.look_only, None, "{r:?}");
+    assert_eq!(r.swept, 1, "{r:?}");
+    assert!(is_reported(&r, &locked), "{r:?}");
+    assert_eq!(read(&locked), b"locked\n");
+    assert!(fx.faulty.is_locked_like_macos(&locked));
+    assert!(!plain.exists());
+    assert_nothing_lost(&before, &fx.snap());
+    // Every start reports it again until the user unlocks it; nothing else happens.
+    let r = fx.recover();
+    assert_eq!((r.look_only, r.swept), (None, 0), "{r:?}");
+    assert!(is_reported(&r, &locked));
+}
+
+#[test]
+fn a_temp_copy_locked_before_it_was_put_back_does_not_leave_the_version_stuck() {
+    let (fx, target) = locked_macros();
+    fx.faulty
+        .inject_named(ops::COPY_FILE_FRESH, 1, Fault::CrashAfter);
+    let before = fx.snap();
+    let p = fx.plan(&replace_it(&fx));
+    assert!(linkstone_testkit::catch_crash(|| fx.exec(&p)).is_err());
+    fx.faulty.reset();
+    let temps = temp_items(&fx, 1);
+    assert_eq!(temps.len(), 1, "{temps:?}");
+    fx.faulty.lock_like_macos(&temps[0]);
+    let r = fx.recover();
+    assert_eq!(r.look_only, None, "{r:?}");
+    assert!(r.needs_attention.is_empty(), "{r:?}");
+    assert!(is_reported(&r, &temps[0]), "{r:?}");
+    assert!(temps[0].exists(), "a Locked item is never removed");
+    assert_eq!(fx.journal_unfinished(), 0);
+    assert_eq!(read(&target), b"100#2 macros-cache.txt\n");
+    assert_nothing_lost(&before, &fx.snap());
+}
+
+#[test]
+fn a_torn_link_folder_holding_finders_litter_is_kept_and_tidied_not_stuck() {
+    let fx = Fx::new(|v| {
+        v.add_account("100#1");
+        v.add_account("100#2");
+        names(&["100#1", "100#2"])
+    });
+    fx.faulty
+        .inject_named(ops::CREATE_DIR_LINK, 1, Fault::CrashAfter);
+    let before = fx.snap();
+    let p = fx.plan(&link());
+    assert!(linkstone_testkit::catch_crash(|| fx.exec(&p)).is_err());
+    fx.faulty.reset();
+    // The new link's temp name is left as a folder Finder has opened (a torn link).
+    let n = linkstone_core::platform::Native::default();
+    let temp = temp_items(&fx, 1)
+        .into_iter()
+        .find(|t| matches!(n.inspect(t), Ok(linkstone_core::platform::Node::DirLink(_))))
+        .expect("the new link at its temp name");
+    let stored = match n.inspect(&temp).unwrap() {
+        linkstone_core::platform::Node::DirLink(l) => l.stored_target,
+        _ => unreachable!(),
+    };
+    n.remove_dir_link(&temp, &stored).unwrap();
+    linkstone_testkit::tree::mkdir(fx.install.guard(), &temp);
+    ds_store(fx.install.guard(), &temp);
+    fx.faulty.treat_as_litter(".DS_Store");
+    let r = fx.recover();
+    assert_eq!(r.look_only, None, "{r:?}");
+    assert!(r.needs_attention.is_empty(), "{r:?}");
+    assert_eq!(fx.journal_unfinished(), 0);
+    assert!(fx.is_real(1));
+    assert!(!temp.exists(), "moved into a restore point, never emptied");
+    assert_eq!(in_restore_points(&fx, ".DS_Store").len(), 1);
     assert_nothing_lost(&before, &fx.snap());
 }

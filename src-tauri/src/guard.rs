@@ -19,8 +19,8 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use linkstone_core::platform::{
-    CopiedFile, CreatedLink, DirEntry, FileDigest, FileIdentity, FileInfo, FileLock, Fs, LinkOps,
-    Node, PlatformError, PlatformErrorKind, RemovedLink,
+    Attributes, CopiedFile, CreatedLink, DirEntry, FileDigest, FileIdentity, FileInfo, FileLock,
+    Fs, LinkKind, LinkOps, Node, PlatformError, PlatformErrorKind, RecreatedLink, RemovedLink,
 };
 
 fn refused(op: &'static str, path: &Path) -> PlatformError {
@@ -65,6 +65,18 @@ impl Fs for ReadOnlyFs {
     }
     fn clear_read_only(&self, path: &Path, _expected: FileIdentity) -> Result<bool, PlatformError> {
         Err(refused("clear_read_only", path))
+    }
+    fn restore_read_only(
+        &self,
+        path: &Path,
+        _expected: FileIdentity,
+        _before: &Attributes,
+    ) -> Result<(), PlatformError> {
+        Err(refused("restore_read_only", path))
+    }
+    /// A judgement on a name only.
+    fn is_system_litter(&self, name: &OsStr) -> bool {
+        self.0.is_system_litter(name)
     }
     fn remove_own_file(&self, path: &Path, _expected: FileIdentity) -> Result<(), PlatformError> {
         Err(refused("remove_own_file", path))
@@ -113,6 +125,15 @@ impl LinkOps for ReadOnlyLinks {
         _expected_stored_target: &OsStr,
     ) -> Result<RemovedLink, PlatformError> {
         Err(refused("remove_dir_link", link))
+    }
+    fn recreate_dir_link(
+        &self,
+        temp: &Path,
+        _kind: LinkKind,
+        _stored_target: &OsStr,
+        _print_name: Option<&OsStr>,
+    ) -> Result<RecreatedLink, PlatformError> {
+        Err(refused("recreate_dir_link", temp))
     }
 }
 
@@ -218,6 +239,18 @@ impl Fs for ScopedFs {
         self.check("clear_read_only", path)?;
         self.inner.clear_read_only(path, expected)
     }
+    fn restore_read_only(
+        &self,
+        path: &Path,
+        expected: FileIdentity,
+        before: &Attributes,
+    ) -> Result<(), PlatformError> {
+        self.check("restore_read_only", path)?;
+        self.inner.restore_read_only(path, expected, before)
+    }
+    fn is_system_litter(&self, name: &OsStr) -> bool {
+        self.inner.is_system_litter(name)
+    }
     fn remove_own_file(&self, path: &Path, expected: FileIdentity) -> Result<(), PlatformError> {
         self.check("remove_own_file", path)?;
         self.inner.remove_own_file(path, expected)
@@ -233,6 +266,18 @@ impl Fs for ScopedFs {
     fn try_lock(&self, path: &Path) -> Result<FileLock, PlatformError> {
         self.check("try_lock", path)?;
         self.inner.try_lock(path)
+    }
+    /// A read: never creates the lock file.
+    fn lock_held(&self, path: &Path) -> Result<bool, PlatformError> {
+        self.inner.lock_held(path)
+    }
+    /// A read, streamed by the platform.
+    fn hash_file(&self, path: &Path) -> Result<FileDigest, PlatformError> {
+        self.inner.hash_file(path)
+    }
+    fn copy_file_fresh(&self, from: &Path, to: &Path) -> Result<CopiedFile, PlatformError> {
+        self.check("copy_file_fresh", to)?;
+        self.inner.copy_file_fresh(from, to)
     }
 }
 
@@ -388,6 +433,18 @@ impl Fs for BackupFs {
     fn clear_read_only(&self, path: &Path, expected: FileIdentity) -> Result<bool, PlatformError> {
         self.scope.check("clear_read_only", path)?;
         self.inner.clear_read_only(path, expected)
+    }
+    fn restore_read_only(
+        &self,
+        path: &Path,
+        expected: FileIdentity,
+        before: &Attributes,
+    ) -> Result<(), PlatformError> {
+        self.scope.check("restore_read_only", path)?;
+        self.inner.restore_read_only(path, expected, before)
+    }
+    fn is_system_litter(&self, name: &OsStr) -> bool {
+        self.inner.is_system_litter(name)
     }
     fn remove_own_file(&self, path: &Path, expected: FileIdentity) -> Result<(), PlatformError> {
         self.scope.check("remove_own_file", path)?;

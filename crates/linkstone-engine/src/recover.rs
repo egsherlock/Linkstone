@@ -177,9 +177,10 @@ pub fn recover(
         retry: &options.retry_delays,
         linkstone_id,
     };
-    let (swept, notes) = sweep(&ctx, version, &journal, &ops, game, sink)?;
+    let (swept, notes, attention) = sweep(&ctx, version, &journal, &ops, game, sink)?;
     report.swept = swept;
     report.notes.extend(notes);
+    report.attention.extend(attention);
     Ok(report)
 }
 
@@ -232,7 +233,7 @@ fn sweep(
     ops: &[OpView],
     game: &dyn GameCheck,
     sink: &dyn ProgressSink,
-) -> Result<(u32, Vec<String>), EngineError> {
+) -> Result<(u32, Vec<String>, Vec<crate::attention::Attention>), EngineError> {
     let platform = ctx.platform;
     let fs = platform.fs.as_ref();
     let links = platform.links.as_ref();
@@ -244,6 +245,7 @@ fn sweep(
     let mut units = Vec::new();
     let mut count = 0u32;
     let mut notes = Vec::new();
+    let mut attention = Vec::new();
     for a in &version.accounts {
         let dir_rel = account_rel(&a.folder);
         let dir = version.folder.join(&dir_rel);
@@ -284,6 +286,16 @@ fn sweep(
                         park: rel.clone(),
                         stored: EncodedPath::new(&l.stored_target),
                     });
+                }
+                // A Locked leftover (macOS) cannot be moved and is never unlocked: left
+                // where it is and reported; the rest of the tidy carries on.
+                Node::File { .. } | Node::Directory { .. } if ctx.is_locked(&path) => {
+                    attention.push(crate::attention::Attention::new(
+                        crate::attention::AttentionKind::UnexpectedTempItem,
+                        &rel,
+                        None,
+                    ));
+                    continue;
                 }
                 Node::File { identity, .. } | Node::Directory { identity, .. } => {
                     // A leftover of Linkstone's own never holds links; one that does is
@@ -360,7 +372,7 @@ fn sweep(
         });
     }
     if units.is_empty() {
-        return Ok((0, notes));
+        return Ok((0, notes, attention));
     }
     let header = OpHeader {
         kind: OpKind::Sweep,
@@ -401,5 +413,5 @@ fn sweep(
         }
     }
     journal.done(op, None, core_steps::COMMIT, json!({}))?;
-    Ok((count, notes))
+    Ok((count, notes, attention))
 }
