@@ -529,3 +529,29 @@ html[data-hidden='true'] .skeleton {
   cursor: not-allowed;
   transform: none;
 }
+
+/* Dialog footers (Dialog.tsx DialogFooter): buttons keep one line until the footer stacks them. */
+.dialog-footer > button {
+  white-space: nowrap;
+}
+/* Split: the tertiary action (Cancel or Back) becomes a link-style button at the far left. */
+.dialog-footer[data-mode='split'] > button:first-child {
+  margin-right: auto;
+  min-width: 0;
+  padding-inline: 2px;
+  border-color: transparent;
+  background: none;
+  color: var(--color-ink-2);
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, currentColor 40%, transparent);
+  text-underline-offset: 3px;
+}
+.dialog-footer[data-mode='split'] > button:first-child:hover {
+  color: var(--color-ink);
+  text-decoration-color: currentColor;
+}
+/* Stack: full width, the main button on top (the footer is column-reversed). */
+.dialog-footer[data-mode='stack'] > button {
+  width: 100%;
+  white-space: normal;
+}

@@ -165,6 +165,8 @@ const shots = [
   ['99-changed-links', 'scenario=changedLinksUndo&screen=history', 1500, ['Undo']],
   ['99-undo-three-1', 'scenario=undoThreeQuestions&screen=history', 1500, ['Undo']],
   ['99-undo-three-2', 'scenario=undoThreeQuestions&screen=history', 1500, ['Undo', "Bring back what's there"]],
+  ['99-undo-two-back', 'scenario=undoTwoQuestions&screen=history', 1500, ['Undo', 'Undo anyway']],
+  ['99-change-main-which', 'scenario=changeMain&screen=changeMainConfirm', 1800],
   ['99-temp-item', 'scenario=tempItemLeft&screen=working', 6000],
   ['99-link-not-recreated', 'scenario=linkNotRecreated', 1500],
   ['98-roster-era', 'scenario=allVersions&version=wow_classic_era', 1500],
@@ -256,6 +258,7 @@ await send('Page.enable');
 await send('Page.navigate', { url: `${BASE}?scenario=linked&shots=1` });
 await sleep(4000);
 let count = 0;
+const failures = [];
 for (const size of SIZES) {
   const scale = size.scale ?? 1;
   await send('Emulation.setDeviceMetricsOverride', { width: Math.round(size.w / scale), height: Math.round(size.h / scale), deviceScaleFactor: scale, mobile: false });
@@ -273,7 +276,19 @@ for (const size of SIZES) {
     }
     const ok = await capture(`${size.dir}/${name}.png`);
     count += ok ? 1 : 0;
-    console.log(`${ok ? 'ok  ' : 'FAIL'} ${size.key ?? size.w} ${name}`);
+    // A dialog footer must never clip its buttons (POLISH 4.11): checked in the real browser.
+    const clipped = await send('Runtime.evaluate', {
+      // Each button against the footer's box: a right-aligned row spills out on the left, which never scrolls.
+      expression: `[...document.querySelectorAll('.dialog-footer')].filter((f) => {
+        const b = f.getBoundingClientRect(); const cs = getComputedStyle(f);
+        const l = b.left + parseFloat(cs.paddingLeft) - 0.5, r = b.right - parseFloat(cs.paddingRight) + 0.5;
+        return f.scrollWidth > f.clientWidth + 1 || [...f.children].some((c) => { const x = c.getBoundingClientRect(); return x.width > 0 && (x.left < l || x.right > r); });
+      }).length`,
+      returnByValue: true,
+    });
+    const overflow = clipped.result?.result?.value ?? 0;
+    if (overflow) failures.push(`${size.key ?? size.w} ${name}: dialog footer overflows`);
+    console.log(`${ok && !overflow ? 'ok  ' : 'FAIL'} ${size.key ?? size.w} ${name}${overflow ? ' (dialog footer overflows)' : ''}`);
   }
   if (size.w !== 980) continue;
   for (const [prefix, query, moments, reduce] of sequences) {
@@ -300,3 +315,8 @@ try {
   console.log(`Could not remove the Edge profile folder: ${profile}`);
 }
 console.log(`${count} screenshots`);
+if (failures.length) {
+  console.log(`FAIL ${failures.length} dialog footer overflow(s):`);
+  for (const f of failures) console.log(`FAIL ${f}`);
+  process.exitCode = 1;
+}

@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useRef, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { X } from 'lucide-react';
 import { t } from '../text/en';
+import { footerClips } from '../logic/footer';
 
 /**
  * A native <dialog> that animates out as well as in (MOTION.md 2): close sets
@@ -73,7 +74,7 @@ export function Modal({
           </h2>
           <div className="mt-3 text-body text-ink-2">{children}</div>
         </div>
-        <div className="flex shrink-0 items-center justify-end gap-2 border-t border-line px-6 py-4">{footer(close)}</div>
+        <DialogFooter>{footer(close)}</DialogFooter>
       </div>
     </dialog>
   );
@@ -123,3 +124,46 @@ export function Sheet({
     </dialog>
   );
 }
+
+type FooterMode = 'row' | 'split' | 'stack';
+
+/**
+ * A dialog footer never clips (POLISH 4.11). On one line when its buttons fit. When three
+ * do not, the first (Cancel or Back) moves to the left as a link-style button and the two
+ * answers stay right-aligned; when even that does not fit, the buttons stack full width
+ * with the main one on top. Measured against the footer's own width, again on every resize.
+ */
+function DialogFooter({ children }: { children: ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [width, setWidth] = useState(0);
+  // The mode belongs to the width it was measured at: a new width starts again from one line.
+  const [measured, setMeasured] = useState<{ width: number; mode: FooterMode }>({ width: 0, mode: 'row' });
+  const mode: FooterMode = measured.width === width ? measured.mode : 'row';
+  // Every new width starts again from one line.
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => setWidth(el.clientWidth));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el || mode === 'stack') return;
+    if (!footerClips(el)) return;
+    const count = el.querySelectorAll(':scope > button').length;
+    setMeasured({ width, mode: mode === 'row' && count >= 3 ? 'split' : 'stack' });
+  }, [mode, width, children]);
+  return (
+    <div
+      ref={ref}
+      data-mode={mode}
+      className={`dialog-footer flex shrink-0 gap-2 border-t border-line px-6 py-4 ${
+        mode === 'stack' ? 'flex-col-reverse items-stretch' : 'items-center justify-end'
+      }`}
+    >
+      {children}
+    </div>
+  );
+}
+
