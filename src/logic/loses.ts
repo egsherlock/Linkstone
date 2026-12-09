@@ -1,16 +1,9 @@
-import type { ShareSet, ShareThing } from '../api/types';
+import type { LinkSet, LinkThing } from '../api/types';
 import { joinList, t, thingName } from '../text/en';
 
-export const thingOrder: ShareThing[] = [
-  'addonSettings',
-  'keybinds',
-  'macros',
-  'hudLayout',
-  'gameSettings',
-  'chatWindows',
-];
+export const thingOrder: LinkThing[] = ['addonSettings', 'keybinds', 'macros', 'hudLayout', 'gameSettings', 'chatWindows'];
 
-export const defaultShareSet: ShareSet = {
+export const defaultLinkSet: LinkSet = {
   addonSettings: true,
   keybinds: true,
   macros: true,
@@ -19,26 +12,23 @@ export const defaultShareSet: ShareSet = {
   chatWindows: false,
 };
 
-export function enabledThings(share: ShareSet): ShareThing[] {
-  return thingOrder.filter((thing) => share[thing]);
+export function enabledThings(set: LinkSet): LinkThing[] {
+  return thingOrder.filter((thing) => set[thing]);
 }
 
 /** "addon settings, keybinds, macros and HUD layout" */
-export function thingsText(things: ShareThing[]): string {
+export function thingsText(things: LinkThing[]): string {
   return joinList(thingOrder.filter((x) => things.includes(x)).map((x) => thingName[x]));
 }
 
-/** "Shared with these accounts: …" for the chosen toggles. */
-export function sharedLine(share: ShareSet): string {
-  return t.sharedWithThese(thingsText(enabledThings(share)));
+/** The review screen's summary for the current toggles (FLOW 6.5). */
+export function summaryLine(n: number, main: string, set: LinkSet): string {
+  if (n === 0) return t.reviewSummaryNone;
+  return t.reviewSummary(n, main, thingsText(enabledThings(set)));
 }
 
-/**
- * What an account will lose: only what it holds of its own AND what is being
- * shared. "Its addon settings and macros will be replaced by your main's" or
- * "Nothing to replace".
- */
-export function losesLine(ownThings: ShareThing[], share: ShareSet): string {
-  const lost = thingOrder.filter((x) => share[x] && ownThings.includes(x));
+/** What a row loses: only what it holds of its own AND what is linked. */
+export function losesLine(loses: LinkThing[], set: LinkSet): string {
+  const lost = thingOrder.filter((x) => set[x] && loses.includes(x));
   return lost.length === 0 ? t.losesNothing : t.loses(thingsText(lost));
 }

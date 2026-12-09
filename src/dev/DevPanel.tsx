@@ -1,11 +1,10 @@
-// Development only: a small scenario switcher. Never shipped (main.tsx renders
-// it only when import.meta.env.DEV is true, so the production build drops it).
+// Development only: a small scenario switcher. Never shipped: main.tsx imports
+// it behind import.meta.env.DEV, so a production build drops it.
 import { useState } from 'react';
 import { FlaskConical, X } from 'lucide-react';
-import { scenarioGroups } from '../api/mock/scenarios';
-import { scenarioFromUrl } from '../api';
+import { scenarioFromUrl, scenarioGroups } from '../api/mock/scenarios';
 
-const screens = ['', 'pick', 'review', 'change', 'working', 'details', 'history', 'undo', 'settings', 'stopSharing', 'changeMain', 'icons'];
+const screens = ['', 'pick', 'review', 'change', 'working', 'details', 'history', 'undo', 'settings', 'unlinkAll', 'safe', 'changeMain', 'changeMainConfirm', 'icons'];
 
 export function DevPanel() {
   const params = new URLSearchParams(window.location.search);
@@ -46,7 +45,7 @@ export function DevPanel() {
                     <li key={n}>
                       <a
                         href={href(n)}
-                        className={`inline-block rounded border px-1.5 py-0.5 ${n === current ? 'border-gold text-ink' : 'border-line text-ink-2 hover:border-line-strong hover:text-ink'}`}
+                        className={`inline-block rounded border px-1.5 py-0.5 ${n === current ? 'border-accent text-ink' : 'border-line text-ink-2 hover:border-line-strong hover:text-ink'}`}
                       >
                         {n}
                       </a>

@@ -1,10 +1,11 @@
-// Captures every scenario and screen with headless Microsoft Edge at the
-// target window size, against the running dev server (npm run dev).
-// Usage: node scripts/screenshots.mjs [filter]
-// Output: .dev/screenshots/*.png (relative to the repo). The Edge profile is a
-// new folder under the system temp directory; its path is printed at the end.
+// Captures every scenario and screen with headless Microsoft Edge against the
+// running dev server (npm run dev), at 980 x 680 and at 860 x 600.
+// Usage (from PowerShell, in the repo): node scripts/screenshots.mjs [filter]
+// Output: .dev/screenshots/*.png and .dev/screenshots/860/*.png (relative to
+// the repo). The Edge profile is a new folder under the system temp folder,
+// removed at the end.
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -16,80 +17,122 @@ if (!EDGE) throw new Error('Microsoft Edge not found');
 
 const BASE = 'http://127.0.0.1:1420/';
 const OUT = '.dev/screenshots';
-const W = Number(process.env.SHOT_W ?? 980);
-const H = Number(process.env.SHOT_H ?? 680);
+const SIZES = [
+  { w: 980, h: 680, dir: OUT },
+  { w: 860, h: 600, dir: `${OUT}/860` },
+].filter((s) => !process.env.SHOT_SIZES || process.env.SHOT_SIZES.split(',').includes(String(s.w)));
 
 /** [file name, query, milliseconds to let the page run before capturing] */
 const shots = [
-  ['01-finding', 'scenario=firstRun', 1200],
-  ['02-is-this-your-main', 'scenario=firstRun&screen=main', 2500],
-  ['03-pick-another', 'scenario=firstRun&screen=pick', 2500],
-  ['04-review', 'scenario=firstRun&screen=review', 2500],
-  ['05-review-change', 'scenario=firstRun&screen=change', 2500],
-  ['06-working', 'scenario=firstRun&screen=working', 4300],
-  ['07-finished', 'scenario=firstRun&screen=working', 12000],
-  ['08-one-fails', 'scenario=oneFails&screen=working', 14000],
-  ['09-review-notes', 'scenario=reviewNotes&screen=review', 2500],
-  ['10-already-shared-main', 'scenario=alreadySharedMain', 2500],
-  ['11-finish-notes', 'scenario=finishNotes&screen=working', 12000],
-  ['12-no-wow', 'scenario=noWow', 3000],
-  ['13-only-one-account', 'scenario=oneAccount', 2000],
-  ['20-home-up-to-date', 'scenario=upToDate', 2000],
-  ['21-home-patch-undid', 'scenario=patchUndid', 2000],
-  ['22-home-sharing-broke', 'scenario=sharingBroke', 2000],
-  ['23-home-small-fix', 'scenario=smallFix', 2000],
-  ['24-home-played-while-off', 'scenario=playedWhileOff', 2000],
-  ['25-home-unplugged-drive', 'scenario=unpluggedDrive', 2000],
-  ['26-home-outside-folder', 'scenario=outsideFolder', 2000],
-  ['27-home-settings-reset', 'scenario=settingsReset', 2000],
-  ['28-home-main-changed', 'scenario=mainChanged', 2000],
-  ['29-home-new-licence', 'scenario=newLicence', 2000],
-  ['30-home-never-played', 'scenario=neverPlayed&version=wow_classic_era', 2000],
-  ['31-home-old-install', 'scenario=oldInstall', 2000],
-  ['32-home-test-versions', 'scenario=testVersions&version=wowt', 2000],
-  ['33-home-all-versions', 'scenario=allVersions&version=wow_classic_era', 2000],
-  ['34-home-two-logins', 'scenario=twoBattleNet', 2000],
-  ['35-home-other-tools', 'scenario=otherTools', 2000],
-  ['40-details-other-login', 'scenario=twoBattleNet&screen=details&account=987654321%231', 2000],
-  ['41-details-undid', 'scenario=patchUndid&screen=details', 2000],
-  ['42-details-keep-changing', 'scenario=mainChanged&screen=details&account=123456789%233', 2000],
-  ['43-details-other-tool', 'scenario=otherTools&screen=details&account=123456789%233', 2000],
-  ['50-waiting-game', 'scenario=gameRunning&screen=working', 3000],
-  ['51-waiting-battlenet', 'scenario=battleNetUpdating&screen=working', 3000],
-  ['52-fail-curseforge', 'scenario=fileInUseKnown&screen=working', 9000],
-  ['53-fail-access', 'scenario=accessDenied&screen=working', 6000],
-  ['54-refused-ransomware', 'scenario=ransomware&screen=working', 3000],
-  ['55-refused-space', 'scenario=notEnoughSpace&screen=working', 3000],
-  ['60-history', 'scenario=upToDate&screen=history', 2000],
-  ['61-history-undo', 'scenario=upToDate&screen=undo', 2500],
-  ['62-history-missing', 'scenario=backupMissing&screen=history', 2000],
-  ['63-settings', 'scenario=upToDate&screen=settings', 2000],
-  ['64-settings-stop-no-space', 'scenario=stopSharingNoSpace&screen=stopSharing', 2500],
-  ['65-settings-change-main-warning', 'scenario=upToDate&screen=changeMainWarn', 2000],
-  ['66-change-main-which', 'scenario=changeMain&screen=changeMain&account=123456789%233', 2500],
-  ['67-change-main-simple', 'scenario=changeMain&screen=changeMain&account=123456789%232', 2500],
-  ['68-change-main-refused', 'scenario=changeMain&screen=changeMain&account=123456789%234', 2500],
-  ['69-change-main-missing', 'scenario=changeMainMissing&screen=changeMain&account=123456789%233', 2500],
-  ['70-interrupted', 'scenario=interrupted', 2000],
-  ['71-interrupted-game-open', 'scenario=interruptedGameOpen', 1500],
-  ['72-preferences', 'scenario=preferencesReadOnly', 2000],
-  ['73-run-from-zip', 'scenario=runFromZip', 1500],
-  ['74-mac-settings', 'scenario=macPreview&screen=settings', 2000],
-  ['80-icons', 'screen=icons', 1500],
+  // First open
+  ['01-starting', 'scenario=firstRun', 300],
+  ['02-looking', 'scenario=firstRun', 1000],
+  ['03-pick-main', 'scenario=firstRun&screen=pick', 2400],
+  ['04-pick-already-linked', 'scenario=alreadyLinkedMain&screen=pick', 1500],
+  ['05-pick-two-mains', 'scenario=twoMainsFirstRun&screen=pick', 1500],
+  ['06-pick-eight-licences', 'scenario=eightLicences&screen=pick', 1500],
+  ['07-pick-forever', 'scenario=firstRun&screen=pick&version=wowf', 2400],
+  ['08-review', 'scenario=firstRun&screen=review', 2400],
+  ['09-review-change', 'scenario=firstRun&screen=change', 2400],
+  ['10-review-notes', 'scenario=reviewNotes&screen=review', 1500],
+  ['11-review-game-open', 'scenario=gameOpenReview&screen=review', 2400],
+  ['12-linking', 'scenario=firstRun&screen=working', 3000],
+  ['13-linked', 'scenario=firstRun&screen=working', 9500],
+  ['14-linked-notes', 'scenario=finishNotes&screen=working', 9500],
+  ['15-one-fails', 'scenario=oneFails&screen=working', 12000],
+  ['16-no-wow', 'scenario=noWow', 2600],
+  ['17-only-one-account', 'scenario=oneAccount', 1500],
+  ['18-safe-panel', 'scenario=linked&screen=safe', 1500],
+  ['19-interrupted-first-run', 'scenario=interruptedFirstRun', 1500],
+  // Home
+  ['20-home-linked', 'scenario=linked', 1500],
+  ['21-home-patch-unlinked', 'scenario=patchUnlinked', 1500],
+  ['22-home-link-broke', 'scenario=linkBroke', 1500],
+  ['23-home-small-fix', 'scenario=smallFix', 1500],
+  ['24-home-played-while-unlinked', 'scenario=playedWhileUnlinked', 1500],
+  ['25-home-unplugged-drive', 'scenario=unpluggedDrive', 1500],
+  ['26-home-outside-folder', 'scenario=outsideFolder', 1500],
+  ['27-home-settings-reset', 'scenario=settingsReset', 1500],
+  ['28-home-main-changed', 'scenario=mainChanged', 1500],
+  ['29-home-new-account', 'scenario=newAccount', 1500],
+  ['30-home-some-not-linked', 'scenario=someNotLinked', 1500],
+  ['31-home-never-played', 'scenario=neverPlayed&version=wow_classic_era', 1500],
+  ['32-home-old-install', 'scenario=oldInstall', 1500],
+  ['33-home-test-versions', 'scenario=testVersions&version=wowt', 1500],
+  ['34-home-all-versions', 'scenario=allVersions&version=wow_classic', 1500],
+  ['35-home-classic-plain', 'scenario=classicNoExpansion&version=wow_classic', 1500],
+  ['36-home-two-logins', 'scenario=twoBattleNet', 1500],
+  ['37-home-other-tools', 'scenario=otherTools', 1500],
+  ['38-home-eight-linked', 'scenario=eightLinked', 1500],
+  ['39-home-forever', 'scenario=linked&version=wowf', 1500],
+  ['40-home-found-linked', 'scenario=foundLinked', 1500],
+  ['41-home-not-linked-yet', 'scenario=testVersions&version=wowt', 1500],
+  // Details
+  ['45-details-64', 'scenario=linked&screen=details&account=314159265%231', 1800],
+  ['46-details-140', 'scenario=linked&screen=details&account=314159265%232', 1800],
+  ['47-details-folders', 'scenario=linked&screen=details&account=314159265%233', 1800],
+  ['48-details-reset-times', 'scenario=linked&screen=details&account=314159265%235', 1800],
+  ['49-details-never-played', 'scenario=linked&screen=details&account=314159265%234', 1800],
+  ['50-details-forever', 'scenario=linked&screen=details&version=wowf&account=314159265%231', 1800],
+  ['51-details-broken', 'scenario=patchUnlinked&screen=details&account=314159265%233', 1800],
+  ['52-details-other-login', 'scenario=twoBattleNet&screen=details&account=271828182%231', 1800],
+  ['53-details-other-tool', 'scenario=otherTools&screen=details&account=314159265%233', 1800],
+  ['54-details-keeps-changing', 'scenario=mainChanged&screen=details&account=314159265%233', 1800],
+  ['55-details-old-style', 'scenario=eightLinked&screen=details&account=BRAMBLEMOOR', 1800],
+  // Waiting, failing, refusing
+  ['60-waiting-game', 'scenario=gameRunning&screen=working', 2000],
+  ['61-waiting-battlenet', 'scenario=battleNetUpdating&screen=working', 2000],
+  ['62-fail-curseforge', 'scenario=fileInUseKnown&screen=working', 8000],
+  ['63-fail-access', 'scenario=accessDenied&screen=working', 6500],
+  ['64-refused-ransomware', 'scenario=ransomware&screen=working', 2000],
+  ['65-refused-space', 'scenario=notEnoughSpace&screen=working', 2000],
+  ['66-fixed', 'scenario=patchUnlinked&screen=working', 4500],
+  ['67-updated', 'scenario=mainChanged&screen=working', 7500],
+  ['68-many-accounts', 'scenario=manyAccountsRun&screen=working', 6000],
+  ['69-manage-review', 'scenario=outsideFolder&screen=manage', 1500],
+  // History, Settings, Change main
+  ['70-history', 'scenario=linked&screen=history', 1500],
+  ['71-history-undo', 'scenario=linked&screen=undo', 1800],
+  ['72-history-missing', 'scenario=backupMissing&screen=history', 1500],
+  ['73-settings', 'scenario=linked&screen=settings', 1500],
+  ['74-settings-unlink', 'scenario=linked&screen=unlinkAll', 1800],
+  ['75-settings-unlink-no-space', 'scenario=unlinkNoSpace&screen=unlinkAll', 1800],
+  ['76-change-main-pick', 'scenario=changeMain&screen=changeMain', 1500],
+  ['77-change-main-which', 'scenario=changeMain&screen=changeMainConfirm&account=314159265%233', 1800],
+  ['78-change-main-simple', 'scenario=changeMain&screen=changeMainConfirm&account=314159265%232', 1800],
+  ['79-change-main-refused', 'scenario=changeMain&screen=changeMain&account=314159265%234', 1800],
+  ['80-change-main-missing', 'scenario=changeMainMissing&screen=changeMainConfirm&account=314159265%232', 1800],
+  ['81-mac-settings', 'scenario=macPreview&screen=settings', 1500],
+  // Notices
+  ['85-interrupted', 'scenario=interrupted', 1500],
+  ['86-interrupted-game-open', 'scenario=interruptedGameOpen', 1500],
+  ['87-preferences', 'scenario=preferencesReadOnly', 1500],
+  ['88-run-from-zip', 'scenario=runFromZip', 1200],
+  ['89-icons', 'screen=icons', 1200],
   ...[
-    'safeMode', 'otherWindowsUser', 'movedByAnotherTool', 'restorePointsMoved', 'otherWindow', 'historyDamaged',
-    'newerHistory', 'programFiles', 'mainKeptOutside', 'mainFolderMissing', 'twoMains', 'unsupportedDrive', 'cloudFolder',
-  ].map((s) => [`90-look-${s}`, `scenario=${s}`, 2000]),
+    'safeMode', 'otherWindowsUser', 'movedByAnotherTool', 'restorePointsMoved', 'otherWindow', 'historyDamaged', 'newerHistory',
+    'programFiles', 'mainKeptOutside', 'mainFolderMissing', 'twoMains', 'unsupportedDrive', 'cloudFolder', 'waitingToTidy',
+  ].map((s) => [`90-look-${s}`, `scenario=${s}`, 1500]),
+];
+
+/**
+ * The "Link now" sequence with motion on, captured at several moments of one
+ * run: [file prefix, query, [ms...], reduced motion?]. speed=0 makes the mock
+ * backend instant, so the presenter's pacing is what shows.
+ */
+const sequences = [
+  ['95-seq', 'scenario=firstRun&screen=working&speed=0', [650, 1300, 2300, 3700, 4400, 5200], false],
+  ['96-seq-fail', 'scenario=oneFails&screen=working&speed=0', [1500, 2900, 4800], false],
+  ['97-seq-reduced', 'scenario=firstRun&screen=working&speed=0', [650, 2300, 5200], true],
 ];
 
 const filter = process.argv[2];
-mkdirSync(OUT, { recursive: true });
+for (const s of SIZES) mkdirSync(s.dir, { recursive: true });
 const profile = mkdtempSync(join(tmpdir(), 'linkstone-edge-'));
 const PORT = 9333;
 
-// Edge runs headless with its DevTools port open; pages are captured in real
-// time, so each file shows what a user would see after waiting that long.
-// No path is passed to Edge except its own temp profile folder.
+// Edge runs headless with its DevTools port open. The only path given to it
+// is its own temp profile folder, which has no spaces.
 const edge = spawn(
   EDGE,
   [
@@ -139,23 +182,51 @@ const send = (method, params = {}) =>
     ws.send(JSON.stringify({ id: seq, method, params }));
   });
 
-await send('Page.enable');
-await send('Emulation.setDeviceMetricsOverride', { width: W, height: H, deviceScaleFactor: 1, mobile: false });
-await send('Emulation.setEmulatedMedia', {
-  features: [{ name: 'prefers-reduced-motion', value: process.env.SHOT_MOTION ?? 'reduce' }],
-});
-
-for (const [name, query, budget] of shots) {
-  if (filter && !name.includes(filter)) continue;
-  await send('Page.navigate', { url: `${BASE}?${query}&shots=1` });
-  await sleep(budget);
+const motion = (reduce) =>
+  send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: reduce ? 'reduce' : 'no-preference' }] });
+async function capture(path) {
   const shot = await send('Page.captureScreenshot', { format: 'png' });
   const ok = Boolean(shot.result?.data);
-  if (ok) writeFileSync(`${OUT}/${name}${process.env.SHOT_SUFFIX ?? ''}.png`, Buffer.from(shot.result.data, 'base64'));
-  console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}`);
+  if (ok) writeFileSync(path, Buffer.from(shot.result.data, 'base64'));
+  return ok;
+}
+
+await send('Page.enable');
+let count = 0;
+for (const size of SIZES) {
+  await send('Emulation.setDeviceMetricsOverride', { width: size.w, height: size.h, deviceScaleFactor: 1, mobile: false });
+  // Still screens are captured with reduced motion so no frame is caught mid-animation (MOTION.md 8).
+  await motion(true);
+  for (const [name, query, budget] of shots) {
+    if (filter && !name.includes(filter)) continue;
+    await send('Page.navigate', { url: `${BASE}?${query}&shots=1` });
+    await sleep(budget);
+    const ok = await capture(`${size.dir}/${name}.png`);
+    count += ok ? 1 : 0;
+    console.log(`${ok ? 'ok  ' : 'FAIL'} ${size.w} ${name}`);
+  }
+  if (size.w !== 980) continue;
+  for (const [prefix, query, moments, reduce] of sequences) {
+    if (filter && !prefix.includes(filter)) continue;
+    await motion(reduce);
+    await send('Page.navigate', { url: `${BASE}?${query}&shots=1` });
+    const t0 = Date.now();
+    for (const ms of moments) {
+      await sleep(Math.max(0, ms - (Date.now() - t0)));
+      const ok = await capture(`${size.dir}/${prefix}-${String(ms).padStart(4, '0')}ms.png`);
+      count += ok ? 1 : 0;
+      console.log(`${ok ? 'ok  ' : 'FAIL'} ${size.w} ${prefix} ${ms}ms`);
+    }
+  }
 }
 
 await send('Browser.close');
 ws.close();
 await new Promise((r) => (edge.exitCode !== null ? r() : edge.once('exit', r)));
-console.log(`Edge profile folder: ${profile}`);
+// Remove only the profile this run created.
+try {
+  rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 });
+} catch {
+  console.log(`Could not remove the Edge profile folder: ${profile}`);
+}
+console.log(`${count} screenshots`);

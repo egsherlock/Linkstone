@@ -1,43 +1,71 @@
-// Named scenarios for the mock backend. Character names, realms, login names
-// and folder numbers are invented; none of them belong to anyone.
+// Named scenarios for the mock backend. Character names, login names and
+// folder numbers are invented; none of them belong to anyone.
 import type {
   AccountCondition,
   AccountNote,
   AccountQuestion,
-  AccountView,
   BackupState,
+  ClassicExpansion,
+  Character,
   FinishNote,
   HistoryKind,
+  LinkThing,
   LoginGroup,
   LookOnlyReason,
   PlanNote,
   RecoveryReport,
-  ShareThing,
   StatusReason,
   UiError,
   VersionCode,
 } from '../types';
+import { makeCharacters, REALMS, realm, style, type CharacterPlan } from './characters';
 
-export type MockAccount = Omit<AccountView, 'isMain'> & {
-  /** A licence that appeared since the last check. */
-  isNew?: boolean;
+export interface MockAccount {
+  id: string;
+  folder: string;
+  licenceName: string;
+  licenceIndex: number;
+  legacyName: string | null;
+  loginGroup: LoginGroup;
+  nickname: string | null;
+  characters: Character[];
+  countSource: 'gameList' | 'folders';
+  /** A game-list count with no character folders at all (docs/CHARACTERS.md). */
+  listOnlyCount?: number;
+  include: boolean;
+  isNew: boolean;
+  conditions: AccountCondition[];
+  reason: StatusReason | null;
+  ownThings: LinkThing[];
+  uses: LinkThing[];
+  broken: LinkThing[];
+  notes: AccountNote[];
+  addonDataSize: 'none' | 'little' | 'normal';
   /** Lines the review screen shows for this account. */
   planNotes?: PlanNote[];
-};
+}
 
 export interface MockVersion {
   id: string;
   code: VersionCode;
+  expansion: ClassicExpansion | null;
   oldInstall: boolean;
-  neverPlayed: boolean;
   mainId: string | null;
   accounts: MockAccount[];
   lookOnly: LookOnlyReason | null;
   lookOnlyAccounts?: string[];
+  cloudService?: string;
+  newerLinkstone?: string;
   question: { question: AccountQuestion; accountId: string; drive?: string } | null;
   settingsReset: boolean;
+  /** The other accounts already follow this account (picked up from an earlier tool or run). */
+  linkedTo: string | null;
+  /** Two mains found during first run. */
+  twoMains: [string, string] | null;
+  putOff: boolean;
+  foundLinkedNote: boolean;
   /** What changed on the main since the last copy. */
-  changedThings: ShareThing[];
+  changedThings: LinkThing[];
   lastCheck: string;
   drive: string;
 }
@@ -47,9 +75,10 @@ export interface MockHistorySeed {
   daysAgo: number;
   kind: HistoryKind;
   accountIds: string[];
-  things?: ShareThing[];
+  things?: LinkThing[];
   bytes: number;
   backup?: BackupState;
+  newMain?: string;
 }
 
 export interface ScenarioData {
@@ -69,104 +98,212 @@ export interface ScenarioData {
   finishNotes: FinishNote[];
   history: MockHistorySeed[];
   olderBackups: number;
-  /** "Stop sharing everything" lacks space: needed and free bytes. */
-  stopSharingSpace: { need: number; free: number } | null;
-  /** With "Change main": accounts that need fixing first, and a missing main folder. */
+  /** "Unlink all accounts" lacks space: needed and free bytes. */
+  unlinkSpace: { need: number; free: number } | null;
   mainSettingsMissing: boolean;
   scanSeconds: number;
 }
 
-const DAY = 86_400_000;
-export const ago = (days: number, hours = 0) => new Date(Date.now() - days * DAY - hours * 3_600_000).toISOString();
 const MB = 1024 ** 2;
+const ALL: LinkThing[] = ['addonSettings', 'keybinds', 'macros', 'hudLayout', 'gameSettings', 'chatWindows'];
+const LINKED: LinkThing[] = ['addonSettings', 'keybinds', 'macros', 'hudLayout'];
+const LOGIN = '314159265';
+const OTHER_LOGIN = '271828182';
 
-const ALL: ShareThing[] = ['addonSettings', 'keybinds', 'macros', 'hudLayout', 'gameSettings', 'chatWindows'];
-const SHARED: ShareThing[] = ['addonSettings', 'keybinds', 'macros', 'hudLayout'];
+// ------------------------------------------------------------- accounts
 
-interface AccountSeed {
+interface Seed {
   n: number;
   login?: string;
   group?: LoginGroup;
-  chars: string[];
-  count?: number;
-  realm?: string;
-  played?: number | null;
-  own?: ShareThing[];
+  legacyName?: string;
+  chars: CharacterPlan | null;
+  countSource?: 'gameList' | 'folders';
+  listOnlyCount?: number;
+  own?: LinkThing[];
+  data?: 'none' | 'little' | 'normal';
+  notes?: AccountNote[];
 }
 
-interface AccountState {
-  shared?: boolean;
+interface State {
+  linked?: boolean;
   include?: boolean;
+  isNew?: boolean;
   conditions?: AccountCondition[];
   reason?: StatusReason | null;
   notes?: AccountNote[];
   planNotes?: PlanNote[];
+  broken?: LinkThing[];
+  nickname?: string;
 }
 
-function account(seed: AccountSeed, s: AccountState = {}): MockAccount {
-  const login = seed.login ?? '123456789';
-  const legacy = seed.group?.kind === 'legacy';
-  const folder = legacy ? login : `${login}#${seed.n}`;
+function account(seed: Seed, s: State = {}): MockAccount {
+  const login = seed.login ?? LOGIN;
+  const folder = seed.legacyName ?? `${login}#${seed.n}`;
+  const characters = seed.chars ? makeCharacters(seed.chars) : [];
   return {
     id: folder,
     folder,
-    licenceName: legacy ? 'WoW1' : `WoW${seed.n}`,
-    characters: seed.chars.slice(0, 3),
-    characterCount: seed.count ?? seed.chars.length,
-    realm: seed.chars.length ? (seed.realm ?? 'Argent Dawn') : null,
-    lastPlayed: seed.played === null || seed.played === undefined ? null : ago(seed.played, 2),
-    nickname: null,
+    licenceName: seed.legacyName ?? `WoW${seed.n}`,
+    licenceIndex: seed.n,
+    legacyName: seed.legacyName ?? null,
+    loginGroup: seed.group ?? { kind: 'yours' },
+    nickname: s.nickname ?? null,
+    characters,
+    countSource: seed.countSource ?? 'gameList',
+    listOnlyCount: seed.listOnlyCount,
     include: s.include ?? true,
-    conditions: s.conditions ?? (s.shared ? [] : ['notShared']),
+    isNew: s.isNew ?? false,
+    conditions: s.conditions ?? (s.linked ? [] : ['notLinked']),
     reason: s.reason ?? null,
-    group: seed.group ?? { kind: 'yours' },
     ownThings: seed.own ?? [],
-    shared: s.shared ? [...SHARED] : [],
-    notes: s.notes ?? [],
+    uses: s.linked ? [...LINKED] : [],
+    broken: s.broken ?? [],
+    notes: [...(seed.notes ?? []), ...(s.notes ?? [])],
+    addonDataSize: seed.data ?? (seed.own?.includes('addonSettings') ? 'normal' : seed.chars ? 'little' : 'none'),
     planNotes: s.planNotes,
   };
 }
 
-// Retail accounts on the main Battle.net login.
-const R1: AccountSeed = { n: 1, chars: ['Thunderhoof', 'Mistweave', 'Embervale'], count: 14, played: 0, own: ALL };
-const R2: AccountSeed = { n: 2, chars: ['Kordrak', 'Sablethorn', 'Ysmira'], count: 6, played: 3, own: ['addonSettings', 'macros'] };
-const R3: AccountSeed = { n: 3, chars: ['Fennwick', 'Lunarae'], realm: 'Silvermoon', played: 12, own: ['addonSettings', 'keybinds', 'macros', 'hudLayout'] };
-const R4: AccountSeed = { n: 4, chars: [], played: null };
-const R5: AccountSeed = { n: 5, chars: ['Brannoch', 'Quillon', 'Velloria'], count: 3, realm: 'Draenor', played: 5, own: ['addonSettings', 'macros'] };
-const R6: AccountSeed = { n: 6, chars: ['Corvane', 'Halvard'], realm: 'Kazzak', played: 520, own: ['addonSettings', 'keybinds', 'macros'] };
-// A family member's Battle.net login on the same PC.
-const other1: LoginGroup = { kind: 'other', n: 1 };
-const B1: AccountSeed = { n: 1, login: '987654321', group: other1, chars: ['Pipwhistle', 'Mossbeard', 'Tansy'], count: 4, realm: 'Twisting Nether', played: 1, own: ['addonSettings', 'keybinds', 'macros', 'hudLayout'] };
-const B2: AccountSeed = { n: 2, login: '987654321', group: other1, chars: ['Wrenna'], realm: 'Twisting Nether', played: 30, own: ['addonSettings'] };
-// An old login-name folder.
-const L1: AccountSeed = { n: 1, login: 'THORNWICK', group: { kind: 'legacy' }, chars: ['Oakenshade'], realm: 'Argent Dawn', played: 900, own: ['addonSettings', 'macros'] };
-// Forever accounts.
-const F1: AccountSeed = { n: 1, chars: ['Gravelmaw', 'Ashgrove', 'Thistledown'], count: 5, realm: 'Ashenvale', played: 1, own: ALL };
-const F2: AccountSeed = { n: 2, chars: ['Dunmeric', 'Pyrelle'], realm: 'Ashenvale', played: 9, own: ['addonSettings', 'macros'] };
-const F3: AccountSeed = { n: 3, chars: ['Orrin'], realm: 'Ashenvale', played: 40, own: ['macros'] };
-// Classic accounts.
-const C1: AccountSeed = { n: 1, chars: ['Wildmane', 'Juniperra'], count: 3, realm: 'Gehennas', played: 4, own: ALL };
-const C2: AccountSeed = { n: 2, chars: ['Stonebrook'], realm: 'Gehennas', played: 20, own: ['addonSettings'] };
+// Retail, on the main Battle.net login.
+/** 64 characters on 38 realms; most folders never played on this PC (CHARACTERS 2.2, account A). */
+const R1: Seed = {
+  n: 1,
+  own: ALL,
+  chars: {
+    seed: 11,
+    names: ['Thunderhoof', 'Mistweave', 'Embervale'],
+    realms: REALMS,
+    recent: [1, 6],
+    earlier: 4,
+    notHere: 58,
+  },
+};
+/** 140 folders, 29 on the game's list: most are left over (CHARACTERS 2.2, account B). */
+const R2: Seed = {
+  n: 2,
+  own: ['addonSettings', 'macros'],
+  chars: {
+    seed: 22,
+    names: ['Ravelin', 'Ostara', 'Duskmantle'],
+    places: [realm('Twisting Nether'), realm('Draenor'), realm('Twisting Nether')],
+    realms: REALMS.slice(0, 14),
+    recent: [2, 9, 20],
+    earlier: 25,
+    old: 1,
+    leftoverOld: 7,
+    leftoverNotHere: 104,
+  },
+};
+/** Three characters on one realm; no list file, so counted from folders. */
+const R3: Seed = {
+  n: 3,
+  own: ['addonSettings', 'keybinds', 'macros', 'hudLayout'],
+  countSource: 'folders',
+  chars: { seed: 33, names: ['Fennwick', 'Lunarae', 'Brisketh'], realms: ['Silvermoon'], recent: [13, 15, 26] },
+};
+/** A licence never played on this PC. */
+const R4: Seed = { n: 4, chars: null, data: 'none' };
+/** Play times reset in bulk: every time is Unknown. */
+const R5: Seed = {
+  n: 5,
+  own: ['addonSettings', 'macros'],
+  notes: ['timesReset'],
+  chars: { seed: 55, names: ['Brannoch', 'Quillon', 'Velloria'], realms: ['Draenor'], unknown: 3 },
+};
+/** Not played for over a year. */
+const R6: Seed = {
+  n: 6,
+  own: ['addonSettings', 'keybinds', 'macros'],
+  chars: { seed: 66, names: ['Corvane', 'Halvard'], realms: ['Kazzak'], old: 2 },
+};
+/** 19 characters on the game's list and no character folders at all. */
+const R7: Seed = { n: 7, chars: null, listOnlyCount: 19, own: ['addonSettings'], data: 'little' };
+const R8: Seed = {
+  n: 8,
+  own: ['addonSettings', 'macros'],
+  chars: { seed: 88, names: ['Gorstag'], realms: ['Argent Dawn'], recent: [40] },
+};
+/** An old-style named account: the game shows its own name, in capitals, where WoW1 would be. Same login as WoW2 onwards. */
+const LEGACY1: Seed = {
+  n: 1,
+  legacyName: 'BRAMBLEMOOR',
+  own: ['addonSettings', 'macros', 'keybinds'],
+  chars: { seed: 91, names: ['Oakenshade', 'Wrenfeather'], realms: ['Argent Dawn', 'Silvermoon'], recent: [3], earlier: 1, notHere: 6 },
+};
 
-const main = (s: AccountSeed) => account(s, { conditions: [] });
-const shared = (s: AccountSeed, extra: AccountState = {}) => account(s, { shared: true, ...extra });
-const fresh = (s: AccountSeed, extra: AccountState = {}) => account(s, extra);
-const excluded = (s: AccountSeed, reason: StatusReason, extra: AccountState = {}) =>
-  account(s, { include: false, conditions: [], reason, ...extra });
-const broken = (s: AccountSeed, reason: StatusReason, extra: AccountState = {}) =>
-  shared(s, { conditions: ['broken'], reason, ...extra });
+// Another Battle.net login on the same PC (a family member).
+const other1: LoginGroup = { kind: 'other', n: 1 };
+const B1: Seed = {
+  n: 1,
+  login: OTHER_LOGIN,
+  group: other1,
+  own: ['addonSettings', 'keybinds', 'macros', 'hudLayout'],
+  chars: { seed: 101, names: ['Pipwhistle', 'Mossbeard', 'Tansy'], realms: ['Twisting Nether'], recent: [1, 4], notHere: 2 },
+};
+const B2: Seed = {
+  n: 2,
+  login: OTHER_LOGIN,
+  group: other1,
+  own: ['addonSettings'],
+  chars: { seed: 102, names: ['Wrenna'], realms: ['Twisting Nether'], earlier: 1 },
+};
+/** Another old-style account whose Battle.net login is not known. */
+const L1: Seed = {
+  n: 1,
+  legacyName: 'HOLLOWAY',
+  group: { kind: 'legacy' },
+  own: ['addonSettings', 'macros'],
+  chars: { seed: 111, names: ['Quenwyn'], realms: ['Argent Dawn'], old: 1 },
+};
+
+// Forever: playstyles, two-word names, one playstyle unknown.
+const F1: Seed = {
+  n: 1,
+  own: ALL,
+  chars: { seed: 201, names: ['Ashwin Thorne', 'Mara Vell', 'Tobin Ashgrove'], places: [style('pvp'), style('rp'), style('pvp')], realms: null, recent: [3, 5], notHere: 1 },
+};
+const F2: Seed = {
+  n: 2,
+  own: ['addonSettings', 'macros'],
+  chars: { seed: 202, names: ['Corin Ashdown', 'Tamsin Reed'], places: [style('pvp'), style('pvp')], realms: null, recent: [9], notHere: 1 },
+};
+const F3: Seed = {
+  n: 3,
+  own: ['macros'],
+  chars: { seed: 203, names: ['Orrin Vale', 'Elsbeth Moor'], places: [null, null], realms: null, recent: [12, 30] },
+};
+
+// Classic family.
+const C1: Seed = {
+  n: 1,
+  own: ALL,
+  chars: { seed: 301, names: ['Wildmane', 'Juniperra', 'Hestorn'], realms: ['Gehennas', 'Firemaw', 'Gehennas'], recent: [4, 8], earlier: 1 },
+};
+const C2: Seed = { n: 2, own: ['addonSettings'], chars: { seed: 302, names: ['Stonebrook'], realms: ['Gehennas'], recent: [20] } };
+
+const main = (s: Seed) => account(s, { conditions: [] });
+const linked = (s: Seed, extra: State = {}) => account(s, { linked: true, ...extra });
+const fresh = (s: Seed, extra: State = {}) => account(s, extra);
+const off = (s: Seed, reason: StatusReason, extra: State = {}) => account(s, { include: false, conditions: [], reason, ...extra });
+const broken = (s: Seed, reason: StatusReason, extra: State = {}) =>
+  linked(s, { conditions: ['broken'], reason, broken: ['addonSettings'], ...extra });
 
 function version(id: string, code: VersionCode, accounts: MockAccount[], opts: Partial<MockVersion> = {}): MockVersion {
   return {
     id,
     code,
+    expansion: null,
     oldInstall: false,
-    neverPlayed: false,
     mainId: null,
     accounts,
     lookOnly: null,
     question: null,
     settingsReset: false,
+    linkedTo: null,
+    twoMains: null,
+    putOff: false,
+    foundLinkedNote: false,
     changedThings: [],
     lastCheck: new Date().toISOString(),
     drive: 'C:',
@@ -174,19 +311,20 @@ function version(id: string, code: VersionCode, accounts: MockAccount[], opts: P
   };
 }
 
-const MAIN_ID = '123456789#1';
-const retail = (accounts: MockAccount[], opts: Partial<MockVersion> = {}) =>
-  version('wow', 'wow', accounts, { mainId: MAIN_ID, ...opts });
-const retailFresh = (accounts: MockAccount[], opts: Partial<MockVersion> = {}) => version('wow', 'wow', accounts, opts);
-const retail4 = () => [main(R1), shared(R2), shared(R3), shared(R4)];
-const forever = () => version('wowf', 'wowf', [main(F1), shared(F2), shared(F3)], { mainId: MAIN_ID });
+const id = (s: Seed) => s.legacyName ?? `${s.login ?? LOGIN}#${s.n}`;
+const MAIN = id(R1);
+const retail = (accounts: MockAccount[], opts: Partial<MockVersion> = {}) => version('wow', 'wow', accounts, { mainId: MAIN, ...opts });
+const retailNew = (accounts: MockAccount[], opts: Partial<MockVersion> = {}) => version('wow', 'wow', accounts, opts);
+const retail5 = () => [main(R1), linked(R2), linked(R3), linked(R4), linked(R5), off(R6, 'notPlayedForAYear')];
+const forever = () => version('wowf', 'wowf', [main(F1), linked(F2), linked(F3)], { mainId: id(F1) });
 
 const retailHistory: MockHistorySeed[] = [
-  { versionId: 'wow', daysAgo: 1, kind: 'share', accountIds: ['123456789#2', '123456789#3', '123456789#4'], bytes: 312 * MB },
+  { versionId: 'wow', daysAgo: 1, kind: 'link', accountIds: [id(R2), id(R3), id(R4), id(R5)], bytes: 312 * MB },
   { versionId: 'wow', daysAgo: 7, kind: 'backup', accountIds: [], bytes: 845 * MB },
-  { versionId: 'wow', daysAgo: 21, kind: 'update', accountIds: ['123456789#2', '123456789#3'], things: ['keybinds'], bytes: 2 * MB },
-  { versionId: 'wow', daysAgo: 40, kind: 'repair', accountIds: ['123456789#3'], bytes: 96 * MB },
-  { versionId: 'wowf', daysAgo: 3, kind: 'share', accountIds: ['123456789#2', '123456789#3'], bytes: 120 * MB },
+  { versionId: 'wow', daysAgo: 21, kind: 'update', accountIds: [id(R2), id(R3)], things: ['keybinds'], bytes: 2 * MB },
+  { versionId: 'wow', daysAgo: 40, kind: 'repair', accountIds: [id(R3)], bytes: 96 * MB },
+  { versionId: 'wow', daysAgo: 60, kind: 'changeMain', accountIds: [id(R1)], newMain: id(R1), bytes: 40 * MB },
+  { versionId: 'wowf', daysAgo: 3, kind: 'link', accountIds: [id(F2), id(F3)], bytes: 120 * MB },
 ];
 
 function base(partial: Partial<ScenarioData>): ScenarioData {
@@ -204,7 +342,7 @@ function base(partial: Partial<ScenarioData>): ScenarioData {
     finishNotes: [],
     history: retailHistory,
     olderBackups: 0,
-    stopSharingSpace: null,
+    unlinkSpace: null,
     mainSettingsMissing: false,
     scanSeconds: 0.3,
     ...partial,
@@ -212,12 +350,12 @@ function base(partial: Partial<ScenarioData>): ScenarioData {
 }
 
 const firstRunVersions = () => [
-  retailFresh([main(R1), fresh(R2), fresh(R3), fresh(R4)]),
-  version('wowf', 'wowf', [main(F1), fresh(F2), fresh(F3)]),
+  retailNew([fresh(R1), fresh(R2), fresh(R3), fresh(R4), off(R6, 'notPlayedForAYear')]),
+  version('wowf', 'wowf', [fresh(F1), fresh(F2), fresh(F3)]),
 ];
 
 const lookOnly = (reason: LookOnlyReason, extra: Partial<MockVersion> = {}) => () =>
-  base({ versions: [retail(retail4(), { lookOnly: reason, ...extra }), forever()] });
+  base({ versions: [retail(retail5(), { lookOnly: reason, ...extra }), forever()] });
 
 export const scenarios = {
   // ---- First run
@@ -226,72 +364,79 @@ export const scenarios = {
     base({
       history: [],
       versions: [
-        retailFresh([
-          main(R1),
-          fresh(R2, { planNotes: [{ kind: 'strayFile' }] }),
-          shared(R3, { conditions: ['notShared'], planNotes: [{ kind: 'alreadyShared' }, { kind: 'changedMoreRecently', thing: 'keybinds' }] }),
+        retailNew([
+          fresh(R1),
+          fresh(R2, { planNotes: [{ kind: 'unexpectedFile' }] }),
+          linked(R3, { conditions: ['notLinked'], planNotes: [{ kind: 'changedMoreRecently', thing: 'keybinds' }] }),
           fresh(R5, { planNotes: [{ kind: 'readOnly', thing: 'keybinds' }] }),
-          excluded(B1, 'differentLogin'),
-          excluded(L1, 'differentLogin'),
+          off(B1, 'differentLogin'),
+          off(B2, 'differentLogin'),
+          off(L1, 'differentLogin'),
+          off(R6, 'notPlayedForAYear'),
         ]),
       ],
     }),
-  alreadySharedMain: () =>
+  alreadyLinkedMain: () =>
     base({
       history: [],
       versions: [
-        retailFresh([
-          main({ ...R1, chars: ['Gorstag'], count: 1, played: 200 }),
-          shared(R2, { conditions: ['notShared'] }),
-          fresh({ ...R3, chars: ['Fennwick', 'Lunarae', 'Marrowind'], count: 11, played: 0 }),
-          fresh(R4),
-        ]),
+        retailNew([fresh(R1), linked(R2, { conditions: ['notLinked'] }), fresh(R3), fresh(R4)], { linkedTo: id(R2) }),
       ],
     }),
+  twoMainsFirstRun: () =>
+    base({
+      history: [],
+      versions: [retailNew([fresh(R1), fresh(R2), fresh(R3), fresh(R4)], { twoMains: [id(R1), id(R3)] })],
+    }),
+  eightLicences: () =>
+    base({
+      history: [],
+      versions: [
+        retailNew([
+          fresh(LEGACY1),
+          fresh({ ...R2 }),
+          fresh(R3),
+          fresh(R4),
+          fresh(R5),
+          off(R6, 'notPlayedForAYear'),
+          fresh(R7),
+          fresh(R8),
+        ]),
+        version('wowf', 'wowf', [fresh(F1), fresh(F2)]),
+      ],
+    }),
+  foundLinked: () =>
+    base({ history: [], versions: [retail(retail5(), { foundLinkedNote: true }), forever()] }),
+  gameOpenReview: () => base({ history: [], versions: firstRunVersions(), gameRunningFor: { wow: 8 } }),
   finishNotes: () =>
     base({
       history: [],
-      versions: [retailFresh([main(R1), fresh(R2), fresh(R3), fresh(R4)])],
-      finishNotes: [
-        { kind: 'mainHasNoMacros' },
-        { kind: 'mainFileEmpty', thing: 'keybinds' },
-        { kind: 'characterKeybinds', count: 12 },
-      ],
+      versions: firstRunVersions(),
+      finishNotes: [{ kind: 'mainHasNoMacros' }, { kind: 'mainFileEmpty', thing: 'keybinds' }, { kind: 'characterKeybinds', count: 12 }],
     }),
   noWow: () => base({ notFound: true, scanSeconds: 1.6, history: [] }),
-  oneAccount: () => base({ versions: [retailFresh([main(R1)])], history: [] }),
+  oneAccount: () => base({ versions: [retailNew([fresh(R1)])], history: [] }),
 
   // ---- Home states
-  upToDate: () =>
+  linked: () => base({ versions: [retail(retail5()), forever()] }),
+  patchUnlinked: () =>
+    base({ versions: [retail([main(R1), linked(R2), broken(R3, 'gameUpdateUnlinked'), linked(R4), linked(R5)]), forever()] }),
+  linkBroke: () =>
     base({
       versions: [
-        retail([main(R1), shared(R2), shared(R3), shared(R4), shared(R5), excluded(R6, 'notPlayedForAYear')]),
-        forever(),
-      ],
-    }),
-  patchUndid: () =>
-    base({ versions: [retail([main(R1), shared(R2), broken(R3, 'gameUpdateUndid'), shared(R4)]), forever()] }),
-  sharingBroke: () =>
-    base({
-      versions: [
-        retail([main(R1), broken(R2, 'sharingBroke'), shared(R3), shared(R4)], {
-          question: { question: 'sharingBroke', accountId: '123456789#2' },
-        }),
+        retail([main(R1), broken(R2, 'linkBroke'), linked(R3), linked(R4)], { question: { question: 'linkBroke', accountId: id(R2) } }),
         forever(),
       ],
     }),
   smallFix: () =>
     base({
-      versions: [
-        retail([main(R1), shared(R2), broken(R3, 'sharesThroughAnother'), broken(R4, 'staleCopy')]),
-        forever(),
-      ],
+      versions: [retail([main(R1), linked(R2), broken(R3, 'linkedThroughAnother'), broken(R4, 'oldCopy')]), forever()],
     }),
-  playedWhileOff: () =>
+  playedWhileUnlinked: () =>
     base({
       versions: [
-        retail([main(R1), broken(R2, 'playedWhileOff'), shared(R3), shared(R4)], {
-          question: { question: 'playedWhileOff', accountId: '123456789#2' },
+        retail([main(R1), broken(R2, 'playedWhileUnlinked'), linked(R3), linked(R4)], {
+          question: { question: 'playedWhileUnlinked', accountId: id(R2) },
         }),
         forever(),
       ],
@@ -299,8 +444,8 @@ export const scenarios = {
   unpluggedDrive: () =>
     base({
       versions: [
-        retail([main(R1), shared(R2), broken(R3, 'sharingBroke'), shared(R4)], {
-          question: { question: 'unpluggedDrive', accountId: '123456789#3', drive: 'E:' },
+        retail([main(R1), linked(R2), broken(R3, 'driveNotConnected'), linked(R4)], {
+          question: { question: 'unpluggedDrive', accountId: id(R3), drive: 'E:' },
         }),
         forever(),
       ],
@@ -308,78 +453,78 @@ export const scenarios = {
   outsideFolder: () =>
     base({
       versions: [
-        retail([main(R1), shared(R2), broken(R3, 'sharingBroke'), shared(R4)], {
-          question: { question: 'outsideFolder', accountId: '123456789#3' },
+        retail([main(R1), linked(R2), off(R3, 'outsideFolder'), linked(R4)], {
+          question: { question: 'outsideFolder', accountId: id(R3) },
         }),
         forever(),
       ],
     }),
-  settingsReset: () =>
-    base({ versions: [retailFresh([main(R1), fresh(R2), fresh(R3)], { settingsReset: true }), forever()] }),
+  settingsReset: () => base({ versions: [retail([main(R1), fresh(R2), fresh(R3)], { settingsReset: true }), forever()] }),
   mainChanged: () =>
     base({
       versions: [
         retail(
           [
             main(R1),
-            shared(R2, { conditions: ['changed'] }),
-            shared(R3, { conditions: ['changed'], notes: ['copiesKeepChangingBack'] }),
-            shared(R4),
-            shared(R5, { conditions: ['changed'] }),
+            linked(R2, { conditions: ['changed'] }),
+            linked(R3, { conditions: ['changed'], notes: ['copiesKeepChangingBack'] }),
+            linked(R4),
+            linked(R5, { conditions: ['changed'] }),
           ],
           { changedThings: ['keybinds'] },
         ),
       ],
     }),
-  newLicence: () =>
+  newAccount: () =>
     base({
-      versions: [retail([main(R1), shared(R2), shared(R3), shared(R5), { ...fresh(R4), isNew: true }]), forever()],
+      versions: [retail([main(R1), linked(R2), linked(R3), linked(R5), fresh(R4, { isNew: true }), off(R6, 'notPlayedForAYear')]), forever()],
     }),
-  neverPlayed: () =>
-    base({
-      versions: [retail(retail4()), version('wow_classic_era', 'wow_classic_era', [], { neverPlayed: true })],
-    }),
+  someNotLinked: () =>
+    base({ versions: [retail([main(R1), linked(R2), fresh(R3), fresh(R5), linked(R4)]), forever()] }),
+  neverPlayed: () => base({ versions: [retail(retail5()), version('wow_classic_era', 'wow_classic_era', [])] }),
   oldInstall: () =>
-    base({
-      versions: [retail(retail4()), forever(), version('wow-old', 'wow', [main(R1), fresh(R2)], { oldInstall: true })],
-    }),
+    base({ versions: [retail(retail5()), forever(), version('wow-old', 'wow', [main(R1), fresh(R2)], { oldInstall: true, mainId: MAIN })] }),
   testVersions: () =>
     base({
       versions: [
-        retail(retail4()),
-        version('wowt', 'wowt', [main(R1), fresh(R2)]),
-        version('wowxptr', 'wowxptr', [], { neverPlayed: true }),
-        version('wow_beta', 'wow_beta', [main(R1), shared(R2)], { mainId: MAIN_ID }),
-        version('wow_alpha', 'wow_alpha', [], { neverPlayed: true }),
+        retail(retail5()),
+        version('wowt', 'wowt', [fresh(R1), fresh(R2)]),
+        version('wowxptr', 'wowxptr', []),
+        version('wow_beta', 'wow_beta', [main(R1), linked(R2)], { mainId: MAIN }),
+        version('wowdev', 'wowdev', []),
         forever(),
-        version('wow_classic_beta', 'wow_classic_beta', [main(F1), fresh(F2)]),
+        version('wow_classic_beta', 'wow_classic_beta', [fresh(F1), fresh(F2)]),
       ],
     }),
   allVersions: () =>
     base({
       versions: [
-        retail(retail4()),
-        version('wow_classic', 'wow_classic', [main(C1), shared(C2)], { mainId: MAIN_ID }),
-        version('wow_classic_era', 'wow_classic_era', [main(C1), broken(C2, 'gameUpdateUndid')], { mainId: MAIN_ID }),
-        version('wow_classic_era_ptr', 'wow_classic_era_ptr', [main(C1), fresh(C2)]),
-        version('wow_anniversary', 'wow_anniversary', [main(C1), shared(C2, { conditions: ['changed'] })], {
-          mainId: MAIN_ID,
+        retail(retail5()),
+        version('wow_classic', 'wow_classic', [main(C1), linked(C2)], { mainId: id(C1), expansion: 'mistsOfPandaria' }),
+        version('wow_classic_ptr', 'wow_classic_ptr', [fresh(C1), fresh(C2)], { expansion: 'mistsOfPandaria' }),
+        version('wow_classic_era', 'wow_classic_era', [main(C1), broken(C2, 'gameUpdateUnlinked')], { mainId: id(C1) }),
+        version('wow_classic_era_ptr', 'wow_classic_era_ptr', [fresh(C1), fresh(C2)]),
+        version('wow_anniversary', 'wow_anniversary', [main(C1), linked(C2, { conditions: ['changed'] })], {
+          mainId: id(C1),
           changedThings: ['macros'],
         }),
         forever(),
-        version('wow_classic_titan', 'wow_classic_titan', [], { neverPlayed: true }),
+        version('wow_classic_beta', 'wow_classic_beta', [main(F1)], { mainId: id(F1) }),
+        version('wow_classic_titan', 'wow_classic_titan', []),
       ],
     }),
+  classicNoExpansion: () =>
+    base({ versions: [retail(retail5()), version('wow_classic', 'wow_classic', [main(C1), linked(C2)], { mainId: id(C1) })] }),
   twoBattleNet: () =>
     base({
       versions: [
         retail([
           main(R1),
-          shared(R2),
-          shared(R3),
-          excluded(B1, 'differentLogin', { notes: ['ownAddonSettings'] }),
-          excluded(B2, 'differentLogin'),
-          excluded(L1, 'differentLogin'),
+          linked(R2),
+          linked(R3),
+          off(B1, 'differentLogin', { notes: ['ownAddonSettings'] }),
+          off(B2, 'differentLogin'),
+          off(L1, 'differentLogin'),
         ]),
         forever(),
       ],
@@ -389,12 +534,34 @@ export const scenarios = {
       versions: [
         retail([
           main(R1),
-          shared(R2),
-          excluded(R3, 'setUpByAnotherTool'),
-          excluded(R5, 'managedByAnotherProgram'),
-          excluded(R6, 'unsupportedFolderSetting'),
-          excluded({ ...R4, chars: ['Hollowmere'], played: 60 }, 'turnedOff', { notes: ['ownAddonSettings'] }),
+          linked(R2),
+          off(R3, 'setUpByAnotherTool'),
+          off(R5, 'managedByAnotherProgram'),
+          off(R6, 'unsupportedFolderSetting'),
+          off(R8, 'turnedOff', { notes: ['ownAddonSettings'] }),
         ]),
+        forever(),
+      ],
+    }),
+  eightLinked: () =>
+    base({
+      versions: [
+        version(
+          'wow',
+          'wow',
+          [
+            main(LEGACY1),
+            linked(R2),
+            linked(R3, { nickname: 'Raid alt' }),
+            linked(R4),
+            linked(R5),
+            off(R6, 'notPlayedForAYear'),
+            linked(R7),
+            off(B1, 'differentLogin'),
+            off(L1, 'differentLogin'),
+          ],
+          { mainId: 'BRAMBLEMOOR' },
+        ),
         forever(),
       ],
     }),
@@ -402,13 +569,13 @@ export const scenarios = {
   // ---- Waiting and failures
   gameRunning: () =>
     base({
-      versions: [retail([main(R1), broken(R2, 'gameUpdateUndid'), broken(R3, 'gameUpdateUndid'), shared(R4)]), forever()],
+      versions: [retail([main(R1), broken(R2, 'gameUpdateUnlinked'), broken(R3, 'gameUpdateUnlinked'), linked(R4)]), forever()],
       gameRunningFor: { wow: 6 },
     }),
   battleNetUpdating: () =>
     base({
       versions: [
-        retail([main(R1), shared(R2, { conditions: ['changed'] }), shared(R3, { conditions: ['changed'] }), shared(R4)], {
+        retail([main(R1), linked(R2, { conditions: ['changed'] }), linked(R3, { conditions: ['changed'] }), linked(R4)], {
           changedThings: ['keybinds', 'macros'],
         }),
       ],
@@ -417,72 +584,84 @@ export const scenarios = {
   oneFails: () =>
     base({
       history: [],
-      versions: [retailFresh([main(R1), fresh(R2), fresh(R3), fresh(R4), fresh(R5)])],
-      failOnce: { '123456789#3': { code: 'fileInUse' } },
+      versions: [retailNew([fresh(R1), fresh(R2), fresh(R3), fresh(R4), fresh(R5)])],
+      failOnce: { [id(R3)]: { code: 'fileInUse' } },
     }),
   fileInUseKnown: () =>
     base({
       versions: [
-        retail([main(R1), shared(R2, { conditions: ['changed'] }), shared(R3, { conditions: ['changed'] }), shared(R4)], {
+        retail([main(R1), linked(R2, { conditions: ['changed'] }), linked(R3, { conditions: ['changed'] }), linked(R4)], {
           changedThings: ['keybinds'],
         }),
       ],
-      failOnce: { '123456789#2': { code: 'fileInUse', program: 'CurseForge' } },
+      failOnce: { [id(R2)]: { code: 'fileInUse', program: 'CurseForge' } },
     }),
   accessDenied: () =>
     base({
-      versions: [retail([main(R1), shared(R2), broken(R3, 'gameUpdateUndid'), shared(R4)]), forever()],
-      failOnce: { '123456789#3': { code: 'accessDenied' } },
+      versions: [retail([main(R1), linked(R2), broken(R3, 'gameUpdateUnlinked'), linked(R4)]), forever()],
+      failOnce: { [id(R3)]: { code: 'accessDenied' } },
     }),
   ransomware: () =>
     base({
-      versions: [retail([main(R1), shared(R2), broken(R3, 'gameUpdateUndid'), shared(R4)]), forever()],
+      versions: [retail([main(R1), linked(R2), broken(R3, 'gameUpdateUnlinked'), linked(R4)]), forever()],
       refuseOnce: { code: 'ransomwareProtection' },
     }),
   notEnoughSpace: () =>
     base({
-      versions: [retail([main(R1), shared(R2), broken(R3, 'gameUpdateUndid'), shared(R4)]), forever()],
-      refuseOnce: { code: 'notEnoughSpace', drive: 'C:' },
+      versions: [retail([main(R1), linked(R2), broken(R3, 'gameUpdateUnlinked'), linked(R4)]), forever()],
+      refuseOnce: { code: 'notEnoughSpace', drive: 'C:', neededBytes: 120 * MB, freeBytes: 40 * MB },
     }),
-  stopSharingNoSpace: () =>
-    base({ versions: [retail([main(R1), shared(R2), shared(R3), shared(R4), shared(R5)])], stopSharingSpace: { need: 480 * MB, free: 210 * MB } }),
+  unlinkNoSpace: () =>
+    base({ versions: [retail([main(R1), linked(R2), linked(R3), linked(R4), linked(R5)])], unlinkSpace: { need: 480 * MB, free: 210 * MB } }),
+  manyAccountsRun: () =>
+    base({
+      history: [],
+      versions: [
+        version('wow', 'wow', [main(LEGACY1), fresh(R2), fresh(R3), fresh(R4), fresh(R5), fresh(R6), fresh(R7), fresh(R8)], {
+          mainId: 'BRAMBLEMOOR',
+        }),
+      ],
+    }),
 
   // ---- Change main and History
   changeMain: () =>
     base({
-      versions: [retail([main(R1), shared(R2), excluded(R3, 'turnedOff'), broken(R4, 'sharingBroke'), shared(R5)]), forever()],
+      versions: [retail([main(R1), linked(R2), off(R3, 'turnedOff'), broken(R4, 'linkBroke'), linked(R5)]), forever()],
     }),
   changeMainMissing: () =>
-    base({ versions: [retail([main(R1), shared(R2), excluded(R3, 'turnedOff'), shared(R4)])], mainSettingsMissing: true }),
+    base({ versions: [retail([main(R1), linked(R2), off(R3, 'turnedOff'), linked(R4)])], mainSettingsMissing: true }),
   backupMissing: () =>
     base({
-      versions: [retail(retail4()), forever()],
+      versions: [retail(retail5()), forever()],
       olderBackups: 3,
       history: [
-        { versionId: 'wow', daysAgo: 2, kind: 'update', accountIds: ['123456789#2', '123456789#3'], things: ['keybinds'], bytes: 2 * MB },
-        { versionId: 'wow', daysAgo: 9, kind: 'repair', accountIds: ['123456789#3'], bytes: 96 * MB, backup: { kind: 'partial', have: 481, total: 493 } },
-        { versionId: 'wow', daysAgo: 30, kind: 'share', accountIds: ['123456789#2', '123456789#3', '123456789#4'], bytes: 0, backup: { kind: 'missing' } },
+        { versionId: 'wow', daysAgo: 2, kind: 'update', accountIds: [id(R2), id(R3)], things: ['keybinds'], bytes: 2 * MB },
+        { versionId: 'wow', daysAgo: 9, kind: 'repair', accountIds: [id(R3)], bytes: 96 * MB, backup: { kind: 'partial', have: 481, total: 493 } },
+        { versionId: 'wow', daysAgo: 30, kind: 'link', accountIds: [id(R2), id(R3), id(R4)], bytes: 0, backup: { kind: 'missing' } },
       ],
     }),
 
   // ---- App-level notices
   interrupted: () =>
     base({
-      versions: [retail(retail4()), forever()],
-      recovery: {
-        rolledBack: [{ versionId: 'wow', accountId: '123456789#2' }],
-        finished: [{ versionId: 'wow', accountId: '123456789#3' }],
-      },
+      versions: [retail(retail5()), forever()],
+      recovery: { rolledBack: [{ versionId: 'wow', accountId: id(R2) }], finished: [{ versionId: 'wow', accountId: id(R3) }] },
+    }),
+  interruptedFirstRun: () =>
+    base({
+      history: [],
+      versions: firstRunVersions(),
+      recovery: { rolledBack: [{ versionId: 'wow', accountId: id(R2) }] },
     }),
   interruptedGameOpen: () =>
     base({
-      versions: [retail(retail4()), forever()],
-      recovery: { waitingForGame: ['wow'], rolledBack: [{ versionId: 'wow', accountId: '123456789#2' }] },
+      versions: [retail(retail5()), forever()],
+      recovery: { waitingForGame: ['wow'], rolledBack: [{ versionId: 'wow', accountId: id(R2) }] },
       gameRunningFor: { wow: 6 },
     }),
-  preferencesReadOnly: () => base({ versions: [retail(retail4()), forever()], preferencesReadOnly: true }),
+  preferencesReadOnly: () => base({ versions: [retail(retail5()), forever()], preferencesReadOnly: true }),
   runFromZip: () => base({ runFromZip: true }),
-  macPreview: () => base({ platform: 'macos', versions: [retail(retail4()), forever()] }),
+  macPreview: () => base({ platform: 'macos', versions: [retail(retail5()), forever()] }),
 
   // ---- Look only, one per reason
   safeMode: lookOnly('safeMode'),
@@ -491,13 +670,14 @@ export const scenarios = {
   restorePointsMoved: lookOnly('restorePointsMoved'),
   otherWindow: lookOnly('otherWindow'),
   historyDamaged: lookOnly('historyDamaged'),
-  newerHistory: lookOnly('newerHistory'),
+  newerHistory: lookOnly('newerHistory', { newerLinkstone: '0.4.0' }),
   programFiles: lookOnly('programFilesNoPermission'),
-  mainKeptOutside: lookOnly('mainKeptOutside'),
-  mainFolderMissing: lookOnly('mainFolderMissing'),
-  twoMains: lookOnly('twoMains', { lookOnlyAccounts: ['123456789#1', '123456789#3'] }),
+  mainKeptOutside: lookOnly('mainKeptOutside', { lookOnlyAccounts: [MAIN] }),
+  mainFolderMissing: lookOnly('mainFolderMissing', { lookOnlyAccounts: [MAIN] }),
+  twoMains: lookOnly('twoMains', { lookOnlyAccounts: [MAIN, id(R3)], twoMains: [MAIN, id(R3)] }),
   unsupportedDrive: lookOnly('unsupportedDrive'),
-  cloudFolder: lookOnly('cloudFolder'),
+  cloudFolder: lookOnly('cloudFolder', { cloudService: 'OneDrive' }),
+  waitingToTidy: lookOnly('waitingToTidy'),
 } satisfies Record<string, () => ScenarioData>;
 
 export type ScenarioName = keyof typeof scenarios;
@@ -505,30 +685,39 @@ export const scenarioNames = Object.keys(scenarios) as ScenarioName[];
 
 /** Groups for the dev panel. */
 export const scenarioGroups: { title: string; names: ScenarioName[] }[] = [
-  { title: 'First run', names: ['firstRun', 'reviewNotes', 'alreadySharedMain', 'finishNotes', 'noWow', 'oneAccount'] },
+  {
+    title: 'First run',
+    names: ['firstRun', 'reviewNotes', 'alreadyLinkedMain', 'twoMainsFirstRun', 'eightLicences', 'foundLinked', 'gameOpenReview', 'finishNotes', 'noWow', 'oneAccount'],
+  },
   {
     title: 'Home',
     names: [
-      'upToDate', 'patchUndid', 'sharingBroke', 'smallFix', 'playedWhileOff', 'unpluggedDrive', 'outsideFolder',
-      'settingsReset', 'mainChanged', 'newLicence', 'neverPlayed', 'oldInstall', 'testVersions', 'allVersions',
-      'twoBattleNet', 'otherTools',
+      'linked', 'patchUnlinked', 'linkBroke', 'smallFix', 'playedWhileUnlinked', 'unpluggedDrive', 'outsideFolder', 'settingsReset',
+      'mainChanged', 'newAccount', 'someNotLinked', 'neverPlayed', 'oldInstall', 'testVersions', 'allVersions', 'classicNoExpansion',
+      'twoBattleNet', 'otherTools', 'eightLinked',
     ],
   },
   {
     title: 'Waiting and failures',
-    names: ['gameRunning', 'battleNetUpdating', 'oneFails', 'fileInUseKnown', 'accessDenied', 'ransomware', 'notEnoughSpace', 'stopSharingNoSpace'],
+    names: ['gameRunning', 'battleNetUpdating', 'oneFails', 'fileInUseKnown', 'accessDenied', 'ransomware', 'notEnoughSpace', 'unlinkNoSpace', 'manyAccountsRun'],
   },
   { title: 'Change main and History', names: ['changeMain', 'changeMainMissing', 'backupMissing'] },
-  { title: 'App notices', names: ['interrupted', 'interruptedGameOpen', 'preferencesReadOnly', 'runFromZip', 'macPreview'] },
+  { title: 'App notices', names: ['interrupted', 'interruptedFirstRun', 'interruptedGameOpen', 'preferencesReadOnly', 'runFromZip', 'macPreview'] },
   {
     title: 'Look only',
     names: [
-      'safeMode', 'otherWindowsUser', 'movedByAnotherTool', 'restorePointsMoved', 'otherWindow', 'historyDamaged',
-      'newerHistory', 'programFiles', 'mainKeptOutside', 'mainFolderMissing', 'twoMains', 'unsupportedDrive', 'cloudFolder',
+      'safeMode', 'otherWindowsUser', 'movedByAnotherTool', 'restorePointsMoved', 'otherWindow', 'historyDamaged', 'newerHistory',
+      'programFiles', 'mainKeptOutside', 'mainFolderMissing', 'twoMains', 'unsupportedDrive', 'cloudFolder', 'waitingToTidy',
     ],
   },
 ];
 
 export function isScenario(name: string | null): name is ScenarioName {
   return name !== null && Object.prototype.hasOwnProperty.call(scenarios, name);
+}
+
+/** The scenario named in the URL (`?scenario=…`), or the first-run default. */
+export function scenarioFromUrl(search = window.location.search): ScenarioName {
+  const name = new URLSearchParams(search).get('scenario');
+  return isScenario(name) ? name : 'firstRun';
 }

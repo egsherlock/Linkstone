@@ -1,26 +1,27 @@
 import { useEffect, useState } from 'react';
-import { Undo2 } from 'lucide-react';
-import type { BackupState, UndoPreview, VersionDetail } from '../api/types';
+import type { BackupState, HistoryEntry, UndoPreview, VersionDetail } from '../api/types';
 import { useApp } from '../state/app';
-import { Button } from '../components/Button';
-import { displayName } from '../logic/format';
+import { displayNames } from '../logic/accounts';
+import { dayAndTime } from '../logic/time';
 import { joinList, t } from '../text/en';
 
-/** Says what comes back and that a copy of now is kept, before an undo runs. */
-export function UndoConfirm({
+/**
+ * What an undo brings back, what each account has right now, and that the
+ * current setup is backed up first (CLARITY fix 11). The body of the
+ * "Undo this change?" dialog.
+ */
+export function UndoConfirmBody({
   historyId,
   versionId,
   backup = { kind: 'ok' },
-  onConfirm,
-  onCancel,
+  entry,
 }: {
   historyId: string;
   versionId: string;
   backup?: BackupState;
-  onConfirm: (accountIds: string[], acceptPartial: boolean) => void;
-  onCancel: () => void;
+  entry?: HistoryEntry;
 }) {
-  const { backend } = useApp();
+  const { backend, now } = useApp();
   const [preview, setPreview] = useState<UndoPreview | null>(null);
   const [detail, setDetail] = useState<VersionDetail | null>(null);
 
@@ -36,39 +37,33 @@ export function UndoConfirm({
     };
   }, [backend, historyId, versionId]);
 
-  if (!preview || !detail) return <div className="h-[120px]" />;
-  const nameOf = (id: string) => {
-    const a = detail.accounts.find((x) => x.id === id);
-    return a ? displayName(a) : id;
-  };
-  const partial = backup.kind === 'partial';
+  if (!preview || !detail) return <div className="h-[96px]" />;
+  const names = displayNames(detail.accounts);
+  const nameOf = (id: string) => names.get(id) ?? id;
+  const when = entry ? dayAndTime(entry.when, now()) : '';
+  const comes = preview.comesBack.map(nameOf);
 
   return (
-    <div className="rise-in rounded-[var(--radius-card)] border border-line-strong bg-raised px-4 py-4" role="group" aria-label={t.undo}>
-      {partial ? (
-        <p className="text-[14px] text-ink">{t.backupPartial(backup.total - backup.have, backup.total)}</p>
+    <div className="fade-in flex flex-col gap-3">
+      {backup.kind === 'partial' ? (
+        <p className="text-ink">{t.backupPartial(backup.total - backup.have, backup.total)}</p>
       ) : (
-        <p className="text-[14px] font-medium text-ink">{t.undoComesBack(joinList(preview.comesBack.map(nameOf)))}</p>
+        <p className="text-ink">
+          {when ? (comes.length === 1 ? t.undoComesBackOne(comes[0], when) : t.undoComesBack(joinList(comes), when)) : t.undoComesBack(joinList(comes), 'this change')}
+        </p>
       )}
       {preview.perAccountNow.length > 0 && (
-        <div className="mt-2.5 text-[13px] text-ink-2">
-          <span className="text-ink-3">{t.undoNow}</span>
-          <ul className="mt-1 flex flex-col gap-0.5">
+        <div className="text-[13px]">
+          <p className="text-ink-3">{t.rightNow}</p>
+          <ul className="mt-1 flex flex-col gap-0.5 text-ink-2">
             {preview.perAccountNow.map((p) => (
               <li key={p.accountId}>{t.accountNow(nameOf(p.accountId), p.now)}</li>
             ))}
           </ul>
         </div>
       )}
-      <p className="mt-2.5 text-[13px] text-ink-2">{t.undoKeepsCopy}</p>
-      <div className="mt-3.5 flex gap-2">
-        <Button variant="primary" size="sm" icon={<Undo2 size={14} />} onClick={() => onConfirm(preview.comesBack, partial)}>
-          {partial ? t.bringBackWhatsThere : t.bringBack}
-        </Button>
-        <Button size="sm" onClick={onCancel}>
-          {t.cancel}
-        </Button>
-      </div>
+      {preview.alsoUndoesNewer && <p className="text-[13px] text-warn-ink">{t.alsoUndoesNewer}</p>}
+      <p className="text-[13px] text-ink-2">{t.undoKeepsCopy}</p>
     </div>
   );
 }

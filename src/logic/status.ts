@@ -1,65 +1,78 @@
-import type { AccountCondition, AccountStatus, AccountView, VersionSummary } from '../api/types';
-import { t } from '../text/en';
+// One source of truth for status (DIRECTION ruling 5). Rows, the version card,
+// the rail dot and the screen-reader text all come from here, so the card is
+// never rosier than its worst row and no row claims more than is known.
+import type { AccountStatus, AccountView, VersionCard, VersionSummary } from '../api/types';
 
-/** Worst first. "Not included" and "Main" never make a version look worse. */
-const severity: Record<AccountStatus, number> = {
-  needsFixing: 4,
-  needsUpdate: 3,
-  upToDate: 2,
-  main: 1,
-  notIncluded: 0,
-};
-
-const conditionStatus: Record<AccountCondition, AccountStatus> = {
-  broken: 'needsFixing',
-  notShared: 'needsUpdate',
-  changed: 'needsUpdate',
-};
-
-/** The worst of several statuses; `upToDate` when the list is empty. */
-export function worstStatus(statuses: AccountStatus[]): AccountStatus {
-  return statuses.reduce<AccountStatus>(
-    (worst, s) => (severity[s] > severity[worst] ? s : worst),
-    'notIncluded',
-  );
+export interface VersionState {
+  /** Linkstone can only look: every row is "Not checked". */
+  lookOnly: boolean;
+  /** A main has been chosen. Without one, nothing is linked yet. */
+  hasMain: boolean;
 }
 
-/** One status per account: main and not-included first, then the worst condition. */
-export function accountStatus(account: Pick<AccountView, 'isMain' | 'include' | 'conditions'>): AccountStatus {
-  if (account.isMain) return 'main';
-  if (!account.include) return 'notIncluded';
-  if (account.conditions.length === 0) return 'upToDate';
-  return worstStatus(account.conditions.map((c) => conditionStatus[c]));
+export function versionState(card: VersionCard, main: string | null): VersionState {
+  return { lookOnly: card.kind === 'lookOnly', hasMain: main !== null };
 }
 
-export type Dot = 'ok' | 'attention' | 'problem' | 'idle';
-
-/** The left rail's status dot for a version: the worst account wins. */
-export function versionDot(summary: Pick<VersionSummary, 'card' | 'statuses'>): Dot {
-  switch (summary.card.kind) {
-    case 'lookOnly':
-      return 'problem';
-    case 'accountQuestion':
-      return summary.card.question === 'outsideFolder' ? 'attention' : 'problem';
-    case 'notSetUp':
-    case 'neverPlayed':
-    case 'onlyOneAccount':
-      return 'idle';
-    case 'settingsReset':
-      return 'attention';
-    default:
-      break;
-  }
-  const worst = worstStatus(summary.statuses);
-  if (worst === 'needsFixing') return 'problem';
-  if (worst === 'needsUpdate' || summary.card.kind === 'newLicence') return 'attention';
-  if (worst === 'upToDate' || worst === 'main') return 'ok';
-  return 'idle';
+/** One status per account, from what the core found. */
+export function accountStatus(
+  a: Pick<AccountView, 'isMain' | 'include' | 'conditions' | 'isNew'>,
+  v: VersionState,
+): AccountStatus {
+  if (v.lookOnly) return 'notChecked';
+  if (a.isMain) return 'main';
+  if (!v.hasMain) return 'notLinked';
+  if (a.conditions.includes('broken')) return 'needsFixing';
+  if (!a.include) return a.isNew ? 'newNotLinked' : 'notLinked';
+  if (a.conditions.includes('notLinked')) return a.isNew ? 'newNotLinked' : 'notLinked';
+  if (a.conditions.includes('changed')) return 'needsUpdate';
+  return 'linked';
 }
 
-export const dotLabel: Record<Dot, string> = {
-  ok: t.status.upToDate,
-  attention: t.status.needsUpdate,
-  problem: t.status.needsFixing,
-  idle: t.notSetUp,
+/** How much a status asks of the user. Red 3, amber 2, quiet 0. */
+export const statusSeverity: Record<AccountStatus, number> = {
+  needsFixing: 3,
+  needsUpdate: 2,
+  newNotLinked: 2,
+  linked: 0,
+  main: 0,
+  notLinked: 0,
+  notChecked: 0,
 };
+
+export type Tone = 'linked' | 'attention' | 'problem' | 'idle' | 'info';
+
+/** The colour each card tone carries: red 3, amber 2, quiet 0. */
+export const toneSeverity: Record<Tone, number> = { problem: 3, attention: 2, linked: 0, idle: 0, info: 0 };
+
+/** The colour family of a status. No green for "fine" (DIRECTION ruling 6). */
+export type StatusColour = 'bad' | 'warn' | 'quiet' | 'plain';
+export const statusColour: Record<AccountStatus, StatusColour> = {
+  needsFixing: 'bad',
+  needsUpdate: 'warn',
+  newNotLinked: 'warn',
+  linked: 'plain',
+  main: 'plain',
+  notLinked: 'quiet',
+  notChecked: 'quiet',
+};
+
+export function worstSeverity(statuses: AccountStatus[]): number {
+  return statuses.reduce((m, s) => Math.max(m, statusSeverity[s]), 0);
+}
+
+export type Dot = 'warn' | 'bad' | null;
+
+/**
+ * The rail's dot (FLOW 7.1): only when the version needs the user. Amber for
+ * "Needs update" or "Not linked yet" with two or more played accounts, red for
+ * "Needs fixing". None when all is well, with one account, or look-only.
+ */
+export function versionDot(v: Pick<VersionSummary, 'card' | 'statuses' | 'playedAccountCount'>, cardTone: Tone): Dot {
+  if (v.card.kind === 'lookOnly' || v.card.kind === 'onlyOneAccount' || v.card.kind === 'neverPlayed') return null;
+  const sev = Math.max(worstSeverity(v.statuses), toneSeverity[cardTone]);
+  if (sev >= 3) return 'bad';
+  if (sev >= 2) return 'warn';
+  if (v.card.kind === 'notSetUp' && v.playedAccountCount >= 2) return 'warn';
+  return null;
+}

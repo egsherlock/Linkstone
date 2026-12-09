@@ -1,6 +1,7 @@
-// In-memory backend for designing and testing the UI in a normal browser.
-// Behaviour follows docs/DESIGN.md; timings are simulated and scaled by `speed`
-// (0 in tests).
+// In-memory backend for designing and testing the interface in a normal
+// browser. Behaviour follows docs/DESIGN.md and docs/ux/FLOW.md; timings are
+// simulated and scaled by `speed` (0 in tests). Never part of a production
+// build (src/api/index.ts loads it only in development).
 import type { Backend, BuildPlanRequest, OnProgress } from '../backend';
 import type {
   AccountId,
@@ -8,41 +9,48 @@ import type {
   AccountView,
   ApplyResult,
   Blocker,
+  Character,
   FinishNote,
+  FirstRunState,
   HistoryEntry,
   HistoryKind,
   HistoryResult,
+  LastPlayed,
+  LinkThing,
   MainProposal,
-  MainWarning,
   Plan,
   PlanNote,
   PlanQuestion,
+  RealmSummary,
   ScanResult,
   Settings,
-  ShareThing,
   UiError,
+  UndoPreview,
   VersionCard,
   VersionDetail,
   VersionSummary,
 } from '../types';
-import { accountStatus } from '../../logic/status';
-import { defaultShareSet, enabledThings } from '../../logic/loses';
+import { accountStatus, versionState } from '../../logic/status';
+import { defaultLinkSet, enabledThings } from '../../logic/loses';
+import { pickTopCharacters, sortCharacters } from '../../logic/accounts';
+import { isOld } from '../../logic/time';
+import { isTestVersion } from '../../logic/versions';
 import { scenarios, type MockAccount, type MockVersion, type ScenarioData, type ScenarioName } from './scenarios';
 
 interface Snapshot {
   mainId: string | null;
   accounts: MockAccount[];
-  changedThings: ShareThing[];
+  changedThings: LinkThing[];
   question: MockVersion['question'];
   settingsReset: boolean;
 }
 
 interface MockHistory extends HistoryEntry {
-  accountIds: AccountId[];
   snapshot: Snapshot | null;
 }
 
 const clone = <T>(x: T): T => structuredClone(x);
+const placeKey = (c: Character) => (c.place ? JSON.stringify(c.place) : null);
 
 export class MockBackend implements Backend {
   private w: ScenarioData;
@@ -51,6 +59,7 @@ export class MockBackend implements Backend {
   private historyList: MockHistory[] = [];
   private gameClosesAt: Record<string, number> = {};
   private battleNetDoneAt: Record<string, number> = {};
+  private cancelled = new Set<string>();
   private seq = 0;
   private finishNotesShown = false;
   private readonly speed: number;
@@ -62,12 +71,11 @@ export class MockBackend implements Backend {
     this.w = scenarios[scenario]();
     this.speed = opts.speed ?? 1;
     this.settings = {
-      share: { ...defaultShareSet },
+      link: { ...defaultLinkSet },
       showHiddenVersions: false,
       includeOldAccounts: false,
       tellMeAfterUpdate: false,
       updateNoticeOffered: false,
-      shareAddonsWithTestRealm: false,
     };
     for (const seed of this.w.history) {
       const v = this.w.versions.find((x) => x.id === seed.versionId);
@@ -75,14 +83,15 @@ export class MockBackend implements Backend {
       this.historyList.push({
         id: this.nextId('h'),
         versionId: seed.versionId,
-        when: new Date(Date.now() - seed.daysAgo * 86_400_000).toISOString(),
+        when: new Date(Date.now() - seed.daysAgo * 86_400_000 - 3 * 3_600_000).toISOString(),
         kind: seed.kind,
-        count: seed.accountIds.length,
-        things: seed.things ?? enabledThings(defaultShareSet),
+        accountIds: seed.accountIds,
+        things: seed.things ?? enabledThings(defaultLinkSet),
+        newMain: seed.newMain,
         undoable: seed.kind !== 'backup',
         backup: seed.backup ?? { kind: 'ok' },
         restorePointBytes: seed.bytes,
-        accountIds: seed.accountIds,
+        savedTo: seed.kind === 'backup' ? 'D:\\WoW backups' : undefined,
         snapshot: seed.kind === 'backup' ? null : this.guessSnapshot(v, seed.kind, seed.accountIds),
       });
     }
@@ -112,13 +121,7 @@ export class MockBackend implements Backend {
   }
 
   private snapshot(v: MockVersion): Snapshot {
-    return clone({
-      mainId: v.mainId,
-      accounts: v.accounts,
-      changedThings: v.changedThings,
-      question: v.question,
-      settingsReset: v.settingsReset,
-    });
+    return clone({ mainId: v.mainId, accounts: v.accounts, changedThings: v.changedThings, question: v.question, settingsReset: v.settingsReset });
   }
 
   /** A plausible "before" state for seeded history, so its Undo does something. */
@@ -126,14 +129,14 @@ export class MockBackend implements Backend {
     const snap = this.snapshot(v);
     for (const a of snap.accounts) {
       if (!ids.includes(a.id)) continue;
-      if (kind === 'share') {
-        a.shared = [];
+      if (kind === 'link') {
+        a.uses = [];
         a.conditions = [];
         a.include = false;
         a.reason = 'turnedOff';
       } else if (kind === 'repair') {
         a.conditions = ['broken'];
-        a.reason = 'gameUpdateUndid';
+        a.reason = 'gameUpdateUnlinked';
       } else if (kind === 'update') {
         a.conditions = ['changed'];
       }
@@ -142,56 +145,117 @@ export class MockBackend implements Backend {
     return snap;
   }
 
+  private lastPlayedOf(a: MockAccount): LastPlayed {
+    const pool = a.characters.filter((c) => c.listed).length ? a.characters.filter((c) => c.listed) : a.characters;
+    const top = sortCharacters(pool)[0];
+    if (!top) return { kind: 'notOnThisPc' };
+    return top.lastPlayed;
+  }
+
   private view(v: MockVersion, a: MockAccount): AccountView {
-    const { isNew: _isNew, planNotes: _planNotes, ...rest } = a;
-    void _isNew;
-    void _planNotes;
-    return { ...clone(rest), isMain: a.id === v.mainId };
+    const listed = a.characters.filter((c) => c.listed);
+    const counted = a.countSource === 'folders' ? a.characters : listed;
+    const places = new Set(counted.map(placeKey).filter((x) => x !== null));
+    const realmSummary: RealmSummary =
+      places.size === 0
+        ? { kind: 'none' }
+        : places.size === 1 && counted.every((c) => c.place)
+          ? { kind: 'single', place: counted[0].place! }
+          : places.size === 1
+            ? { kind: 'none' }
+            : { kind: 'many' };
+    const now = new Date();
+    return {
+      id: a.id,
+      licenceName: a.licenceName,
+      licenceIndex: a.licenceIndex,
+      oldStyle: a.legacyName !== null,
+      folder: a.folder,
+      nickname: a.nickname,
+      loginGroup: a.loginGroup,
+      lastPlayed: this.lastPlayedOf(a),
+      characterCount: a.listOnlyCount ?? counted.length,
+      characterCountSource: a.countSource,
+      topCharacters: clone(pickTopCharacters(a.characters)),
+      realmSummary,
+      oldCharacterCount: counted.filter((c) => isOld(c.lastPlayed, now)).length,
+      leftoverFolderCount: a.characters.length - listed.length,
+      isMain: a.id === v.mainId,
+      include: a.include,
+      isNew: a.isNew,
+      conditions: [...a.conditions],
+      reason: a.reason,
+      ownThings: [...a.ownThings],
+      uses: [...a.uses],
+      broken: [...a.broken],
+      notes: [...a.notes],
+      addonDataSize: a.addonDataSize,
+    };
+  }
+
+  private played(a: MockAccount) {
+    return a.characters.length > 0 || (a.listOnlyCount ?? 0) > 0;
   }
 
   private card(v: MockVersion): VersionCard {
-    if (v.neverPlayed) return { kind: 'neverPlayed' };
-    if (v.lookOnly) return { kind: 'lookOnly', reason: v.lookOnly, accountIds: v.lookOnlyAccounts };
-    if (v.accounts.length < 2) return { kind: 'onlyOneAccount' };
+    if (v.accounts.length === 0) return { kind: 'neverPlayed' };
+    if (v.lookOnly)
+      return { kind: 'lookOnly', reason: v.lookOnly, accountIds: v.lookOnlyAccounts, cloudService: v.cloudService, linkstoneVersion: v.newerLinkstone };
+    if (v.accounts.filter((a) => this.played(a)).length < 2) return { kind: 'onlyOneAccount' };
     if (v.settingsReset) return { kind: 'settingsReset' };
     if (!v.mainId) return { kind: 'notSetUp' };
     if (v.question) return { kind: 'accountQuestion', ...v.question };
-    const others = v.accounts.filter((a) => a.id !== v.mainId && a.include);
-    const brokenBy = (...reasons: string[]) =>
-      others.filter((a) => a.conditions.includes('broken') && reasons.includes(a.reason ?? ''));
-    const undid = brokenBy('gameUpdateUndid', 'sharingBroke', 'playedWhileOff');
-    if (undid.length) return { kind: 'patchUndidSharing', count: undid.length, accountIds: undid.map((a) => a.id) };
-    const small = brokenBy('sharesThroughAnother', 'staleCopy');
-    if (small.length) return { kind: 'smallFix', count: small.length };
-    const fresh = others.find((a) => a.isNew && a.conditions.includes('notShared'));
-    if (fresh) return { kind: 'newLicence', accountId: fresh.id };
-    const notShared = others.filter((a) => a.conditions.includes('notShared'));
-    if (notShared.length) return { kind: 'notShared', count: notShared.length };
-    const changed = others.filter((a) => a.conditions.includes('changed'));
+    const others = v.accounts.filter((a) => a.id !== v.mainId);
+    const brokenBy = (...reasons: string[]) => others.filter((a) => a.conditions.includes('broken') && reasons.includes(a.reason ?? ''));
+    const unlinked = brokenBy('gameUpdateUnlinked', 'linkBroke', 'playedWhileUnlinked', 'driveNotConnected');
+    if (unlinked.length) return { kind: 'patchUnlinked', count: unlinked.length, accountIds: unlinked.map((a) => a.id) };
+    const small = brokenBy('oldCopy', 'linkedThroughAnother');
+    if (small.length) return { kind: 'smallFix', count: small.length, accountIds: small.map((a) => a.id) };
+    const fresh = others.find((a) => a.isNew && a.conditions.includes('notLinked'));
+    if (fresh) return { kind: 'newAccount', accountId: fresh.id };
+    const notLinked = others.filter((a) => a.include && a.conditions.includes('notLinked'));
+    if (notLinked.length) return { kind: 'notLinked', count: notLinked.length };
+    const changed = others.filter((a) => a.include && a.conditions.includes('changed'));
     if (changed.length) return { kind: 'mainChanged', things: v.changedThings, count: changed.length };
-    return { kind: 'upToDate', count: others.length + 1, checkedAt: v.lastCheck };
+    const count = others.filter((a) => a.include && a.uses.length).length + 1;
+    return { kind: 'linked', count, checkedAt: v.lastCheck };
+  }
+
+  private firstRunState(v: MockVersion): FirstRunState {
+    if (v.foundLinkedNote) return 'alreadyLinkedNothingToDecide';
+    if (v.mainId) return 'linked';
+    if (v.twoMains) return 'twoMains';
+    if (v.putOff) return 'putOff';
+    return 'needsPick';
   }
 
   private summary(v: MockVersion): VersionSummary {
+    const card = this.card(v);
+    const state = versionState(card, v.mainId);
+    const dated = v.accounts.map((a) => this.lastPlayedOf(a)).filter((l) => l.kind === 'at').map((l) => (l as { when: string }).when);
     return {
       id: v.id,
       code: v.code,
+      expansion: v.expansion,
       oldInstall: v.oldInstall,
-      card: this.card(v),
-      statuses: v.accounts.map((a) => accountStatus({ ...a, isMain: a.id === v.mainId })),
+      lastPlayed: dated.sort().at(-1) ?? null,
+      playedAccountCount: v.accounts.filter((a) => this.played(a)).length,
+      firstRunState: this.firstRunState(v),
+      card,
+      statuses: v.accounts.map((a) => accountStatus({ ...a, isMain: a.id === v.mainId }, state)),
+      gameRunning: this.gameRunning(v.id),
+      battleNetBusy: this.battleNetBusy(v.id),
     };
   }
 
   private gameRunning(versionId: string): boolean {
-    const secs = this.w.gameRunningFor[versionId];
-    if (secs === undefined) return false;
+    if (this.w.gameRunningFor[versionId] === undefined) return false;
     const closes = this.gameClosesAt[versionId];
     return closes === undefined || Date.now() < closes;
   }
 
   private battleNetBusy(versionId: string): boolean {
-    const secs = this.w.battleNetUpdatingFor[versionId];
-    if (secs === undefined) return false;
+    if (this.w.battleNetUpdatingFor[versionId] === undefined) return false;
     const done = this.battleNetDoneAt[versionId];
     return done === undefined || Date.now() < done;
   }
@@ -199,19 +263,16 @@ export class MockBackend implements Backend {
   /** The mock "closes" the game a few seconds after something starts waiting for it. */
   private startClock(versionId: string) {
     const g = this.w.gameRunningFor[versionId];
-    if (g !== undefined && this.gameClosesAt[versionId] === undefined) {
-      this.gameClosesAt[versionId] = Date.now() + g * 1000 * this.speed;
-    }
+    if (g !== undefined && this.gameClosesAt[versionId] === undefined) this.gameClosesAt[versionId] = Date.now() + g * 1000 * this.speed;
     const b = this.w.battleNetUpdatingFor[versionId];
-    if (b !== undefined && this.battleNetDoneAt[versionId] === undefined) {
-      this.battleNetDoneAt[versionId] = Date.now() + b * 1000 * this.speed;
-    }
+    if (b !== undefined && this.battleNetDoneAt[versionId] === undefined) this.battleNetDoneAt[versionId] = Date.now() + b * 1000 * this.speed;
   }
 
-  /** Checked right before each account; waits and carries on by itself. */
-  private async waitUntilClear(versionId: string, onProgress: OnProgress) {
+  /** Checked right before each account; waits and carries on by itself. False when cancelled. */
+  private async waitUntilClear(versionId: string, planId: string, onProgress: OnProgress): Promise<boolean> {
     let said: 'game' | 'battleNet' | null = null;
     for (;;) {
+      if (this.cancelled.has(planId)) return false;
       if (this.gameRunning(versionId)) {
         this.startClock(versionId);
         if (said !== 'game') onProgress({ kind: 'blockedByGame', versionId });
@@ -221,23 +282,27 @@ export class MockBackend implements Backend {
         if (said !== 'battleNet') onProgress({ kind: 'blockedByBattleNet', versionId });
         said = 'battleNet';
       } else {
-        return;
+        if (said) onProgress({ kind: 'unblocked', versionId });
+        return true;
       }
       await this.delay(250);
       if (this.speed === 0) await new Promise((r) => setTimeout(r, 1));
     }
   }
 
+  private nextVersion(after: string): string | null {
+    const candidates = this.w.versions
+      .filter((v) => v.id !== after && !v.oldInstall && !v.mainId && !v.putOff && !isTestVersion(v.code) && !v.lookOnly)
+      .filter((v) => v.accounts.filter((a) => this.played(a)).length >= 2)
+      .map((v) => this.summary(v))
+      .sort((a, b) => (b.lastPlayed ?? '').localeCompare(a.lastPlayed ?? ''));
+    return candidates[0]?.id ?? null;
+  }
+
   // ---- commands
 
   async appInfo() {
-    return {
-      version: '0.1.0',
-      platform: this.w.platform,
-      webviewVersion: null,
-      runFromZip: this.w.runFromZip,
-      preferencesReadOnly: this.w.preferencesReadOnly,
-    };
+    return { version: '0.1.0', platform: this.w.platform, webviewVersion: null, runFromZip: this.w.runFromZip, preferencesReadOnly: this.w.preferencesReadOnly };
   }
 
   async recoverPending() {
@@ -247,76 +312,75 @@ export class MockBackend implements Backend {
       waiting.forEach((id) => this.startClock(id));
       return { finished: [], rolledBack: [], waitingForGame: waiting, needsAttention: [], safeMode: [] };
     }
-    return {
-      finished: r.finished ?? [],
-      rolledBack: r.rolledBack ?? [],
-      waitingForGame: [],
-      needsAttention: r.needsAttention ?? [],
-      safeMode: r.safeMode ?? [],
-    };
+    return { finished: r.finished ?? [], rolledBack: r.rolledBack ?? [], waitingForGame: [], needsAttention: r.needsAttention ?? [], safeMode: r.safeMode ?? [] };
   }
 
   async scan(): Promise<ScanResult> {
     await this.delay(this.w.scanSeconds * 1000);
     if (this.w.notFound) return { versions: [], hiddenOldInstalls: 0, notFound: true };
     const visible = this.w.versions.filter((v) => !v.oldInstall || this.settings.showHiddenVersions);
-    return {
-      versions: visible.map((v) => this.summary(v)),
-      hiddenOldInstalls: this.w.versions.length - visible.length,
-      notFound: false,
-    };
+    return { versions: visible.map((v) => this.summary(v)), hiddenOldInstalls: this.w.versions.length - visible.length, notFound: false };
   }
 
   async versionDetail({ versionId }: { versionId: string }): Promise<VersionDetail> {
     await this.delay(60);
     const v = this.version(versionId);
     const summary = this.summary(v);
-    return { version: summary, main: v.mainId, accounts: v.accounts.map((a) => this.view(v, a)), card: summary.card, drive: v.drive };
+    const order = (a: MockAccount) => (a.loginGroup.kind === 'yours' ? 0 : a.loginGroup.kind === 'other' ? a.loginGroup.n : 99) * 100 + a.licenceIndex;
+    const accounts = [...v.accounts].sort((a, b) => order(a) - order(b)).map((a) => this.view(v, a));
+    return { version: summary, main: v.mainId, accounts, card: summary.card, drive: v.drive, showFoundLinkedNote: v.foundLinkedNote };
+  }
+
+  async listCharacters({ versionId, accountId }: { versionId: string; accountId: string }): Promise<Character[]> {
+    await this.delay(90);
+    return clone(sortCharacters(this.account(this.version(versionId), accountId).characters));
   }
 
   async proposeMain({ versionId }: { versionId: string }): Promise<MainProposal> {
     const v = this.version(versionId);
-    const byPlay = [...v.accounts].sort(
-      (a, b) => b.characterCount - a.characterCount || (b.lastPlayed ?? '').localeCompare(a.lastPlayed ?? ''),
-    );
-    const mostPlayed = byPlay[0];
-    const othersShare = v.accounts.slice(1).some((a) => a.shared.includes('addonSettings'));
-    if (othersShare) {
-      const holder = v.accounts[0];
-      return holder.id === mostPlayed.id
-        ? { accountId: holder.id, reason: 'alreadyShared' }
-        : { accountId: holder.id, reason: 'alreadyShared', warning: 'othersShareAnother', alternative: mostPlayed.id };
+    if (v.twoMains) {
+      const [a, b] = v.twoMains.map((id) => this.account(v, id));
+      const newer = (x: MockAccount) => (this.lastPlayedOf(x).kind === 'at' ? (this.lastPlayedOf(x) as { when: string }).when : '');
+      const pair: [string, string] = newer(a) >= newer(b) ? [a.id, b.id] : [b.id, a.id];
+      return { accountId: pair[0], reason: 'alreadyLinked', twoMains: pair };
     }
-    return { accountId: mostPlayed.id, reason: 'mostPlayed' };
-  }
-
-  async checkMain({ versionId, accountId }: { versionId: string; accountId: string }): Promise<MainWarning | null> {
-    const v = this.version(versionId);
-    const a = this.account(v, accountId);
-    if (a.characterCount === 0) return 'noCharacters';
-    const othersHaveMore = v.accounts.some((x) => x.id !== a.id && x.ownThings.includes('addonSettings'));
-    if (!a.ownThings.includes('addonSettings') && othersHaveMore) return 'littleAddonData';
-    return null;
+    if (v.mainId) return { accountId: v.mainId, reason: 'alreadyLinked', linkedTo: v.mainId };
+    if (v.linkedTo) return { accountId: v.linkedTo, reason: 'alreadyLinked', linkedTo: v.linkedTo };
+    const score = (a: MockAccount) => {
+      const lp = this.lastPlayedOf(a);
+      return [this.view(v, a).characterCount, lp.kind === 'at' ? lp.when : ''] as const;
+    };
+    const best = [...v.accounts].filter((a) => a.loginGroup.kind === 'yours').sort((a, b) => {
+      const [ca, ta] = score(a);
+      const [cb, tb] = score(b);
+      return cb - ca || tb.localeCompare(ta);
+    })[0] ?? v.accounts[0];
+    return { accountId: best.id, reason: 'mostPlayed' };
   }
 
   async setMain({ versionId, accountId }: { versionId: string; accountId: string; acceptWarning: boolean }) {
     const v = this.version(versionId);
     v.mainId = accountId;
+    v.twoMains = null;
     const a = this.account(v, accountId);
     a.conditions = [];
     a.include = true;
     a.reason = null;
   }
 
+  async putOffFirstRun({ versionId }: { versionId: string }) {
+    this.version(versionId).putOff = true;
+  }
+
   async buildPlan(req: BuildPlanRequest): Promise<Plan> {
     await this.delay(120);
     const v = this.version(req.versionId);
-    const others = v.accounts.filter((a) => a.id !== (v.mainId ?? req.newMain) && a.id !== req.newMain);
-    const share = req.share;
+    const mainId = req.main ?? v.mainId;
+    const others = v.accounts.filter((a) => a.id !== mainId && a.id !== req.newMain);
     const pick = (pred: (a: MockAccount) => boolean) => others.filter(pred);
     let targets: MockAccount[];
     switch (req.kind) {
-      case 'share':
+      case 'link':
         targets = others;
         break;
       case 'repair':
@@ -328,19 +392,23 @@ export class MockBackend implements Backend {
       case 'changeMain':
         targets = v.accounts.filter((a) => a.id !== req.newMain && (a.include || a.id === v.mainId));
         break;
-      case 'stopSharing':
-        targets = pick((a) => a.shared.length > 0);
+      case 'unlinkAll':
+        targets = pick((a) => a.uses.length > 0);
         break;
     }
+    const things = enabledThings(req.link);
     const accounts: AccountPlan[] = targets.map((a) => {
-      const include = req.kind === 'share' ? req.include.includes(a.id) : true;
+      const include = req.kind === 'link' ? req.include.includes(a.id) : true;
       const notes: PlanNote[] = [...(a.planNotes ?? [])];
-      if (a.group.kind !== 'yours' && !notes.some((n) => n.kind === 'differentLogin')) notes.push({ kind: 'differentLogin' });
-      const alreadyShares = a.shared.includes('addonSettings');
-      const loses = alreadyShares
-        ? []
-        : enabledThings(share).filter((x) => a.ownThings.includes(x) && (req.kind === 'share' || req.kind === 'repair'));
-      return { accountId: a.id, include, loses, notes };
+      if (a.loginGroup.kind !== 'yours') notes.push({ kind: 'differentLogin' });
+      if (req.takeOver?.includes(a.id)) notes.push({ kind: 'takesOverOtherTool' });
+      const alreadyLinked = a.uses.includes('addonSettings') && !a.conditions.includes('broken');
+      const loses =
+        req.kind === 'link' || req.kind === 'repair'
+          ? things.filter((x) => a.ownThings.includes(x) && !(alreadyLinked && a.uses.includes(x) && x === 'addonSettings'))
+          : [];
+      const leftOutReason = !a.include ? (a.reason ?? 'turnedOff') : a.loginGroup.kind !== 'yours' ? 'differentLogin' : null;
+      return { accountId: a.id, include, alreadyLinked, loses, notes, leftOutReason };
     });
     const questions: PlanQuestion[] = [];
     for (const a of accounts) {
@@ -350,22 +418,24 @@ export class MockBackend implements Backend {
     }
     if (req.kind === 'changeMain' && req.newMain) {
       const nm = this.account(v, req.newMain);
-      if (nm.ownThings.includes('addonSettings') && !nm.shared.includes('addonSettings')) {
-        questions.push({ kind: 'whichSettingsWin', newMain: nm.id });
-      }
+      if (nm.ownThings.includes('addonSettings') && !nm.uses.includes('addonSettings')) questions.push({ kind: 'whichSettingsWin', newMain: nm.id });
     }
     const blockers: Blocker[] = [];
     if (this.gameRunning(v.id)) blockers.push({ kind: 'gameRunning' });
     if (this.battleNetBusy(v.id)) blockers.push({ kind: 'battleNetUpdating' });
-    if (req.kind === 'stopSharing' && this.w.stopSharingSpace) {
-      blockers.push({
-        kind: 'notEnoughSpace',
-        drive: v.drive,
-        neededBytes: this.w.stopSharingSpace.need,
-        freeBytes: this.w.stopSharingSpace.free,
-      });
+    if (req.kind === 'unlinkAll' && this.w.unlinkSpace) {
+      blockers.push({ kind: 'notEnoughSpace', drive: v.drive, neededBytes: this.w.unlinkSpace.need, freeBytes: this.w.unlinkSpace.free });
     }
-    const plan: Plan = { planId: this.nextId('p'), versionId: v.id, kind: req.kind, accounts, questions, blockers, newMain: req.newMain };
+    const plan: Plan = {
+      planId: this.nextId('p'),
+      versionId: v.id,
+      kind: req.kind,
+      accounts,
+      linkCount: accounts.filter((a) => a.include).length,
+      questions,
+      blockers,
+      newMain: req.newMain,
+    };
     this.plans.set(plan.planId, { plan, req });
     return clone(plan);
   }
@@ -377,39 +447,48 @@ export class MockBackend implements Backend {
     return out;
   }
 
+  async cancelWaiting({ planId }: { planId: string }) {
+    this.cancelled.add(planId);
+  }
+
   async applyPlan({ planId }: { planId: string }, onProgress: OnProgress): Promise<ApplyResult> {
     const entry = this.plans.get(planId);
     if (!entry) throw { code: 'unknown', detail: 'plan expired' } satisfies UiError;
     const { plan, req } = entry;
     const v = this.version(plan.versionId);
+    const ids = plan.accounts.filter((a) => a.include).map((a) => a.accountId);
+    onProgress({ kind: 'started', totalAccounts: ids.length });
     if (this.w.refuseOnce) {
       const refused = this.w.refuseOnce;
       this.w.refuseOnce = null;
       await this.delay(500);
-      return { historyId: null, done: 0, failed: [], refused, notes: [] };
+      return { historyId: null, done: 0, failed: [], refused, notes: [], nextVersion: null };
     }
+    if (req.kind === 'link' && req.main && v.mainId !== req.main) await this.setMain({ versionId: v.id, accountId: req.main, acceptWarning: true });
     const before = this.snapshot(v);
-    const ids = plan.accounts.filter((a) => a.include).map((a) => a.accountId);
     const doneIds: AccountId[] = [];
     const failed: ApplyResult['failed'] = [];
-    onProgress({ kind: 'started', totalAccounts: ids.length });
 
     for (const id of ids) {
-      await this.waitUntilClear(v.id, onProgress);
-      onProgress({ kind: 'accountStep', accountId: id, step: 'savingBackup' });
+      const clear = await this.waitUntilClear(v.id, planId, onProgress);
+      if (!clear) {
+        onProgress({ kind: 'finished', done: doneIds.length, failed: 0 });
+        return { historyId: null, done: 0, failed: [], cancelled: true, notes: [], nextVersion: null };
+      }
+      onProgress({ kind: 'accountStep', accountId: id, step: 'backingUp' });
       await this.delay(650);
-      onProgress({ kind: 'accountStep', accountId: id, step: plan.kind === 'stopSharing' ? 'puttingBack' : 'sharing' });
+      onProgress({ kind: 'accountStep', accountId: id, step: plan.kind === 'unlinkAll' ? 'bringingBack' : 'linking' });
       await this.delay(700);
       const fail = this.w.failOnce[id];
       if (fail) {
         delete this.w.failOnce[id];
         failed.push({ accountId: id, error: fail });
         onProgress({ kind: 'accountFailed', accountId: id, error: fail, rolledBack: true });
-        if (plan.kind === 'share') {
+        if (plan.kind === 'link') {
           const a = this.account(v, id);
           a.include = true;
           a.reason = null;
-          a.conditions = ['notShared'];
+          a.conditions = ['notLinked'];
         }
         continue;
       }
@@ -420,18 +499,19 @@ export class MockBackend implements Backend {
       onProgress({ kind: 'accountDone', accountId: id });
     }
 
-    if (plan.kind === 'share') {
-      // Accounts left out of a first share start as "Not included".
+    if (plan.kind === 'link') {
       for (const a of plan.accounts) {
         if (a.include) continue;
         const acc = this.account(v, a.accountId);
-        if (acc.shared.length === 0) {
+        if (acc.uses.length === 0) {
           acc.include = false;
           acc.conditions = [];
-          acc.reason ??= 'turnedOff';
+          acc.reason ??= a.leftOutReason ?? 'turnedOff';
         }
       }
       v.settingsReset = false;
+      v.putOff = false;
+      v.linkedTo = null;
     }
     if (plan.kind === 'update' && !v.accounts.some((a) => a.conditions.includes('changed'))) v.changedThings = [];
     if (plan.kind === 'changeMain' && req.newMain && failed.length === 0) {
@@ -440,40 +520,51 @@ export class MockBackend implements Backend {
       nm.include = true;
       nm.conditions = [];
       nm.reason = null;
-      nm.shared = [];
+      nm.uses = [];
       v.changedThings = ['keybinds', 'macros', 'hudLayout'];
       for (const a of v.accounts) if (a.id !== nm.id && a.include) a.conditions = ['changed'];
     }
-    if (plan.kind === 'stopSharing' && failed.length === 0) v.mainId = null;
+    if (plan.kind === 'unlinkAll' && failed.length === 0) {
+      v.mainId = null;
+      for (const a of v.accounts) {
+        a.include = true;
+        a.conditions = ['notLinked'];
+        a.reason = null;
+      }
+    }
     v.lastCheck = new Date().toISOString();
 
     let historyId: string | null = null;
     if (doneIds.length) {
-      historyId = this.addHistory(v.id, plan.kind, doneIds, plan.kind === 'update' ? before.changedThings : enabledThings(req.share), before);
+      const things = plan.kind === 'update' ? before.changedThings : enabledThings(req.link);
+      historyId = this.addHistory(v.id, plan.kind === 'unlinkAll' ? 'unlinkAll' : plan.kind, plan.kind === 'changeMain' && req.newMain ? [req.newMain] : doneIds, things, before, req.newMain);
     }
     const notes: FinishNote[] = [];
-    if (plan.kind === 'share' && !this.finishNotesShown) {
+    if (plan.kind === 'link' && !this.finishNotesShown) {
       notes.push(...this.w.finishNotes);
       this.finishNotesShown = true;
     }
     onProgress({ kind: 'finished', done: doneIds.length, failed: failed.length });
-    return { historyId, done: doneIds.length, failed, notes };
+    return { historyId, done: doneIds.length, failed, notes, nextVersion: plan.kind === 'link' ? this.nextVersion(v.id) : null };
   }
 
   private applyTo(v: MockVersion, id: AccountId, req: BuildPlanRequest) {
     const a = this.account(v, id);
     switch (req.kind) {
-      case 'share':
+      case 'link':
         a.include = true;
         a.conditions = [];
         a.reason = null;
-        a.shared = enabledThings(req.share);
+        a.uses = enabledThings(req.link);
+        a.broken = [];
         a.isNew = false;
+        if (v.question?.accountId === id) v.question = null;
         break;
       case 'repair':
         a.conditions = a.conditions.filter((c) => c !== 'broken');
         a.reason = null;
-        if (a.shared.length === 0) a.shared = enabledThings(req.share);
+        a.broken = [];
+        if (a.uses.length === 0) a.uses = enabledThings(req.link);
         if (v.question?.accountId === id) v.question = null;
         break;
       case 'update':
@@ -482,26 +573,27 @@ export class MockBackend implements Backend {
         break;
       case 'changeMain':
         break;
-      case 'stopSharing':
-        a.shared = [];
+      case 'unlinkAll':
+        a.uses = [];
         a.conditions = [];
         break;
     }
   }
 
-  private addHistory(versionId: string, kind: HistoryKind, ids: AccountId[], things: ShareThing[], snapshot: Snapshot) {
+  private addHistory(versionId: string, kind: HistoryKind, ids: AccountId[], things: LinkThing[], snapshot: Snapshot, newMain?: string, undid?: string) {
     const id = this.nextId('h');
     this.historyList.unshift({
       id,
       versionId,
       when: new Date().toISOString(),
       kind,
-      count: ids.length,
+      accountIds: ids,
       things,
-      undoable: kind !== 'backup',
+      newMain,
+      undid,
+      undoable: kind !== 'backup' && kind !== 'bringBack',
       backup: { kind: 'ok' },
       restorePointBytes: kind === 'update' ? 2 * 1024 ** 2 : 180 * 1024 ** 2,
-      accountIds: ids,
       snapshot,
     });
     return id;
@@ -511,49 +603,40 @@ export class MockBackend implements Backend {
     await this.delay(80);
     const entries = this.historyList
       .filter((h) => !versionId || h.versionId === versionId)
-      .map(({ accountIds: _ids, snapshot: _snap, ...rest }) => {
-        void _ids;
+      .map(({ snapshot: _snap, ...rest }) => {
         void _snap;
         return clone(rest);
       });
     return { entries, olderBackups: this.w.olderBackups };
   }
 
-  async previewUndo({ historyId }: { historyId: string }) {
+  async previewUndo({ historyId }: { historyId: string }): Promise<UndoPreview> {
     const h = this.historyList.find((x) => x.id === historyId);
     if (!h) throw { code: 'unknown' } satisfies UiError;
     const v = this.version(h.versionId);
+    const newer = this.historyList.filter((x) => x.versionId === h.versionId && x.when > h.when && x.kind !== 'backup' && x.accountIds.some((id) => h.accountIds.includes(id)));
     return {
       comesBack: [...h.accountIds],
-      keptCopyOf: [...h.accountIds],
+      alsoUndoesNewer: newer.length > 0,
       perAccountNow: h.accountIds.map((id) => {
         const a = v.accounts.find((x) => x.id === id);
-        const now: 'sharesMain' | 'ownSettings' | 'notShared' = !a
-          ? 'notShared'
-          : a.shared.length && !a.conditions.includes('broken')
-            ? 'sharesMain'
-            : a.ownThings.length
-              ? 'ownSettings'
-              : 'notShared';
+        const now = !a ? 'notLinked' : a.uses.length && !a.conditions.includes('broken') ? 'linkedToMain' : a.ownThings.length ? 'ownSettings' : 'notLinked';
         return { accountId: id, now };
       }),
     };
   }
 
-  async undo(
-    { historyId }: { historyId: string; accounts?: AccountId[]; acceptPartial: boolean },
-    onProgress: OnProgress,
-  ): Promise<ApplyResult> {
+  async undo({ historyId }: { historyId: string; acceptPartial: boolean }, onProgress: OnProgress): Promise<ApplyResult> {
     const h = this.historyList.find((x) => x.id === historyId);
     if (!h || !h.snapshot) throw { code: 'unknown' } satisfies UiError;
     const v = this.version(h.versionId);
     const before = this.snapshot(v);
     onProgress({ kind: 'started', totalAccounts: h.accountIds.length });
     for (const id of h.accountIds) {
-      await this.waitUntilClear(v.id, onProgress);
-      onProgress({ kind: 'accountStep', accountId: id, step: 'savingBackup' });
+      await this.waitUntilClear(v.id, historyId, onProgress);
+      onProgress({ kind: 'accountStep', accountId: id, step: 'backingUp' });
       await this.delay(550);
-      onProgress({ kind: 'accountStep', accountId: id, step: 'puttingBack' });
+      onProgress({ kind: 'accountStep', accountId: id, step: 'bringingBack' });
       await this.delay(600);
       onProgress({ kind: 'accountStep', accountId: id, step: 'checking' });
       await this.delay(400);
@@ -565,33 +648,32 @@ export class MockBackend implements Backend {
     v.changedThings = snap.changedThings;
     v.question = snap.question;
     v.settingsReset = snap.settingsReset;
-    const historyId2 = this.addHistory(v.id, 'bringBack', h.accountIds, h.things, before);
+    const newId = this.addHistory(v.id, 'bringBack', h.accountIds, h.things, before, undefined, h.id);
+    h.undoneBy = newId;
+    h.undoable = false;
     const notes: FinishNote[] =
-      h.kind === 'update' && h.things.includes('keybinds') && h.accountIds.length
-        ? [{ kind: 'keybindsBroughtBack', accountId: h.accountIds[h.accountIds.length - 1] }]
-        : [];
+      h.kind === 'update' && h.things.includes('keybinds') && h.accountIds.length ? [{ kind: 'keybindsBroughtBack', accountId: h.accountIds[h.accountIds.length - 1] }] : [];
     onProgress({ kind: 'finished', done: h.accountIds.length, failed: 0 });
-    return { historyId: historyId2, done: h.accountIds.length, failed: [], notes };
+    return { historyId: newId, done: h.accountIds.length, failed: [], notes, nextVersion: null };
   }
 
   async backupEverything({ versionId }: { versionId: string }) {
     await this.delay(1600);
     const bytes = Math.round(1.3 * 1024 ** 3);
-    const id = this.nextId('h');
     this.historyList.unshift({
-      id,
+      id: this.nextId('h'),
       versionId,
       when: new Date().toISOString(),
       kind: 'backup',
-      count: 0,
+      accountIds: [],
       things: [],
       undoable: false,
       backup: { kind: 'ok' },
       restorePointBytes: bytes,
-      accountIds: [],
+      savedTo: 'D:\\WoW backups',
       snapshot: null,
     });
-    return { path: 'chosen by the user', bytes };
+    return { path: 'D:\\WoW backups', bytes };
   }
 
   async getSettings() {
@@ -601,15 +683,13 @@ export class MockBackend implements Backend {
   async setSettings(next: Settings) {
     const wasOld = this.settings.includeOldAccounts;
     this.settings = clone(next);
-    if (next.includeOldAccounts !== wasOld) {
+    if (next.includeOldAccounts && !wasOld) {
       for (const v of this.w.versions) {
         for (const a of v.accounts) {
-          if (next.includeOldAccounts && a.reason === 'notPlayedForAYear') {
+          if (a.reason === 'notPlayedForAYear') {
             a.include = true;
             a.reason = null;
-            a.conditions = a.shared.length ? [] : ['notShared'];
-          } else if (!next.includeOldAccounts && !a.include && a.shared.length === 0 && a.lastPlayed) {
-            // nothing to undo: accounts only become included when the setting is on
+            a.conditions = a.uses.length ? [] : ['notLinked'];
           }
         }
       }
@@ -626,17 +706,28 @@ export class MockBackend implements Backend {
       a.isNew = false;
       if (req.include) {
         a.reason = null;
-        a.conditions = a.shared.length ? [] : ['notShared'];
+        a.conditions = a.uses.length ? a.conditions.filter((c) => c !== 'notLinked') : ['notLinked'];
       } else {
         a.reason = 'turnedOff';
-        a.conditions = [];
+        a.conditions = a.conditions.filter((c) => c === 'broken' ? false : c !== 'notLinked');
       }
       if (!req.include && v.question?.accountId === a.id) v.question = null;
     }
   }
 
   async dismissQuestion({ versionId }: { versionId: string }) {
-    this.version(versionId).question = null;
+    const v = this.version(versionId);
+    const q = v.question;
+    v.question = null;
+    if (q?.question === 'playedWhileUnlinked' || q?.question === 'unpluggedDrive' || q?.question === 'linkBroke') return;
+    if (q) {
+      const a = this.account(v, q.accountId);
+      a.include = false;
+    }
+  }
+
+  async dismissFoundLinked({ versionId }: { versionId: string }) {
+    this.version(versionId).foundLinkedNote = false;
   }
 
   async pickFolder() {
@@ -649,12 +740,12 @@ export class MockBackend implements Backend {
   }
 
   async openRestorePoint() {}
+  async revealVersionFolder() {}
+  async openSystemSettings() {}
 
   async copyReport() {
     const lines = ['Linkstone report', `Scenario: ${this.scenario}`];
-    for (const v of this.w.versions) {
-      lines.push(`${v.code}: ${v.accounts.length} accounts, main ${v.mainId ?? 'none'}, card ${this.card(v).kind}`);
-    }
+    for (const v of this.w.versions) lines.push(`${v.code}: ${v.accounts.length} accounts, main ${v.mainId ? 'set' : 'none'}, card ${this.card(v).kind}`);
     return lines.join('\n');
   }
 
@@ -662,5 +753,4 @@ export class MockBackend implements Backend {
     this.settings.tellMeAfterUpdate = on;
     this.settings.updateNoticeOffered = true;
   }
-
 }

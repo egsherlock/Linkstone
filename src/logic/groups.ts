@@ -1,21 +1,35 @@
-import type { AccountView } from '../api/types';
+import type { AccountView, LoginGroup } from '../api/types';
 import { t } from '../text/en';
 
-export interface AccountGroup {
+export interface LoginGroupOf<T> {
   key: string;
   title: string;
-  accounts: AccountView[];
+  items: T[];
 }
 
-/** Accounts grouped by Battle.net login: yours first, then each other login, then old login names. */
-export function groupAccounts(accounts: AccountView[]): AccountGroup[] {
-  const groups = new Map<string, AccountGroup>();
-  const order = (key: string) => (key === 'yours' ? 0 : key === 'legacy' ? 1e6 : Number(key.slice(6)));
-  for (const a of accounts) {
-    const key = a.group.kind === 'other' ? `other-${a.group.n}` : a.group.kind;
-    const title = a.group.kind === 'yours' ? t.groupYours : a.group.kind === 'legacy' ? t.groupLegacy : t.groupOther;
-    if (!groups.has(key)) groups.set(key, { key, title, accounts: [] });
-    groups.get(key)!.accounts.push(a);
+const keyOf = (g: LoginGroup) => (g.kind === 'other' ? `other-${g.n}` : g.kind);
+const orderOf = (key: string) => (key === 'yours' ? 0 : key === 'legacy' ? 1e6 : Number(key.slice(6)));
+const titleOf = (g: LoginGroup) => (g.kind === 'yours' ? t.groupYours : g.kind === 'legacy' ? t.groupLegacy : t.groupOther);
+
+/**
+ * Items grouped by Battle.net login: this one first, then each other login,
+ * then older WoW logins (FLOW 6.4). Callers show headings only when there is
+ * more than one group. Order inside a group is kept.
+ */
+export function groupByLogin<T>(items: T[], loginOf: (x: T) => LoginGroup, yoursFirst?: string): LoginGroupOf<T>[] {
+  const groups = new Map<string, LoginGroupOf<T>>();
+  for (const x of items) {
+    const g = loginOf(x);
+    const key = keyOf(g);
+    if (!groups.has(key)) groups.set(key, { key, title: titleOf(g), items: [] });
+    groups.get(key)!.items.push(x);
   }
-  return [...groups.values()].sort((a, b) => order(a.key) - order(b.key));
+  const list = [...groups.values()].sort((a, b) => orderOf(a.key) - orderOf(b.key));
+  if (yoursFirst) {
+    const i = list.findIndex((g) => g.key === yoursFirst);
+    if (i > 0) list.unshift(...list.splice(i, 1));
+  }
+  return list;
 }
+
+export const groupAccounts = (accounts: AccountView[]) => groupByLogin(accounts, (a) => a.loginGroup);

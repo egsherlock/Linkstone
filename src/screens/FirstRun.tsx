@@ -1,44 +1,59 @@
-import { useEffect, useMemo, useState } from 'react';
-import { Check, ChevronDown, Info, ShieldCheck } from 'lucide-react';
-import type { AccountView, MainProposal, MainWarning, Plan, ShareSet, VersionCode, VersionDetail } from '../api/types';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { AnimatePresence, LayoutGroup, motion } from 'motion/react';
+import { CircleAlert, Info } from 'lucide-react';
+import type { AccountPlan, AccountView, Blocker, LinkSet, MainProposal, Plan, VersionDetail } from '../api/types';
 import { useApp } from '../state/app';
-import { FocusedLayout, ScreenTitle } from '../components/Layout';
-import { Button } from '../components/Button';
-import { Notice } from '../components/Notice';
+import { Footer, FooterNote, FocusedLayout, ScreenTitle, VersionEyebrow } from '../components/Layout';
+import { Button, TextButton } from '../components/Button';
 import { Switch } from '../components/Switch';
-import { VersionIcon, VersionName } from '../components/VersionIcon';
-import { AccountIds, AccountText } from '../components/AccountText';
-import { StatusLabel } from '../components/Status';
-import { accountMeta, displayName } from '../logic/format';
-import { losesLine, sharedLine, thingOrder } from '../logic/loses';
-import { groupAccounts } from '../logic/groups';
-import { versionInfo, versionLabel } from '../logic/versions';
-import { t, thingHint, thingLabel, thingName } from '../text/en';
-import type { Job } from './Working';
+import { Expander } from '../components/Expander';
+import { InlineNote } from '../components/Notice';
+import { AccountCard } from '../components/Account';
+import { SafePanel } from '../components/SafePanel';
+import { accountIsOld, compareAccountsByPlay, displayNames } from '../logic/accounts';
+import { losesLine, summaryLine, thingOrder } from '../logic/loses';
+import { groupByLogin } from '../logic/groups';
+import { labelOf } from '../logic/versions';
+import { reasonText, t, thingHint, thingLabel, thingName } from '../text/en';
+import { stepVariants, tr } from '../ui/motion';
+import type { Job } from './jobs';
 
-export type FirstRunStep = 'main' | 'pick' | 'review' | 'change';
+export type FirstRunStep = 'pick' | 'review' | 'change';
 
+/**
+ * First open: "Which account is your main?", then "Here's what will change",
+ * then the run (FLOW section 6). Also reached from Home ("Link accounts",
+ * "Link again", "Choose one main") and, for the review alone, from
+ * "Let Linkstone manage this" with `scope`.
+ */
 export function FirstRun({
   versionId,
-  laterVersions,
-  initialStep = 'main',
+  initialStep = 'pick',
+  scope,
+  takeOver,
+  notice,
   onStart,
-  onChangeMain,
+  onLater,
+  onCancel,
 }: {
   versionId: string;
-  laterVersions: VersionCode[];
   initialStep?: FirstRunStep;
+  /** Review only these accounts (and skip the pick step). */
+  scope?: string[];
+  takeOver?: string[];
+  /** A one-time notice at the top of the pick screen (an interrupted run, tidied). */
+  notice?: { text: string; onDismiss: () => void } | null;
   onStart: (job: Job) => void;
-  /** "Use WoW3 instead": runs Change main with that account. */
-  onChangeMain: (newMain: string) => void;
+  onLater: () => void;
+  /** With `scope`: leave the review without linking. */
+  onCancel?: () => void;
 }) {
   const { backend } = useApp();
   const [detail, setDetail] = useState<VersionDetail | null>(null);
   const [proposal, setProposal] = useState<MainProposal | null>(null);
   const [mainId, setMainId] = useState<string | null>(null);
-  const [step, setStep] = useState<'main' | 'pick' | 'review'>(initialStep === 'change' ? 'review' : initialStep);
-  const [warning, setWarning] = useState<MainWarning | null>(null);
-  const [acceptWarning, setAcceptWarning] = useState(false);
+  const [step, setStep] = useState<'pick' | 'review'>(initialStep === 'pick' && !scope ? 'pick' : 'review');
+  const [dir, setDir] = useState(1);
 
   useEffect(() => {
     let live = true;
@@ -46,158 +61,186 @@ export function FirstRun({
       if (!live) return;
       setDetail(d);
       setProposal(p);
-      setMainId(p.accountId);
-      if (p.warning === 'othersShareAnother' && initialStep === 'main') setWarning('othersShareAnother');
+      setMainId(d.main ?? p.accountId);
     });
     return () => {
       live = false;
     };
-  }, [backend, versionId, initialStep]);
+  }, [backend, versionId]);
 
-  if (!detail || !proposal || !mainId) return <FocusedLayout>{null}</FocusedLayout>;
-  const main = detail.accounts.find((a) => a.id === mainId)!;
-  const code = detail.version.code;
-
-  const confirmMain = async (id: string) => {
-    const w = await backend.checkMain({ versionId, accountId: id });
-    if (w && !acceptWarning) {
-      setWarning(w);
-      return;
-    }
-    setWarning(null);
-    setStep('review');
+  const go = (next: 'pick' | 'review') => {
+    setDir(next === 'review' ? 1 : -1);
+    setStep(next);
   };
 
-  if (step === 'review') {
-    return (
-      <Review
-        detail={detail}
-        mainId={mainId}
-        laterVersions={laterVersions}
-        openChange={initialStep === 'change'}
-        onBack={() => setStep('main')}
-        onShare={async (include, share, skipReadOnly) => {
-          await backend.setMain({ versionId, accountId: mainId, acceptWarning });
-          const plan = await backend.buildPlan({ versionId, kind: 'share', include, share, skipReadOnly });
-          onStart({ versionId, kind: 'share', plan, req: { versionId, kind: 'share', include, share, skipReadOnly } });
-        }}
-      />
-    );
-  }
-
-  const others = detail.accounts;
-  const alt = proposal.alternative ? detail.accounts.find((a) => a.id === proposal.alternative) : undefined;
-  const lowWarning = warning === 'noCharacters' || warning === 'littleAddonData';
-
-  const footer =
-    warning === 'othersShareAnother' && alt ? (
-      <>
-        <Button variant="primary" onClick={() => setWarning(null)}>
-          {t.keepMain(displayName(main))}
-        </Button>
-        <Button onClick={() => onChangeMain(alt.id)}>{t.useInstead(displayName(alt))}</Button>
-      </>
-    ) : lowWarning ? (
-      <>
-        <Button
-          variant="primary"
-          onClick={() => {
-            setWarning(null);
-            setStep('pick');
-          }}
-        >
-          {t.pickAnother}
-        </Button>
-        <Button
-          onClick={() => {
-            setAcceptWarning(true);
-            setWarning(null);
-            setStep('review');
-          }}
-        >
-          {t.useItAnyway}
-        </Button>
-      </>
-    ) : (
-      <>
-        <Button variant="primary" onClick={() => void confirmMain(mainId)}>
-          {t.yesContinue}
-        </Button>
-        {step === 'main' && <Button onClick={() => setStep('pick')}>{t.pickAnother}</Button>}
-      </>
-    );
+  if (!detail || !proposal || !mainId) return <FocusedLayout>{null}</FocusedLayout>;
 
   return (
-    <FocusedLayout footer={footer}>
-      <ScreenTitle>{t.isThisYourMain}</ScreenTitle>
-      {step === 'main' ? (
-        <MainCard account={main} code={code} />
-      ) : (
-        <div role="radiogroup" aria-label={t.pickAnother} className="mt-6 grid grid-cols-2 gap-3">
-          {others.map((a) => (
-            <PickCard
-              key={a.id}
-              account={a}
-              selected={a.id === mainId}
-              onSelect={() => {
-                setMainId(a.id);
-                setWarning(null);
-                setAcceptWarning(false);
-              }}
-            />
+    <AnimatePresence mode="popLayout" custom={dir} initial={false}>
+      <motion.div
+        key={step}
+        custom={dir}
+        variants={stepVariants}
+        initial="enter"
+        animate="center"
+        exit="exit"
+        className="h-full"
+      >
+        {step === 'pick' ? (
+          <Pick
+            detail={detail}
+            proposal={proposal}
+            picked={mainId}
+            onPick={setMainId}
+            notice={notice ?? null}
+            onContinue={() => go('review')}
+            onLater={async () => {
+              await backend.putOffFirstRun({ versionId });
+              onLater();
+            }}
+          />
+        ) : (
+          <Review
+            detail={detail}
+            mainId={mainId}
+            scope={scope}
+            takeOver={takeOver}
+            openChange={initialStep === 'change'}
+            onBack={scope ? (onCancel ?? onLater) : () => go('pick')}
+            backLabel={scope ? t.cancel : t.back}
+            onStart={onStart}
+          />
+        )}
+      </motion.div>
+    </AnimatePresence>
+  );
+}
+
+// ------------------------------------------------------------------ pick
+
+function Pick({
+  detail,
+  proposal,
+  picked,
+  onPick,
+  notice,
+  onContinue,
+  onLater,
+}: {
+  detail: VersionDetail;
+  proposal: MainProposal;
+  picked: string;
+  onPick: (id: string) => void;
+  notice: { text: string; onDismiss: () => void } | null;
+  onContinue: () => void;
+  onLater: () => void;
+}) {
+  const { now } = useApp();
+  const [safe, setSafe] = useState(false);
+  const names = useMemo(() => displayNames(detail.accounts), [detail.accounts]);
+  const nameOf = useCallback((id: string) => names.get(id) ?? id, [names]);
+  const n = now();
+  const sorted = useMemo(() => [...detail.accounts].sort(compareAccountsByPlay), [detail.accounts]);
+  const isOldAcc = (a: AccountView) => accountIsOld(a, n) && a.id !== proposal.accountId;
+  const current = sorted.filter((a) => !isOldAcc(a));
+  const old = sorted.filter(isOldAcc);
+  const pick = detail.accounts.find((a) => a.id === picked)!;
+  const suggestionGroup = detail.accounts.find((a) => a.id === proposal.accountId)?.loginGroup;
+  const firstKey = suggestionGroup ? (suggestionGroup.kind === 'other' ? `other-${suggestionGroup.n}` : suggestionGroup.kind) : undefined;
+
+  // The one note under the list, which follows the pick (FLOW 6.4).
+  const richest = detail.accounts.filter((a) => a.addonDataSize === 'normal').sort((a, b) => b.characterCount - a.characterCount)[0];
+  let note: { tone: 'info' | 'warn'; text: string } | null = null;
+  let anyway = false;
+  if (pick.characterCount === 0 && pick.addonDataSize !== 'normal') {
+    note = { tone: 'warn', text: t.noteNoCharacters(nameOf(pick.id)) };
+    anyway = true;
+  } else if (pick.addonDataSize !== 'normal' && richest && richest.id !== pick.id) {
+    note = { tone: 'warn', text: t.noteFewerSettings(nameOf(pick.id), nameOf(richest.id)) };
+    anyway = true;
+  } else if (pick.loginGroup.kind !== 'yours') {
+    note = { tone: 'warn', text: t.noteOtherLogin(nameOf(pick.id)) };
+  } else if (proposal.twoMains) {
+    note = { tone: 'info', text: t.noteTwoMains(nameOf(proposal.twoMains[0]), nameOf(proposal.twoMains[1])) };
+  } else if (proposal.linkedTo) {
+    note = {
+      tone: 'info',
+      text: pick.id === proposal.linkedTo ? t.noteAlreadyLinked(nameOf(proposal.linkedTo)) : t.noteAlreadyLinkedPickOther(nameOf(proposal.linkedTo), nameOf(pick.id)),
+    };
+  }
+
+  const radios = (list: AccountView[]) => {
+    const groups = groupByLogin(list, (a) => a.loginGroup, firstKey);
+    return groups.map((g) => (
+      <div key={g.key} className="mt-4 first:mt-0">
+        {groups.length > 1 && <h2 className="mb-2 text-[13px] font-semibold text-ink-2">{g.title}</h2>}
+        <div className="flex flex-col gap-2">
+          {g.items.map((a, i) => (
+            <PickCard key={a.id} account={a} name={nameOf(a.id)} selected={a.id === picked} onSelect={() => onPick(a.id)} index={i} />
           ))}
         </div>
+      </div>
+    ));
+  };
+
+  return (
+    <FocusedLayout
+      footer={
+        <Footer
+          left={
+            <Button variant="quiet" className="-ml-3" onClick={onLater}>
+              {t.doThisLater}
+            </Button>
+          }
+          main={
+            <Button variant="primary" main onClick={onContinue}>
+              {anyway ? t.useAnyway(nameOf(pick.id)) : t.continue}
+            </Button>
+          }
+        />
+      }
+    >
+      {notice && (
+        <div className="rise-in mb-5 flex items-center gap-3 rounded-[var(--radius-card)] border border-line-strong bg-raised px-4 py-2.5 text-[14px]">
+          <Info size={16} className="shrink-0 text-ink-2" aria-hidden="true" />
+          <span className="min-w-0 flex-1">{notice.text}</span>
+          <Button size="sm" variant="quiet" onClick={notice.onDismiss}>
+            {t.gotIt}
+          </Button>
+        </div>
       )}
-      {lowWarning && (
-        <Notice tone="warn" className="rise-in mt-4" live>
-          {t.mainWarning}
-        </Notice>
-      )}
-      {warning === 'othersShareAnother' && (
-        <Notice tone="info" className="rise-in mt-4" live>
-          {t.alreadyShareMain(displayName(main))}
-        </Notice>
-      )}
+      <VersionEyebrow code={detail.version.code} label={labelOf(detail.version)} />
+      <ScreenTitle>{t.whichMain}</ScreenTitle>
+      <p className="mt-2 max-w-[60ch] text-[15px] leading-relaxed text-ink-2">{t.whichMainIntro}</p>
+      <p className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px] text-ink-2">
+        <span>{t.safetyLine}</span>
+        <TextButton onClick={() => setSafe(true)}>{t.isItSafe}</TextButton>
+      </p>
+
+      <div role="radiogroup" aria-label={t.whichMain} className="mt-6">
+        {radios(current)}
+        {old.length > 0 && (
+          <Expander className="mt-3" label={t.moreOldAccounts(old.length)} labelClass="text-[13px] text-ink-2">
+            <div className="pt-2">{radios(old)}</div>
+          </Expander>
+        )}
+      </div>
+      {/* The note follows the pick and stays in view above the footer, however long the list (FLOW 6.4). */}
+      <div className="sticky bottom-0 -mx-6 mt-2 bg-gradient-to-t from-canvas from-70% to-transparent px-6 pt-5 pb-3">
+        <AnimatePresence mode="wait" initial={false}>
+          {note && (
+            <motion.div key={note.text} initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={tr.state}>
+              <InlineNote tone={note.tone}>{note.text}</InlineNote>
+            </motion.div>
+          )}
+        </AnimatePresence>
+      </div>
+      {safe && <SafePanel onClose={() => setSafe(false)} />}
     </FocusedLayout>
   );
 }
 
-function MainCard({ account, code }: { account: AccountView; code: VersionCode }) {
-  const { now } = useApp();
-  const v = versionInfo(code);
-  const more = account.characterCount - account.characters.length;
-  return (
-    <div className="rise-in mt-6 overflow-hidden rounded-[var(--radius-card)] border border-line bg-surface">
-      <div className="flex items-center gap-3 border-b border-line px-5 py-3.5">
-        <VersionIcon code={code} size={44} ring="var(--color-surface)" />
-        <div className="min-w-0">
-          <VersionName code={code} className="text-[16px] font-semibold text-ink" />
-          {v.subtitle && <div className="text-[13px] text-ink-2">{v.subtitle}</div>}
-        </div>
-      </div>
-      <div className="flex items-start justify-between gap-6 px-5 py-5">
-        <div className="min-w-0">
-          {account.characters.length ? (
-            <ul className="flex flex-col gap-0.5">
-              {account.characters.map((c, i) => (
-                <li key={c} className={i === 0 ? 'text-[20px] font-semibold text-ink' : 'text-[16px] text-ink'}>
-                  {c}
-                </li>
-              ))}
-              {more > 0 && <li className="text-[14px] text-ink-2">{t.andMore(more)}</li>}
-            </ul>
-          ) : (
-            <div className="text-[18px] font-semibold text-ink">{account.licenceName}</div>
-          )}
-          <p className="mt-3 text-[13px] text-ink-2">{accountMeta(account, now())}</p>
-        </div>
-        <AccountIds account={account} />
-      </div>
-    </div>
-  );
-}
-
-export function PickCard({ account, selected, onSelect }: { account: AccountView; selected: boolean; onSelect: () => void }) {
+function PickCard({ account, name, selected, onSelect, index }: { account: AccountView; name: string; selected: boolean; onSelect: () => void; index: number }) {
   const { now } = useApp();
   return (
     <button
@@ -208,286 +251,346 @@ export function PickCard({ account, selected, onSelect }: { account: AccountView
       onKeyDown={(e) => {
         if (!['ArrowDown', 'ArrowRight', 'ArrowUp', 'ArrowLeft'].includes(e.key)) return;
         e.preventDefault();
-        const radios = [...(e.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('[role=radio]') ?? [])];
-        const i = radios.indexOf(e.currentTarget);
-        const next = radios[(i + (e.key === 'ArrowDown' || e.key === 'ArrowRight' ? 1 : radios.length - 1)) % radios.length];
-        next.focus();
-        next.click();
+        const all = [...(e.currentTarget.closest('[role=radiogroup]')?.querySelectorAll<HTMLButtonElement>('[role=radio]') ?? [])].filter(
+          (b) => b.offsetParent !== null || b === e.currentTarget,
+        );
+        const i = all.indexOf(e.currentTarget);
+        const next = all[(i + (e.key === 'ArrowDown' || e.key === 'ArrowRight' ? 1 : all.length - 1)) % all.length];
+        next?.focus();
+        next?.click();
       }}
       tabIndex={selected ? 0 : -1}
-      className={`relative flex min-h-[92px] flex-col items-start gap-2 rounded-[var(--radius-card)] border px-4 py-3.5 text-left transition-colors duration-150 ${
-        selected ? 'border-gold bg-raised' : 'border-line bg-surface hover:border-line-strong hover:bg-hover'
+      style={{ animationDelay: `${Math.min(index, 5) * 40}ms` }}
+      className={`group press w-full rounded-[var(--radius-card)] border px-4 py-3 text-left [&:active:not(:disabled)]:scale-[0.99] ${
+        selected ? 'border-accent bg-raised' : 'border-line bg-surface hover:border-line-strong hover:bg-hover'
       }`}
     >
-      <span className="flex w-full items-start justify-between gap-3">
-        <AccountText account={account} now={now()} />
-        <span
-          className={`mt-0.5 flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-full border ${
-            selected ? 'border-gold bg-gold text-on-gold' : 'border-line-strong'
-          }`}
-        >
-          {selected && <Check size={12} strokeWidth={3} />}
-        </span>
-      </span>
-      <span className="text-2xs text-ink-3">
-        <span className="font-medium text-ink-2">{account.licenceName}</span>
-        <span className="mx-1.5">·</span>
-        {account.folder}
-      </span>
+      <AccountCard
+        account={account}
+        name={name}
+        now={now()}
+        lead={
+          <span
+            aria-hidden="true"
+            className={`mt-[3px] flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-full border transition-colors duration-150 ${
+              selected ? 'border-accent' : 'border-line-hover'
+            }`}
+          >
+            <span className={`h-2.5 w-2.5 rounded-full bg-accent transition-[opacity,transform] duration-200 ${selected ? 'scale-100 opacity-100' : 'scale-60 opacity-0'}`} />
+          </span>
+        }
+      />
     </button>
   );
 }
 
+// ------------------------------------------------------------------ review
+
+const blockerLine = (b: Blocker, version: string): string | null => {
+  switch (b.kind) {
+    case 'gameRunning':
+      return t.gameOpenLine(version);
+    case 'battleNetUpdating':
+      return t.battleNetLine(version);
+    case 'unsupportedDrive':
+      return t.lookOnly('unsupportedDrive', version, [], {});
+    case 'cloudFolder':
+      return t.lookOnly('cloudFolder', version, [], {});
+    case 'movedByAnotherTool':
+    case 'restorePointsMoved':
+    case 'otherWindowsUser':
+    case 'otherWindow':
+      return t.lookOnly(b.kind, version, [], {});
+    case 'notEnoughSpace':
+      return null;
+  }
+};
+
 function Review({
   detail,
   mainId,
-  laterVersions,
+  scope,
+  takeOver,
   openChange,
   onBack,
-  onShare,
+  backLabel,
+  onStart,
 }: {
   detail: VersionDetail;
   mainId: string;
-  laterVersions: VersionCode[];
+  scope?: string[];
+  takeOver?: string[];
   openChange: boolean;
   onBack: () => void;
-  onShare: (include: string[], share: ShareSet, skipReadOnly: string[]) => Promise<void>;
+  backLabel: string;
+  onStart: (job: Job) => void;
 }) {
-  const { backend, settings, now } = useApp();
-  const [share, setShare] = useState<ShareSet>(settings.share);
-  const [changing, setChanging] = useState(openChange);
-  const others = useMemo(() => detail.accounts.filter((a) => a.id !== mainId), [detail, mainId]);
-  const [include, setInclude] = useState<Record<string, boolean>>(() =>
-    Object.fromEntries(others.map((a) => [a.id, a.include])),
-  );
+  const { backend, settings } = useApp();
+  const [link, setLink] = useState<LinkSet>(settings.link);
   const [plan, setPlan] = useState<Plan | null>(null);
+  const [include, setInclude] = useState<Record<string, boolean>>({});
   const [answers, setAnswers] = useState<Record<string, 'replace' | 'skip'>>({});
+  const [blockers, setBlockers] = useState<Blocker[]>([]);
   const [busy, setBusy] = useState(false);
-  const main = detail.accounts.find((a) => a.id === mainId)!;
-  const code = detail.version.code;
+  const [showChange, setShowChange] = useState(openChange);
+  const questionRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const names = useMemo(() => displayNames(detail.accounts), [detail.accounts]);
+  const nameOf = (id: string) => names.get(id) ?? id;
+  const version = labelOf(detail.version);
+  const others = useMemo(
+    () => detail.accounts.filter((a) => a.id !== mainId && (!scope || scope.includes(a.id))),
+    [detail.accounts, mainId, scope],
+  );
 
   useEffect(() => {
     let live = true;
     void backend
-      .buildPlan({ versionId: detail.version.id, kind: 'share', include: others.map((a) => a.id), share: settings.share, newMain: mainId })
-      .then((p) => live && setPlan(p));
+      .buildPlan({ versionId: detail.version.id, kind: 'link', include: others.map((a) => a.id), link: settings.link, main: mainId, takeOver })
+      .then((p) => {
+        if (!live) return;
+        setPlan(p);
+        setInclude(Object.fromEntries(others.map((a) => [a.id, scope ? true : p.accounts.find((x) => x.accountId === a.id)?.leftOutReason === null])));
+        setBlockers(p.blockers);
+      });
     return () => {
       live = false;
     };
-  }, [backend, detail, others, mainId, settings.share]);
+  }, [backend, detail.version.id, others, settings.link, mainId, takeOver, scope]);
 
-  const notesFor = (id: string) => plan?.accounts.find((a) => a.accountId === id)?.notes ?? [];
-  const unanswered = others.some(
-    (a) => include[a.id] && notesFor(a.id).some((n) => n.kind === 'readOnly') && !answers[a.id],
+  // The game may be opened or closed while the review is shown.
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      void backend.blockers({ versionId: detail.version.id }).then((b) =>
+        setBlockers((old) => [...old.filter((x) => x.kind !== 'gameRunning' && x.kind !== 'battleNetUpdating'), ...b]),
+      );
+    }, 2000);
+    return () => window.clearInterval(id);
+  }, [backend, detail.version.id]);
+
+  if (!plan) return <FocusedLayout>{null}</FocusedLayout>;
+  const planOf = (id: string): AccountPlan | undefined => plan.accounts.find((a) => a.accountId === id);
+  const on = others.filter((a) => include[a.id]);
+  const offList = others.filter((a) => !include[a.id]);
+  const unanswered = on.find((a) => planOf(a.id)?.notes.some((n) => n.kind === 'readOnly') && !answers[a.id]);
+  const nothingOn = !thingOrder.some((x) => link[x]);
+  const hard = blockers.filter((b) => b.kind !== 'gameRunning' && b.kind !== 'battleNetUpdating');
+  const soft = blockers.filter((b) => b.kind === 'gameRunning' || b.kind === 'battleNetUpdating');
+  const disabledWhy = hard.length
+    ? t.cantLinkHere
+    : unanswered
+      ? t.answerFirst(nameOf(unanswered.id))
+      : on.length === 0
+        ? t.turnOnOne
+        : nothingOn
+          ? t.nothingToLink
+          : null;
+
+  const start = async () => {
+    if (disabledWhy) {
+      if (unanswered) questionRefs.current[unanswered.id]?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      return;
+    }
+    setBusy(true);
+    const req = {
+      versionId: detail.version.id,
+      kind: 'link' as const,
+      include: on.map((a) => a.id),
+      link,
+      main: mainId,
+      skipReadOnly: Object.entries(answers)
+        .filter(([, v]) => v === 'skip')
+        .map(([k]) => k),
+      takeOver,
+    };
+    const final = await backend.buildPlan(req);
+    onStart({ versionId: detail.version.id, kind: 'link', plan: final, req, firstRun: !scope });
+  };
+
+  const row = (a: AccountView) => (
+    <ReviewRow
+      key={a.id}
+      account={a}
+      name={nameOf(a.id)}
+      plan={planOf(a.id)}
+      on={!!include[a.id]}
+      link={link}
+      onToggle={(v) => setInclude((s) => ({ ...s, [a.id]: v }))}
+      answer={answers[a.id]}
+      onAnswer={(v) => setAnswers((s) => ({ ...s, [a.id]: v }))}
+      questionRef={(el) => {
+        questionRefs.current[a.id] = el;
+      }}
+    />
   );
-  const groups = groupAccounts([main, ...others]);
-  const nothingOn = !thingOrder.some((x) => share[x]);
-  const noneIncluded = !others.some((a) => include[a.id]);
 
   return (
     <FocusedLayout
       footer={
-        <>
-          <Button
-            variant="primary"
-            busy={busy}
-            disabled={unanswered || nothingOn || noneIncluded}
-            onClick={async () => {
-              setBusy(true);
-              await onShare(
-                others.filter((a) => include[a.id]).map((a) => a.id),
-                share,
-                Object.entries(answers).filter(([, v]) => v === 'skip').map(([k]) => k),
-              );
-            }}
-          >
-            {t.shareNow}
-          </Button>
-          <Button onClick={onBack}>{t.back}</Button>
-          <p className="ml-auto flex max-w-[300px] items-start gap-2 text-2xs leading-snug text-ink-2">
-            {unanswered ? (
-              <Info size={15} className="mt-px shrink-0 text-warn" aria-hidden="true" />
+        <Footer
+          onEscape={onBack}
+          left={
+            disabledWhy ? (
+              <FooterNote tone="answer">{disabledWhy}</FooterNote>
             ) : (
-              <ShieldCheck size={15} className="mt-px shrink-0 text-ok" aria-hidden="true" />
-            )}
-            {unanswered ? t.answerFirst : t.backedUpFirst}
-          </p>
-        </>
+              <FooterNote tone="safe">{t.footerBackedUp}</FooterNote>
+            )
+          }
+          companion={<Button onClick={onBack}>{backLabel}</Button>}
+          main={
+            <Button variant="primary" main busy={busy} aria-disabled={!!disabledWhy} className={disabledWhy ? '!bg-raised !text-ink-3 !cursor-not-allowed' : ''} onClick={() => void start()}>
+              {t.linkNow}
+            </Button>
+          }
+        />
       }
     >
-      <div className="mb-3 flex items-center gap-2.5 text-[14px] text-ink-2">
-        <VersionIcon code={code} size={32} />
-        <VersionName code={code} />
-      </div>
-      <ScreenTitle>{t.whatWillHappen}</ScreenTitle>
-
-      <div className="mt-5 rounded-[var(--radius-card)] border border-line bg-surface">
-        <div className="flex items-center justify-between gap-4 px-4 py-3">
-          <p className="text-[14px] text-ink">{sharedLine(share)}</p>
-          <Button
-            variant="quiet"
-            size="sm"
-            aria-expanded={changing}
-            onClick={() => setChanging((c) => !c)}
-            icon={<ChevronDown size={14} className={`transition-transform duration-150 ${changing ? 'rotate-180' : ''}`} />}
-          >
-            {t.change}
-          </Button>
-        </div>
-        {changing && (
-          <div className="fade-in grid grid-cols-2 gap-x-8 gap-y-3 border-t border-line px-4 py-4">
+      <VersionEyebrow code={detail.version.code} label={version} />
+      <ScreenTitle>{t.reviewTitle}</ScreenTitle>
+      <p className="mt-2 max-w-[62ch] text-[15px] leading-relaxed text-ink-2">
+        <span className="text-ink">{summaryLine(on.length, nameOf(mainId), link)}</span>{' '}
+        <TextButton aria-expanded={showChange} onClick={() => setShowChange((s) => !s)}>
+          {t.change}
+        </TextButton>
+      </p>
+      <div className="reveal" data-open={showChange} inert={!showChange}>
+        <div>
+          <div className="mt-4 grid grid-cols-2 gap-x-8 gap-y-3 rounded-[var(--radius-card)] border border-line bg-surface px-4 py-4">
             {thingOrder.map((thing) => (
-              <Switch
-                key={thing}
-                label={thingLabel[thing]}
-                hint={thingHint[thing]}
-                checked={share[thing]}
-                onChange={(on) => setShare((s) => ({ ...s, [thing]: on }))}
-              />
+              <Switch key={thing} label={thingLabel[thing]} hint={thingHint[thing]} checked={link[thing]} onChange={(v) => setLink((s) => ({ ...s, [thing]: v }))} />
             ))}
           </div>
-        )}
+        </div>
       </div>
 
-      <div className="mt-4 overflow-hidden rounded-[var(--radius-card)] border border-line">
-        {groups.map((g, gi) => (
-          <div key={g.key}>
-            {groups.length > 1 && (
-              <div
-                className={`bg-canvas px-4 pt-2.5 pb-1.5 text-2xs font-semibold tracking-[0.02em] text-ink-3 ${gi > 0 ? 'border-t border-line' : ''}`}
-              >
-                {g.title}
-              </div>
-            )}
-            {g.accounts.map((a) => a.id === mainId ? (
-              <div key={a.id} className={`flex items-center gap-4 bg-surface px-4 py-3 ${groups.length > 1 ? 'border-t border-line' : ''}`}>
-                <div className="min-w-0 flex-1">
-                  <AccountText account={a} now={now()} />
-                </div>
-                <span className="flex shrink-0 items-center gap-5">
-                  <AccountIds account={a} />
-                  <span className="flex w-[52px] justify-center">
-                    <StatusLabel status="main" />
-                  </span>
-                </span>
-              </div>
-            ) : (
-              <ReviewRow
-                key={a.id}
-                account={a}
-                share={share}
-                included={include[a.id]}
-                onInclude={(on) => setInclude((s) => ({ ...s, [a.id]: on }))}
-                notes={notesFor(a.id)}
-                answer={answers[a.id]}
-                onAnswer={(v) => setAnswers((s) => ({ ...s, [a.id]: v }))}
-              />
+      {[...hard, ...soft].map((b) => {
+        const text = blockerLine(b, version);
+        return text ? (
+          <InlineNote key={b.kind} tone="warn" className="rise-in mt-4">
+            {text}
+          </InlineNote>
+        ) : null;
+      })}
+
+      <LayoutGroup>
+        <ul className="mt-5 flex flex-col gap-2">
+          <AnimatePresence initial={false}>
+            {on.map((a) => (
+              <motion.li key={a.id} layout="position" layoutId={`review-${a.id}`} transition={tr.move}>
+                {row(a)}
+              </motion.li>
             ))}
-          </div>
-        ))}
-      </div>
-
-      {laterVersions.length > 0 && (
-        <ul className="mt-6 flex flex-col gap-2 border-t border-line pt-4">
-          {laterVersions.map((c) => (
-            <li key={c} className="flex items-center gap-2.5 text-[13px] text-ink-2">
-              <VersionIcon code={c} size={24} />
-              {t.setUpLater(versionLabel(c))}
-            </li>
-          ))}
+          </AnimatePresence>
         </ul>
-      )}
+        {offList.length > 0 && (
+          <motion.div layout="position" transition={tr.move} className="mt-5">
+            <Expander label={t.notLinking(offList.length)} defaultOpen={offList.length <= 3}>
+              <ul className="flex flex-col gap-2 pt-2">
+                {offList.map((a) => (
+                  <motion.li key={a.id} layout="position" layoutId={`review-${a.id}`} transition={tr.move}>
+                    {row(a)}
+                  </motion.li>
+                ))}
+              </ul>
+            </Expander>
+          </motion.div>
+        )}
+      </LayoutGroup>
     </FocusedLayout>
   );
 }
 
 function ReviewRow({
   account,
-  share,
-  included,
-  onInclude,
-  notes,
+  name,
+  plan,
+  on,
+  link,
+  onToggle,
   answer,
   onAnswer,
+  questionRef,
 }: {
   account: AccountView;
-  share: ShareSet;
-  included: boolean;
-  onInclude: (on: boolean) => void;
-  notes: Plan['accounts'][number]['notes'];
+  name: string;
+  plan?: AccountPlan;
+  on: boolean;
+  link: LinkSet;
+  onToggle: (on: boolean) => void;
   answer?: 'replace' | 'skip';
   onAnswer: (v: 'replace' | 'skip') => void;
+  questionRef: (el: HTMLDivElement | null) => void;
 }) {
   const { now } = useApp();
-  const name = displayName(account);
-  const already = notes.some((n) => n.kind === 'alreadyShared');
-  const lose = already ? t.alreadyShared : losesLine(account.ownThings, share);
+  const notes = plan?.notes ?? [];
+  const lines: ReactNode[] = [];
+  if (on) {
+    if (plan?.alreadyLinked) lines.push(<p key="al" className="text-ink-2">{t.alreadyLinked}</p>);
+    const loses = plan ? losesLine(plan.loses, link) : t.losesNothing;
+    if (!(plan?.alreadyLinked && loses === t.losesNothing)) lines.push(<p key="lo" className="text-ink-2">{loses}</p>);
+    for (const n of notes) {
+      if (n.kind === 'unexpectedFile') lines.push(<Warn key="uf">{t.unexpectedFile(name)}</Warn>);
+      if (n.kind === 'changedMoreRecently') lines.push(<Warn key={`cm${n.thing}`}>{t.changedMoreRecently(name, thingName[n.thing])}</Warn>);
+      if (n.kind === 'differentLogin') lines.push(<Warn key="dl">{t.differentLoginRow}</Warn>);
+      if (n.kind === 'takesOverOtherTool') lines.push(<p key="to" className="text-ink-2">{t.takesOverOtherTool}</p>);
+    }
+  } else if (plan?.leftOutReason || !on) {
+    lines.push(
+      <p key="why" className="text-ink-3">
+        {reasonText[plan?.leftOutReason ?? 'turnedOff']}
+      </p>,
+    );
+  }
+  const readOnly = on ? notes.find((n) => n.kind === 'readOnly') : undefined;
   return (
-    <div className="flex items-start gap-4 border-t border-line bg-surface px-4 py-3">
-      <div className={`min-w-0 flex-1 ${included ? '' : 'opacity-60'}`}>
-        <AccountText account={account} now={now()} />
-        {included ? (
-          <p className="mt-1 text-[13px] text-ink-2">{lose}</p>
-        ) : (
-          <div className="mt-1">
-            <StatusLabel status="notIncluded" align="left" />
-          </div>
-        )}
-        {notes.map((n, i) => {
-          if (n.kind === 'alreadyShared' || n.kind === 'ownAddonSettings') return null;
-          if (n.kind === 'differentLogin')
-            return (
-              <p key={i} className="mt-1 text-[13px] text-warn-ink">
-                {t.differentLogin}
-              </p>
-            );
-          if (!included) return null;
-          if (n.kind === 'strayFile')
-            return (
-              <p key={i} className="mt-1 text-[13px] text-ink-2">
-                {t.strayFile(name)}
-              </p>
-            );
-          if (n.kind === 'changedMoreRecently')
-            return (
-              <p key={i} className="mt-1 text-[13px] text-warn-ink">
-                {t.changedMoreRecently(name, thingName[n.thing])}
-              </p>
-            );
-          return (
-            <div key={i} className="mt-2 rounded-lg border border-warn/40 bg-warn/8 px-3 py-2.5">
-              <p className="text-[13px] text-ink">{t.readOnly(name, thingName[n.thing])}</p>
-              {answer ? (
-                <p className="mt-1.5 flex items-center gap-2 text-[13px] text-ink-2">
-                  <Check size={14} className="text-ok" aria-hidden="true" />
-                  {answer === 'replace' ? t.willReplace : t.willSkip}
-                  <button type="button" className="ml-1 text-ink-2 underline underline-offset-2 hover:text-ink" onClick={() => onAnswer(answer === 'replace' ? 'skip' : 'replace')}>
-                    {answer === 'replace' ? t.skip : t.replaceIt}
-                  </button>
-                </p>
-              ) : (
-                <div className="mt-2 flex gap-2">
-                  <Button size="sm" onClick={() => onAnswer('replace')}>
-                    {t.replaceIt}
-                  </Button>
-                  <Button size="sm" variant="quiet" onClick={() => onAnswer('skip')}>
-                    {t.skip}
-                  </Button>
-                </div>
-              )}
-            </div>
-          );
-        })}
+    <div className={`rounded-[var(--radius-card)] border px-4 py-3 transition-colors duration-200 ${on ? 'border-line bg-surface' : 'border-line/70 bg-transparent'}`}>
+      <div className="flex gap-5">
+        <div className={`min-w-0 flex-1 ${on ? '' : 'opacity-75'}`}>
+          <AccountCard
+            account={account}
+            name={name}
+            now={now()}
+            under={lines.length > 0 && <div className="mt-2 flex flex-col gap-1 text-[13px] leading-snug">{lines}</div>}
+          />
+        </div>
+        <label className="flex h-6 shrink-0 cursor-pointer items-center gap-2.5 text-[13px] text-ink-2">
+          {t.linkToggle}
+          <Switch hideLabel label={`${t.linkToggle} ${name}`} checked={on} onChange={onToggle} />
+        </label>
       </div>
-      <span className="flex shrink-0 items-center gap-5 pt-0.5">
-        <AccountIds account={account} />
-        <span className="flex w-[52px] flex-col items-center gap-1">
-          <Switch hideLabel label={`${t.include} ${name}`} checked={included} onChange={onInclude} />
-          <span aria-hidden="true" className="text-2xs leading-none text-ink-3">
-            {t.include}
-          </span>
-        </span>
-      </span>
+      {readOnly && readOnly.kind === 'readOnly' && (
+        <div ref={questionRef} className="mt-3 flex items-center gap-4 border-t border-line pt-3">
+          <p className="flex min-w-0 flex-1 items-start gap-2.5 text-[13px] leading-snug text-ink">
+            <CircleAlert size={16} className="mt-px shrink-0 text-warn" aria-hidden="true" />
+            {answer ? (
+              <span>
+                {answer === 'replace' ? t.willReplace : t.willSkip}{' '}
+                <TextButton onClick={() => onAnswer(answer === 'replace' ? 'skip' : 'replace')}>{t.change}</TextButton>
+              </span>
+            ) : (
+              <span>{t.readOnly(name, thingName[readOnly.thing])}</span>
+            )}
+          </p>
+          {!answer && (
+            <span className="flex shrink-0 gap-2">
+              <Button size="sm" onClick={() => onAnswer('skip')}>
+                {t.skip}
+              </Button>
+              <Button size="sm" onClick={() => onAnswer('replace')}>
+                {t.replaceIt}
+              </Button>
+            </span>
+          )}
+        </div>
+      )}
     </div>
+  );
+}
+
+function Warn({ children }: { children: ReactNode }) {
+  return (
+    <p className="flex items-start gap-2 text-ink">
+      <CircleAlert size={14} className="mt-[3px] shrink-0 text-warn" aria-hidden="true" />
+      <span>{children}</span>
+    </p>
   );
 }

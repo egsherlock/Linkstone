@@ -1,32 +1,42 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { MotionConfig } from 'motion/react';
 import { FolderSearch, RefreshCw } from 'lucide-react';
 import type { Backend } from './api/backend';
-import type { AppInfo, RecoveryReport, ScanResult, Settings, VersionDetail, VersionSummary } from './api/types';
+import type { AccountView, AppInfo, RecoveryReport, ScanResult, Settings, VersionDetail } from './api/types';
 import { AppContext, useApp, type AppCtx } from './state/app';
-import { FocusedLayout, ScreenTitle } from './components/Layout';
+import { Footer, FocusedLayout, ScreenTitle, VersionEyebrow } from './components/Layout';
+import { BigMark } from './components/AppMark';
 import { Button } from './components/Button';
-import { Notice } from './components/Notice';
+import { InlineNote } from './components/Notice';
 import { Spinner } from './components/Spinner';
+import { AccountRowText } from './components/Account';
 import { FirstRun, type FirstRunStep } from './screens/FirstRun';
-import { Working, type Job } from './screens/Working';
+import { Working } from './screens/Working';
 import { Shell, VersionPage, type Banner, type Section } from './screens/Home';
 import { HistoryPage } from './screens/History';
 import { SettingsPage } from './screens/Settings';
 import { ChangeMain } from './screens/ChangeMain';
-import { IconGallery } from './dev/IconGallery';
-import { cardView, type CardAction } from './logic/card';
-import { displayName } from './logic/format';
-import { versionLabel } from './logic/versions';
+import type { Job } from './screens/jobs';
+import { summaryCard, type CardAction } from './logic/card';
+import { firstRunVersion, playable } from './logic/firstRun';
+import { displayNames } from './logic/accounts';
+import { labelOf, railItems } from './logic/versions';
 import { setTextPlatform, t } from './text/en';
+
+// Development only: the icon sheet. The import sits behind import.meta.env.DEV,
+// so a production build drops it.
+const IconGallery = import.meta.env.DEV ? lazy(() => import('./dev/IconGallery')) : null;
 
 type View =
   | { name: 'loading' }
   | { name: 'runFromZip' }
-  | { name: 'notFound'; picked?: 'notWow' }
-  | { name: 'firstRun'; versionId: string; step?: FirstRunStep }
-  | { name: 'working'; job: Job }
-  | { name: 'changeMain'; versionId: string; preselect?: string }
-  | { name: 'shell'; versionId: string; section: Section; openAccount?: string; autoConfirm?: boolean; autoOpen?: 'changeMain' | 'stopSharing' }
+  | { name: 'notFound' }
+  | { name: 'onlyOne'; versionId: string }
+  | { name: 'tidyWait'; versionId: string }
+  | { name: 'firstRun'; versionId: string; step?: FirstRunStep; scope?: string[]; takeOver?: string[]; back?: View }
+  | { name: 'working'; job: Job; back: View }
+  | { name: 'changeMain'; versionId: string; preselect?: string; step?: 'pick' | 'confirm' }
+  | { name: 'shell'; versionId: string; section: Section; openAccount?: string; autoConfirm?: boolean; autoOpen?: 'unlinkAll' | 'safe' }
   | { name: 'icons' };
 
 /** Dev-only deep links for screenshots: ?scenario=…&screen=…&version=…&account=… */
@@ -36,22 +46,24 @@ function devParams() {
   return { screen: p.get('screen') ?? undefined, version: p.get('version') ?? undefined, account: p.get('account') ?? undefined };
 }
 
-function isFirstRun(scan: ScanResult): VersionSummary | null {
-  const playable = scan.versions.filter((v) => !v.oldInstall);
-  const anySetUp = playable.some((v) => !['notSetUp', 'neverPlayed', 'onlyOneAccount'].includes(v.card.kind));
-  if (anySetUp) return null;
-  return playable.find((v) => v.card.kind === 'notSetUp') ?? null;
+
+function recoveryText(report: RecoveryReport, nameOf: (versionId: string, accountId: string) => string): string | null {
+  const parts = [
+    ...report.rolledBack.map((r) => t.interruptedPutBack(nameOf(r.versionId, r.accountId))),
+    ...report.finished.map((r) => t.interruptedFinished(nameOf(r.versionId, r.accountId))),
+  ];
+  return parts.length ? `${t.interrupted} ${parts.join(' ')}` : null;
 }
 
 export function App({ backend, now = () => new Date() }: { backend: Backend; now?: () => Date }) {
   const [info, setInfo] = useState<AppInfo | null>(null);
   const [settings, setSettingsState] = useState<Settings | null>(null);
   const [scan, setScan] = useState<ScanResult | null>(null);
-  const [view, setView] = useState<View>({ name: 'loading' });
-  const [showSpinner, setShowSpinner] = useState(false);
+  const [view, setView] = useState<View>(() => (devParams().screen === 'icons' ? { name: 'icons' } : { name: 'loading' }));
   const [banners, setBanners] = useState<Banner[]>([]);
   const [mainMissing, setMainMissing] = useState(false);
   const booted = useRef(false);
+  const lastFocusCheck = useRef(0);
 
   const refreshScan = useCallback(async () => {
     const s = await backend.scan({ force: true });
@@ -66,59 +78,95 @@ export function App({ backend, now = () => new Date() }: { backend: Backend; now
     [backend],
   );
 
-  const recoveryBanners = useCallback(
-    async (report: RecoveryReport, s: ScanResult): Promise<Banner[]> => {
-      const out: Banner[] = [];
-      const nameIn = async (versionId: string, accountId: string) => {
-        const d = await backend.versionDetail({ versionId }).catch(() => null);
-        const a = d?.accounts.find((x) => x.id === accountId);
-        return a ? displayName(a) : accountId;
-      };
-      for (const r of report.rolledBack) out.push({ id: `rb-${r.accountId}`, tone: 'info', text: t.interruptedPutBack(await nameIn(r.versionId, r.accountId)), dismissible: true });
-      for (const r of report.finished) out.push({ id: `fi-${r.accountId}`, tone: 'info', text: t.interruptedFinished(await nameIn(r.versionId, r.accountId)), dismissible: true });
-      for (const v of report.waitingForGame) {
-        const code = s.versions.find((x) => x.id === v)?.code ?? 'wow';
-        out.push({ id: `wait-${v}`, tone: 'wait', text: t.interruptedGameOpen(versionLabel(code)), dismissible: false });
-      }
-      return out;
+  const nameIn = useCallback(
+    async (versionId: string, accountId: string) => {
+      const d = await backend.versionDetail({ versionId }).catch(() => null);
+      return d ? (displayNames(d.accounts).get(accountId) ?? accountId) : accountId;
     },
     [backend],
   );
 
+  const recoveryBanner = useCallback(
+    async (report: RecoveryReport): Promise<Banner | null> => {
+      const names = new Map<string, string>();
+      for (const r of [...report.rolledBack, ...report.finished]) names.set(`${r.versionId}/${r.accountId}`, await nameIn(r.versionId, r.accountId));
+      const text = recoveryText(report, (v, a) => names.get(`${v}/${a}`) ?? a);
+      return text ? { id: 'recovered', tone: 'info', text, dismissible: true } : null;
+    },
+    [nameIn],
+  );
+
   const goHome = useCallback((s: ScanResult, versionId?: string) => {
-    const first = s.versions.find((v) => v.id === versionId) ?? s.versions[0];
+    const first = s.versions.find((v) => v.id === versionId) ?? railItems(s.versions)[0]?.version ?? s.versions[0];
     setView({ name: 'shell', versionId: first.id, section: 'version' });
   }, []);
 
   const route = useCallback(
     (s: ScanResult) => {
-      if (s.notFound) {
-        setView({ name: 'notFound' });
-        return;
+      if (s.notFound) return setView({ name: 'notFound' });
+      const first = firstRunVersion(s);
+      if (first) return setView({ name: 'firstRun', versionId: first.id });
+      const list = playable(s);
+      const anyLinked = list.some((v) => v.firstRunState === 'linked' || v.firstRunState === 'alreadyLinkedNothingToDecide');
+      if (!anyLinked && list.length && list.every((v) => v.playedAccountCount < 2)) {
+        const newest = [...list].sort((a, b) => (b.lastPlayed ?? '').localeCompare(a.lastPlayed ?? ''))[0];
+        return setView({ name: 'onlyOne', versionId: newest.id });
       }
-      const first = isFirstRun(s);
-      if (first) setView({ name: 'firstRun', versionId: first.id });
-      else goHome(s);
+      goHome(s);
     },
     [goHome],
   );
 
+  const start = useCallback((job: Job, back: View) => setView({ name: 'working', job, back }), []);
 
-  /** Tidying up after an interruption waits for the game, then says what it did. */
-  const pollRecovery = (s: ScanResult) => {
-    const id = window.setInterval(async () => {
-      const report = await backend.recoverPending();
-      if (report.waitingForGame.length) return;
-      window.clearInterval(id);
-      const b = await recoveryBanners(report, s);
-      setBanners((old) => [...old.filter((x) => !x.id.startsWith('wait-')), ...b]);
-    }, 2000);
+  const onCardAction = async (action: CardAction, d: VersionDetail, accountId?: string) => {
+    const versionId = d.version.id;
+    const link = settings?.link ?? (await backend.getSettings()).link;
+    const here: View = { name: 'shell', versionId, section: 'version' };
+    const run = async (kind: 'repair' | 'update' | 'link', include: string[]) => {
+      const req = { versionId, kind, include, link };
+      start({ versionId, kind, plan: await backend.buildPlan(req), req }, here);
+    };
+    const questionAccount = d.card.kind === 'accountQuestion' ? d.card.accountId : undefined;
+    switch (action) {
+      case 'repair':
+        return run('repair', []);
+      case 'update':
+        return run('update', []);
+      case 'linkNew':
+        return run('link', d.card.kind === 'newAccount' ? [d.card.accountId] : []);
+      case 'linkRest':
+        return run('link', d.accounts.filter((a: AccountView) => !a.isMain && a.include && a.conditions.includes('notLinked')).map((a) => a.id));
+      case 'notNow':
+        if (d.card.kind === 'newAccount') await backend.setAccountPrefs({ versionId, accountId: d.card.accountId, include: false });
+        else await backend.dismissQuestion({ versionId });
+        await refreshScan();
+        return;
+      case 'pickMain':
+        setView({ name: 'firstRun', versionId, back: here });
+        return;
+      case 'manage': {
+        const id = accountId ?? questionAccount;
+        if (id) setView({ name: 'firstRun', versionId, step: 'review', scope: [id], takeOver: [id], back: here });
+        return;
+      }
+      case 'changeMain':
+        setView({ name: 'changeMain', versionId });
+        return;
+      case 'history':
+        setView({ name: 'shell', versionId, section: 'history' });
+        return;
+      case 'showFolder':
+        await backend.revealVersionFolder({ versionId });
+        return;
+      case 'copyReport':
+      case 'checkAgain':
+        return;
+    }
   };
 
-  const startJob = (job: Job) => setView({ name: 'working', job });
-
   /** Dev-only deep links so every screen can be captured without clicking. */
-  const applyDevJump = async (s: ScanResult): Promise<boolean> => {
+  const applyDevJump = async (s: ScanResult, st: Settings): Promise<boolean> => {
     const { screen, version, account } = devParams();
     if (!screen && !version) return false;
     if (screen === 'icons') {
@@ -126,45 +174,45 @@ export function App({ backend, now = () => new Date() }: { backend: Backend; now
       return true;
     }
     if (s.notFound) return false;
-    const v = s.versions.find((x) => x.id === version) ?? isFirstRun(s) ?? s.versions[0];
-    const first = isFirstRun(s);
-    if (first && (screen === 'pick' || screen === 'review' || screen === 'change' || screen === 'main')) {
-      setView({ name: 'firstRun', versionId: first.id, step: screen as FirstRunStep });
+    const first = firstRunVersion(s);
+    const v = s.versions.find((x) => x.id === version) ?? first ?? s.versions[0];
+    if (screen === 'pick' || screen === 'review' || screen === 'change') {
+      setView({ name: 'firstRun', versionId: v.id, step: screen });
       return true;
     }
-    if (first && (screen === 'working' || screen === 'finished')) {
-      const p = await backend.proposeMain({ versionId: first.id });
-      await backend.setMain({ versionId: first.id, accountId: p.accountId, acceptWarning: true });
-      const d = await backend.versionDetail({ versionId: first.id });
-      const include = d.accounts.filter((a) => a.id !== p.accountId && a.include).map((a) => a.id);
-      const req = { versionId: first.id, kind: 'share' as const, include, share: settings?.share ?? (await backend.getSettings()).share };
-      startJob({ versionId: first.id, kind: 'share', plan: await backend.buildPlan(req), req });
-      return true;
-    }
-    if (screen === 'working' || screen === 'finished') {
+    if (screen === 'working' && first && v.id === first.id) {
+      const p = await backend.proposeMain({ versionId: v.id });
       const d = await backend.versionDetail({ versionId: v.id });
-      const c = cardView(d.card, { versionLabel: '', nameOf: (x) => x });
+      const probe = await backend.buildPlan({ versionId: v.id, kind: 'link', include: d.accounts.map((a) => a.id), link: st.link, main: p.accountId });
+      const include = probe.accounts.filter((a) => a.leftOutReason === null).map((a) => a.accountId);
+      const req = { versionId: v.id, kind: 'link' as const, include, link: st.link, main: p.accountId };
+      start({ versionId: v.id, kind: 'link', plan: await backend.buildPlan(req), req, firstRun: true }, { name: 'firstRun', versionId: v.id });
+      return true;
+    }
+    if (screen === 'working') {
+      const d = await backend.versionDetail({ versionId: v.id });
+      const c = summaryCard(d.version);
       if (c.primary) {
         await onCardAction(c.primary.action, d);
         return true;
       }
     }
-    if (screen === 'changeMain') {
+    if (screen === 'manage') {
+      const d = await backend.versionDetail({ versionId: v.id });
+      await onCardAction('manage', d);
+      return true;
+    }
+    if (screen === 'changeMain' || screen === 'changeMainConfirm') {
       setMainMissing(new URLSearchParams(window.location.search).get('scenario') === 'changeMainMissing');
-      setView({ name: 'changeMain', versionId: v.id, preselect: account });
+      setView({ name: 'changeMain', versionId: v.id, preselect: account, step: screen === 'changeMainConfirm' ? 'confirm' : 'pick' });
       return true;
     }
     if (screen === 'history' || screen === 'undo') {
       setView({ name: 'shell', versionId: v.id, section: 'history', autoConfirm: screen === 'undo' });
       return true;
     }
-    if (screen === 'settings' || screen === 'stopSharing' || screen === 'changeMainWarn') {
-      setView({
-        name: 'shell',
-        versionId: v.id,
-        section: 'settings',
-        autoOpen: screen === 'stopSharing' ? 'stopSharing' : screen === 'changeMainWarn' ? 'changeMain' : undefined,
-      });
+    if (screen === 'settings' || screen === 'unlinkAll' || screen === 'safe') {
+      setView({ name: 'shell', versionId: v.id, section: 'settings', autoOpen: screen === 'settings' ? undefined : screen });
       return true;
     }
     if (screen === 'details') {
@@ -177,123 +225,107 @@ export function App({ backend, now = () => new Date() }: { backend: Backend; now
     return true;
   };
 
-  const onCardAction = async (action: CardAction, d: VersionDetail) => {
-    const versionId = d.version.id;
-    const share = settings?.share ?? (await backend.getSettings()).share;
-    const run = async (kind: 'repair' | 'update' | 'share', include: string[]) => {
-      const req = { versionId, kind, include, share };
-      startJob({ versionId, kind, plan: await backend.buildPlan(req), req });
-    };
-    switch (action) {
-      case 'repair':
-        return run('repair', []);
-      case 'update':
-        return run('update', []);
-      case 'shareNew':
-        return run('share', d.card.kind === 'newLicence' ? [d.card.accountId] : []);
-      case 'shareRest':
-        return run(
-          'share',
-          d.accounts.filter((a) => !a.isMain && a.include && a.conditions.includes('notShared')).map((a) => a.id),
-        );
-      case 'notNow':
-        if (d.card.kind === 'newLicence') await backend.setAccountPrefs({ versionId, accountId: d.card.accountId, include: false });
-        else await backend.dismissQuestion({ versionId });
-        await refreshScan();
-        return;
-      case 'setUp':
-        setView({ name: 'firstRun', versionId });
-        return;
-      case 'copyReport':
-        try {
-          await navigator.clipboard.writeText(await backend.copyReport());
-        } catch {
-          // A plain browser may refuse the clipboard.
-        }
-        return;
-    }
-  };
-
   // Start: app info, recovery before anything else, settings, then the scan.
   useEffect(() => {
     if (booted.current) return;
     booted.current = true;
-    const timer = window.setTimeout(() => setShowSpinner(true), 1000);
+    if (devParams().screen === 'icons') return;
     void (async () => {
       const i = await backend.appInfo();
       setTextPlatform(i.platform);
       setInfo(i);
-      if (i.runFromZip) {
-        window.clearTimeout(timer);
-        setView({ name: 'runFromZip' });
-        return;
-      }
+      if (i.runFromZip) return setView({ name: 'runFromZip' });
       const report = await backend.recoverPending();
       const st = await backend.getSettings();
       setSettingsState(st);
       const s = await backend.scan({ force: false });
-      window.clearTimeout(timer);
       setScan(s);
-      const b = await recoveryBanners(report, s);
+      const b: Banner[] = [];
       if (i.preferencesReadOnly) b.push({ id: 'prefs', tone: 'warn', text: t.preferencesReadOnly(), dismissible: true });
+      if (report.waitingForGame.length) {
+        setBanners(b);
+        return setView({ name: 'tidyWait', versionId: report.waitingForGame[0] });
+      }
+      const r = await recoveryBanner(report);
+      if (r) b.unshift(r);
       setBanners(b);
-      if (report.waitingForGame.length) pollRecovery(s);
-      if (!(await applyDevJump(s))) route(s);
+      if (!(await applyDevJump(s, st))) route(s);
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Look again whenever the window regains focus, at most every 2 s (FLOW 6.3, MOTION 6).
+  useEffect(() => {
+    const onFocus = () => {
+      if (Date.now() - lastFocusCheck.current < 2000) return;
+      if (view.name !== 'shell' && view.name !== 'onlyOne') return;
+      lastFocusCheck.current = Date.now();
+      void refreshScan().then((s) => {
+        if (view.name === 'onlyOne' && s.versions.some((v) => v.playedAccountCount >= 2)) route(s);
+      });
+    };
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, [view.name, refreshScan, route]);
+
+  // Waiting to tidy up after an interruption: carries on by itself (FLOW 6.8).
+  useEffect(() => {
+    if (view.name !== 'tidyWait') return;
+    const id = window.setInterval(async () => {
+      const report = await backend.recoverPending();
+      if (report.waitingForGame.length) return;
+      window.clearInterval(id);
+      const r = await recoveryBanner(report);
+      if (r) setBanners((old) => [r, ...old]);
+      route(await refreshScan());
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [view.name, backend, recoveryBanner, refreshScan, route]);
 
   const ctx: AppCtx | null = useMemo(
     () => (info && settings && scan ? { backend, info, settings, setSettings, scan, refreshScan, now } : null),
     [backend, info, settings, setSettings, scan, refreshScan, now],
   );
 
-  if (view.name === 'runFromZip') {
-    return (
-      <FocusedLayout>
-        <div className="pt-16">
-          <ScreenTitle>{t.runFromZip}</ScreenTitle>
-        </div>
-      </FocusedLayout>
-    );
+  return <MotionConfig reducedMotion="user">{renderTop()}</MotionConfig>;
+
+  function renderTop() {
+    if (view.name === 'runFromZip') return <RunFromZip />;
+    if (view.name === 'icons' && IconGallery)
+      return (
+        <Suspense fallback={null}>
+          <IconGallery />
+        </Suspense>
+      );
+    if (!ctx || view.name === 'loading') return <Starting />;
+    return <AppContext.Provider value={ctx}>{renderView()}</AppContext.Provider>;
   }
-
-  if (view.name === 'icons') return <IconGallery />;
-
-  if (!ctx || view.name === 'loading') {
-    return (
-      <div className="flex h-full items-center justify-center bg-canvas">
-        {showSpinner && (
-          <p role="status" className="fade-in flex items-center gap-3 text-[15px] text-ink-2">
-            <Spinner size={18} className="text-gold" />
-            {t.findingWow}
-          </p>
-        )}
-      </div>
-    );
-  }
-
-  return <AppContext.Provider value={ctx}>{renderView()}</AppContext.Provider>;
 
   function renderView() {
     const s = ctx!.scan;
     switch (view.name) {
       case 'notFound':
         return <NotFound onFound={(r) => route(r)} />;
+      case 'onlyOne':
+        return <OnlyOne versionId={view.versionId} onFound={(r) => route(r)} />;
+      case 'tidyWait': {
+        const v = s.versions.find((x) => x.id === view.versionId);
+        return <TidyWait label={v ? labelOf(v) : ''} />;
+      }
       case 'firstRun': {
-        const others = s.versions.filter((v) => v.id !== view.versionId && !v.oldInstall && v.card.kind === 'notSetUp').map((v) => v.code);
+        const back = view.back;
+        const recovered = banners.find((b) => b.id === 'recovered');
         return (
           <FirstRun
-            key={view.versionId}
+            key={`${view.versionId}-${view.scope?.join() ?? ''}`}
             versionId={view.versionId}
-            laterVersions={others}
             initialStep={view.step}
-            onStart={startJob}
-            onChangeMain={async (newMain) => {
-              const p = await backend.proposeMain({ versionId: view.versionId });
-              await backend.setMain({ versionId: view.versionId, accountId: p.accountId, acceptWarning: true });
-              setView({ name: 'changeMain', versionId: view.versionId, preselect: newMain });
-            }}
+            scope={view.scope}
+            takeOver={view.takeOver}
+            notice={recovered && !back ? { text: recovered.text, onDismiss: () => setBanners((b) => b.filter((x) => x.id !== 'recovered')) } : null}
+            onStart={(job) => start(job, view)}
+            onLater={async () => goHome(await refreshScan(), view.versionId)}
+            onCancel={back ? () => setView(back) : undefined}
           />
         );
       }
@@ -302,7 +334,9 @@ export function App({ backend, now = () => new Date() }: { backend: Backend; now
           <Working
             key={view.job.kind === 'undo' ? view.job.historyId + 'u' : view.job.plan.planId}
             job={view.job}
-            onUndo={startJob}
+            onUndo={(job) => start(job, { name: 'shell', versionId: job.versionId, section: 'version' })}
+            onNext={(versionId) => setView({ name: 'firstRun', versionId })}
+            onCancelled={() => setView(view.back)}
             onDone={async () => {
               const r = await refreshScan();
               goHome(r, view.job.versionId);
@@ -314,15 +348,20 @@ export function App({ backend, now = () => new Date() }: { backend: Backend; now
           <ChangeMain
             versionId={view.versionId}
             preselect={view.preselect}
+            initialStep={view.step}
             mainSettingsMissing={mainMissing}
-            onStart={startJob}
+            onStart={(job) => start(job, view)}
             onCancel={() => goHome(s, view.versionId)}
             onHistory={() => setView({ name: 'shell', versionId: view.versionId, section: 'history' })}
+            onFixFirst={async () => {
+              const req = { versionId: view.versionId, kind: 'repair' as const, include: [], link: ctx!.settings.link };
+              start({ versionId: view.versionId, kind: 'repair', plan: await backend.buildPlan(req), req }, view);
+            }}
           />
         );
       case 'shell': {
         const current = s.versions.find((v) => v.id === view.versionId) ?? s.versions[0];
-        const canChange = !['lookOnly', 'notSetUp', 'neverPlayed', 'onlyOneAccount', 'settingsReset'].includes(current.card.kind);
+        const canChange = current.card.kind !== 'lookOnly' && current.firstRunState !== 'needsPick' && current.firstRunState !== 'putOff' && current.card.kind !== 'onlyOneAccount' && current.card.kind !== 'neverPlayed';
         return (
           <Shell
             versionId={current.id}
@@ -332,26 +371,22 @@ export function App({ backend, now = () => new Date() }: { backend: Backend; now
             onSelectVersion={(id) => setView({ name: 'shell', versionId: id, section: 'version' })}
             onSection={(section) => setView({ name: 'shell', versionId: current.id, section })}
           >
-            {view.section === 'version' && (
-              <VersionPage key={current.id} versionId={current.id} onAction={onCardAction} openAccount={view.openAccount} />
-            )}
-            {view.section === 'history' && (
-              <HistoryPage key={current.id} versionId={current.id} code={current.code} onUndo={startJob} autoConfirm={view.autoConfirm} />
-            )}
-            {view.section === 'settings' && (
-              <SettingsPage
-                key={current.id}
-                versionId={current.id}
-                code={current.code}
-                canChange={canChange}
-                autoOpen={view.autoOpen}
-                onStart={startJob}
-                onChangeMain={() => {
-                  setMainMissing(new URLSearchParams(window.location.search).get('scenario') === 'changeMainMissing');
-                  setView({ name: 'changeMain', versionId: current.id });
-                }}
-              />
-            )}
+            <div key={`${view.section}-${current.id}`} className="section-in">
+              {view.section === 'version' && <VersionPage versionId={current.id} onAction={onCardAction} openAccount={view.openAccount} />}
+              {view.section === 'history' && <HistoryPage version={current} onUndo={(job) => start(job, { name: 'shell', versionId: current.id, section: 'history' })} autoConfirm={view.autoConfirm} />}
+              {view.section === 'settings' && (
+                <SettingsPage
+                  version={current}
+                  canChange={canChange}
+                  autoOpen={view.autoOpen}
+                  onStart={(job) => start(job, { name: 'shell', versionId: current.id, section: 'settings' })}
+                  onChangeMain={() => {
+                    setMainMissing(new URLSearchParams(window.location.search).get('scenario') === 'changeMainMissing');
+                    setView({ name: 'changeMain', versionId: current.id });
+                  }}
+                />
+              )}
+            </div>
           </Shell>
         );
       }
@@ -361,51 +396,158 @@ export function App({ backend, now = () => new Date() }: { backend: Backend; now
   }
 }
 
+/** Screen 1: the mark and name at once; the line only if the scan takes over 600 ms (FLOW 6.3). */
+function Starting() {
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    const id = window.setTimeout(() => setSlow(true), 600);
+    return () => window.clearTimeout(id);
+  }, []);
+  return (
+    <div className="flex h-full flex-col items-center justify-center gap-5 bg-canvas pb-10">
+      <BigMark />
+      <span className="font-display text-[22px] font-semibold tracking-[0.1em] text-ink">{t.appName}</span>
+      <p role="status" className={`flex h-6 items-center gap-2.5 text-[14px] text-ink-2 transition-opacity duration-200 ${slow ? 'opacity-100' : 'opacity-0'}`}>
+        <Spinner size={16} className="text-ink-2" />
+        {t.lookingForWow}
+      </p>
+    </div>
+  );
+}
+
+function RunFromZip() {
+  return (
+    <FocusedLayout
+      center
+      footer={
+        <Footer
+          main={
+            <Button variant="primary" main onClick={() => window.close()}>
+              {t.close}
+            </Button>
+          }
+        />
+      }
+    >
+      <ScreenTitle>{t.runFromZip}</ScreenTitle>
+      <p className="mt-3 max-w-[56ch] text-[15px] leading-relaxed text-ink-2">{t.runFromZipHow}</p>
+    </FocusedLayout>
+  );
+}
+
+function TidyWait({ label }: { label: string }) {
+  return (
+    <FocusedLayout center>
+      <div className="flex items-start gap-3">
+        <span aria-hidden="true" className="breathe mt-[11px] h-2 w-2 shrink-0 rounded-full bg-warn" />
+        <ScreenTitle className="text-[20px]">{t.interruptedGameOpen(label)}</ScreenTitle>
+      </div>
+    </FocusedLayout>
+  );
+}
+
 function NotFound({ onFound }: { onFound: (s: ScanResult) => void }) {
   const { backend, refreshScan } = useApp();
   const [busy, setBusy] = useState<'find' | 'look' | null>(null);
   const [notWow, setNotWow] = useState(false);
   return (
     <FocusedLayout
+      center
       footer={
-        <>
-          <Button
-            variant="primary"
-            busy={busy === 'find'}
-            icon={<FolderSearch size={16} />}
-            onClick={async () => {
-              setBusy('find');
-              const r = await backend.pickFolder();
-              setBusy(null);
-              if (r.result === 'notWow') setNotWow(true);
-              if (r.result === 'root') onFound(await refreshScan());
-            }}
-          >
-            {t.findItMyself}
-          </Button>
-          <Button
-            busy={busy === 'look'}
-            icon={<RefreshCw size={16} />}
-            onClick={async () => {
-              setBusy('look');
-              const r = await refreshScan();
-              setBusy(null);
-              if (!r.notFound) onFound(r);
-            }}
-          >
-            {t.lookAgain}
-          </Button>
-        </>
+        <Footer
+          companion={
+            <Button
+              busy={busy === 'look'}
+              icon={<RefreshCw size={16} />}
+              onClick={async () => {
+                setBusy('look');
+                const r = await refreshScan();
+                setBusy(null);
+                if (!r.notFound) onFound(r);
+              }}
+            >
+              {t.lookAgain}
+            </Button>
+          }
+          main={
+            <Button
+              variant="primary"
+              main
+              busy={busy === 'find'}
+              icon={<FolderSearch size={16} />}
+              onClick={async () => {
+                setBusy('find');
+                const r = await backend.pickFolder();
+                setBusy(null);
+                if (r.result === 'notWow') setNotWow(true);
+                if (r.result === 'root') onFound(await refreshScan());
+              }}
+            >
+              {t.findItMyself}
+            </Button>
+          }
+        />
       }
     >
-      <div className="pt-10">
-        <ScreenTitle>{t.notFound()}</ScreenTitle>
+      <div className="flex flex-col items-center text-center">
+        <BigMark />
+        <ScreenTitle className="mt-6">{t.notFoundTitle()}</ScreenTitle>
+        <p className="mt-3 max-w-[48ch] text-[15px] leading-relaxed text-ink-2">{t.notFoundBody}</p>
         {notWow && (
-          <Notice tone="warn" live className="mt-5">
+          <InlineNote tone="warn" className="rise-in mt-4">
             {t.notWowFolder}
-          </Notice>
+          </InlineNote>
         )}
       </div>
+    </FocusedLayout>
+  );
+}
+
+/** Screen 1b (FLOW 6.3): WoW found, no version with two played accounts. */
+function OnlyOne({ versionId, onFound }: { versionId: string; onFound: (s: ScanResult) => void }) {
+  const { backend, refreshScan, now } = useApp();
+  const [detail, setDetail] = useState<VersionDetail | null>(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    void backend.versionDetail({ versionId }).then(setDetail);
+  }, [backend, versionId]);
+  const one = detail?.accounts[0];
+  return (
+    <FocusedLayout
+      center
+      footer={
+        <Footer
+          main={
+            <Button
+              variant="primary"
+              main
+              busy={busy}
+              icon={<RefreshCw size={16} />}
+              onClick={async () => {
+                setBusy(true);
+                const r = await refreshScan();
+                setBusy(false);
+                if (r.versions.some((v) => v.playedAccountCount >= 2)) onFound(r);
+              }}
+            >
+              {t.lookAgain}
+            </Button>
+          }
+        />
+      }
+    >
+      {detail && (
+        <>
+          <VersionEyebrow code={detail.version.code} label={labelOf(detail.version)} />
+          <ScreenTitle>{t.onlyOneTitle}</ScreenTitle>
+          <p className="mt-3 text-[15px] leading-relaxed text-ink-2">{t.onlyOneBody}</p>
+          {one && (
+            <div className="mt-6 flex h-14 items-center rounded-[var(--radius-card)] border border-line bg-surface px-4">
+              <AccountRowText account={one} name={displayNames(detail.accounts).get(one.id) ?? one.licenceName} now={now()} />
+            </div>
+          )}
+        </>
+      )}
     </FocusedLayout>
   );
 }

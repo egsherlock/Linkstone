@@ -1,29 +1,26 @@
-import { useEffect, useReducer, useRef, useState } from 'react';
-import { BellRing, Check, Circle, Gamepad2, Info, X } from 'lucide-react';
-import type { BuildPlanRequest } from '../api/backend';
-import type { AccountView, ApplyResult, FinishNote, Plan, PlanKind, ProgressEvent, UiError, VersionDetail } from '../api/types';
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState, type ReactNode } from 'react';
+import { BellRing, Gamepad2, Repeat2, Users } from 'lucide-react';
+import type { AccountView, ApplyResult, FinishNote, ProgressEvent, UiError, VersionDetail } from '../api/types';
 import { useApp } from '../state/app';
-import { FocusedLayout } from '../components/Layout';
+import { Footer, FooterNote, FocusedLayout, VersionEyebrow } from '../components/Layout';
 import { Button } from '../components/Button';
 import { Notice } from '../components/Notice';
-import { Spinner } from '../components/Spinner';
-import { VersionIcon, VersionName } from '../components/VersionIcon';
-import { AccountText } from '../components/AccountText';
-import { activeAccount, initialProgress, progressCounts, progressReducer, type RowStep } from '../logic/progress';
-import { displayName } from '../logic/format';
-import { versionLabel } from '../logic/versions';
-import { t, thingName } from '../text/en';
-import { UndoConfirm } from './UndoConfirm';
-import { errorText } from '../logic/errors';
+import { Expander } from '../components/Expander';
+import { LinkMark } from '../components/AppMark';
+import { RowGlyph } from '../components/RowGlyph';
+import { CopyReportButton } from '../components/CopyReport';
+import { AccountRowText } from '../components/Account';
+import { initialProgress, nothingStarted, progressReducer } from '../logic/progress';
+import { present, type Phase } from '../logic/presenter';
+import { displayNames } from '../logic/accounts';
+import { errorText, needsReport } from '../logic/errors';
+import { labelOf } from '../logic/versions';
+import { joinList, t, thingName } from '../text/en';
+import { Modal } from '../components/Dialog';
+import { UndoConfirmBody } from './UndoConfirm';
+import { jobAccounts, type Job } from './jobs';
 
-export type Job =
-  | { versionId: string; kind: PlanKind; plan: Plan; req: BuildPlanRequest }
-  | { versionId: string; kind: 'undo'; historyId: string; accountIds: string[]; acceptPartial: boolean };
-
-function jobAccounts(job: Job): string[] {
-  return job.kind === 'undo' ? job.accountIds : job.plan.accounts.filter((a) => a.include).map((a) => a.accountId);
-}
-
+const clock = () => performance.now();
 
 function noteText(note: FinishNote, nameOf: (id: string) => string): string {
   switch (note.kind) {
@@ -38,261 +35,465 @@ function noteText(note: FinishNote, nameOf: (id: string) => string): string {
   }
 }
 
-export function Working({ job, onDone, onUndo }: { job: Job; onDone: () => void; onUndo: (job: Job) => void }) {
-  const { backend, settings, setSettings, now } = useApp();
+/** Words for a row's presented phase, by kind of run (FLOW 2.3 progress steps). */
+function stepWord(phase: Phase, kind: Job['kind']): string {
+  const busy = kind === 'update' ? t.step.updating : kind === 'repair' ? t.step.fixing : kind === 'undo' ? t.step.bringingBack : kind === 'unlinkAll' ? t.step.unlinking : t.step.linking;
+  const done = kind === 'update' ? t.step.updated : kind === 'repair' ? t.step.fixed : kind === 'undo' ? t.step.broughtBack : kind === 'unlinkAll' ? t.step.unlinked : t.step.linked;
+  switch (phase) {
+    case 'waiting':
+      return t.step.waiting;
+    case 'backup':
+      return t.step.backingUp;
+    case 'linking':
+      return busy;
+    case 'checking':
+    case 'closing':
+      return t.step.checking;
+    case 'done':
+      return done;
+    case 'failed':
+      return t.step.notChanged;
+  }
+}
+
+export function Working({
+  job,
+  onDone,
+  onUndo,
+  onNext,
+  onCancelled,
+}: {
+  job: Job;
+  onDone: () => void;
+  onUndo: (job: Job) => void;
+  onNext: (versionId: string) => void;
+  /** Cancel while waiting for the game: back where the run started, nothing changed. */
+  onCancelled: () => void;
+}) {
+  const { backend, settings, setSettings, now, scan, refreshScan } = useApp();
   const ids = jobAccounts(job);
-  const [state, dispatch] = useReducer(progressReducer, ids, initialProgress);
+  const verb = job.kind === 'update' ? 'update' : job.kind === 'repair' ? 'fix' : job.kind === 'link' ? 'link' : 'change';
+  const [progress, dispatch] = useReducer(progressReducer, ids, initialProgress);
+  const [startAt, setStartAt] = useState(() => clock());
+  const [frozen, setFrozen] = useState<Record<string, Phase>>({});
+  const [tick, setTick] = useState(() => clock());
   const [detail, setDetail] = useState<VersionDetail | null>(null);
+  const [after, setAfter] = useState<VersionDetail | null>(null);
   const [refused, setRefused] = useState<UiError | null>(null);
-  const [historyId, setHistoryId] = useState<string | null>(null);
+  const [result, setResult] = useState<ApplyResult | null>(null);
   const [notes, setNotes] = useState<FinishNote[]>([]);
+  const [historyId, setHistoryId] = useState<string | null>(null);
   const [confirmUndo, setConfirmUndo] = useState(false);
-  const [offer, setOffer] = useState<'show' | 'on' | 'hidden'>(() =>
-    job.kind === 'share' && !settings.updateNoticeOffered ? 'show' : 'hidden',
-  );
+  const [resumed, setResumed] = useState<number | null>(null);
+  const [offer, setOffer] = useState<'show' | 'on' | 'hidden'>(() => (job.kind === 'link' && !settings.updateNoticeOffered ? 'show' : 'hidden'));
   const started = useRef(false);
+  const planIdRef = useRef(job.kind === 'undo' ? job.historyId : job.plan.planId);
+  const rowRefs = useRef<Record<string, HTMLLIElement | null>>({});
+  const lastUserScroll = useRef(0);
 
-  const onProgress = (event: ProgressEvent) => dispatch({ kind: 'event', event });
+  const onProgress = useCallback((event: ProgressEvent) => {
+    const at = clock();
+    dispatch({ kind: 'event', event, at });
+    setTick(at);
+    if (event.kind === 'unblocked') setResumed(at);
+  }, []);
 
-  const run = async (only?: string[]) => {
-    setRefused(null);
-    let res: ApplyResult;
-    if (job.kind === 'undo') {
-      res = await backend.undo({ historyId: job.historyId, acceptPartial: job.acceptPartial }, onProgress);
-    } else {
-      let plan = job.plan;
-      if (only) {
-        dispatch({ kind: 'retry', accountIds: only });
-        plan = await backend.buildPlan({ ...job.req, include: only });
+  const run = useCallback(
+    async (only?: string[]) => {
+      setRefused(null);
+      let res: ApplyResult;
+      if (job.kind === 'undo') {
+        res = await backend.undo({ historyId: job.historyId, acceptPartial: job.acceptPartial }, onProgress);
+      } else {
+        let plan = job.plan;
+        if (only) plan = await backend.buildPlan({ ...job.req, include: only });
+        planIdRef.current = plan.planId;
+        res = await backend.applyPlan({ planId: plan.planId }, onProgress);
       }
-      res = await backend.applyPlan({ planId: plan.planId }, onProgress);
-    }
-    if (res.refused) {
-      setRefused(res.refused);
-      return;
-    }
-    if (res.historyId) setHistoryId((h) => h ?? res.historyId);
-    if (res.notes.length) setNotes((n) => [...n, ...res.notes]);
-  };
+      if (res.cancelled) {
+        onCancelled();
+        return;
+      }
+      if (res.refused) {
+        setRefused(res.refused);
+        return;
+      }
+      setResult(res);
+      if (res.historyId) setHistoryId((h) => h ?? res.historyId);
+      if (res.notes.length) setNotes((n) => [...n, ...res.notes]);
+      void backend.versionDetail({ versionId: job.versionId }).then(setAfter);
+    },
+    [backend, job, onProgress, onCancelled],
+  );
 
   useEffect(() => {
     if (started.current) return;
     started.current = true;
     void backend.versionDetail({ versionId: job.versionId }).then(setDetail);
     void run();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [backend, job.versionId, run]);
 
+  const presented = useMemo(() => present({ progress, startAt, frozen }, tick), [progress, startAt, frozen, tick]);
+
+  // Wake when the presenter's next change is due, or when the backend moves.
+  useEffect(() => {
+    const at = presented.nextChange;
+    if (at === null) return;
+    const id = window.setTimeout(() => setTick(clock()), Math.max(0, at - clock()) + 4);
+    return () => window.clearTimeout(id);
+  }, [presented.nextChange]);
+  // "World of Warcraft closed. Carrying on." stays at least 900 ms.
+  useEffect(() => {
+    if (resumed === null) return;
+    const id = window.setTimeout(() => setResumed(null), 900);
+    return () => window.clearTimeout(id);
+  }, [resumed]);
+
+  const names = useMemo(() => displayNames(detail?.accounts ?? []), [detail]);
+  const nameOf = (id: string) => names.get(id) ?? id;
   const accountOf = (id: string): AccountView | undefined => detail?.accounts.find((a) => a.id === id);
-  const nameOf = (id: string) => {
-    const a = accountOf(id);
-    return a ? displayName(a) : id;
-  };
   const code = detail?.version.code;
-  const counts = progressCounts(state);
-  const active = activeAccount(state);
-  const finished = state.finished && !state.running;
-  const anyFailed = counts.failed > 0;
-  const isUndo = job.kind === 'undo';
+  const version = detail ? labelOf(detail.version) : '';
+  const total = ids.length;
+  const finished = presented.finished && !!result;
+  const failedRows = progress.order.filter((id) => presented.rows[id]?.phase === 'failed');
+  const anyFailed = finished && failedRows.length > 0;
+  const activeId = progress.order.find((id) => {
+    const p = presented.rows[id]?.phase;
+    return p === 'backup' || p === 'linking' || p === 'checking';
+  });
+  const waiting = !finished && !refused && progress.blocked !== null;
+  const canCancel = waiting && nothingStarted(progress);
+  const celebrate = finished && !anyFailed && job.kind !== 'undo' && job.kind !== 'unlinkAll';
 
-  const headline = !finished
-    ? t.progressCount(counts.done, counts.total)
-    : anyFailed
-      ? t.partDone(counts.done, counts.total)
-      : isUndo
-        ? t.allBroughtBack(counts.done)
-        : job.kind === 'changeMain' && job.req.newMain
-          ? t.mainChangedDone(nameOf(job.req.newMain))
-          : job.kind === 'stopSharing'
-            ? t.partDone(counts.done, counts.total)
-            : t.allSet(counts.done);
+  // Keep the active row in view, unless the user scrolled in the last 3 s.
+  useEffect(() => {
+    if (!activeId || Date.now() - lastUserScroll.current < 3000) return;
+    const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    rowRefs.current[activeId]?.scrollIntoView({ block: 'nearest', behavior: reduced ? 'auto' : 'smooth' });
+  }, [activeId]);
 
-  const showTips = finished && !isUndo && (job.kind === 'share' || job.kind === 'repair' || job.kind === 'update');
+  const mainName = job.kind !== 'undo' && job.req.main ? nameOf(job.req.main) : detail?.main ? nameOf(detail.main) : '';
+  const runTitle =
+    job.kind === 'update'
+      ? t.updatingTitle(total)
+      : job.kind === 'repair'
+        ? t.fixingTitle(total)
+        : job.kind === 'undo'
+          ? t.bringingBackTitle(total)
+          : job.kind === 'unlinkAll'
+            ? t.unlinkingTitle(total)
+            : job.kind === 'changeMain'
+              ? t.changingMainTitle
+              : t.linkingTitle(total);
+  const doneCount = presented.done;
 
-  const footer = confirmUndo ? null : finished ? (
-    <>
-      <Button variant="primary" onClick={onDone}>
-        {t.done}
-      </Button>
-      {historyId && counts.done > 0 && !isUndo && (
-        <Button variant="quiet" onClick={() => setConfirmUndo(true)}>
+  let headline = runTitle;
+  if (finished) {
+    if (anyFailed) headline = job.kind === 'repair' ? t.partFixed(doneCount, total) : job.kind === 'update' ? t.partUpdated(doneCount, total) : t.partLinked(doneCount, total);
+    else if (job.kind === 'link') headline = t.linkedTitle(doneCount, mainName);
+    else if (job.kind === 'repair') headline = t.fixedTitle(doneCount);
+    else if (job.kind === 'update') headline = t.updatedTitle(doneCount);
+    else if (job.kind === 'undo') headline = t.broughtBackTitle(doneCount);
+    else if (job.kind === 'unlinkAll') headline = t.unlinkedTitle(doneCount);
+    else if (job.kind === 'changeMain' && job.req.newMain) headline = t.mainChangedDone(nameOf(job.req.newMain));
+  }
+
+  // DIRECTION ruling 15: one sentence after an undo saying what is now true.
+  const nowTrue = useMemo(() => {
+    if (job.kind !== 'undo' || !after) return null;
+    const own = job.accountIds.filter((id) => {
+      const a = after.accounts.find((x) => x.id === id);
+      return a && !(a.uses.length && a.include);
+    });
+    const linked = job.accountIds.filter((id) => !own.includes(id));
+    const parts: string[] = [];
+    const nm = (list: string[]) => joinList(list.map((id) => names.get(id) ?? id));
+    if (own.length) parts.push(`${nm(own)} ${own.length === 1 ? 'uses its' : 'use their'} own settings again`);
+    if (linked.length) parts.push(`${nm(linked)} ${linked.length === 1 ? 'is' : 'are'} linked to your main`);
+    return parts.length ? t.nowTrue(parts.join('; ')) : null;
+  }, [job, after, names]);
+
+  const nextVersion = result?.nextVersion ? scan.versions.find((v) => v.id === result.nextVersion) : undefined;
+  const tips: { icon: ReactNode; text: string }[] =
+    job.kind === 'link'
+      ? [
+          { icon: <Gamepad2 size={16} />, text: t.tipLogIn },
+          { icon: <Repeat2 size={16} />, text: t.tipInStep },
+          { icon: <Users size={16} />, text: t.tipTwoAtOnce },
+        ]
+      : job.kind === 'repair' || job.kind === 'update'
+        ? [
+            { icon: <Gamepad2 size={16} />, text: t.tipLogIn },
+            { icon: <Repeat2 size={16} />, text: t.tipInStep },
+          ]
+        : [];
+
+  const retry = () => {
+    const keep: Record<string, Phase> = {};
+    for (const id of progress.order) if (!failedRows.includes(id)) keep[id] = presented.rows[id].phase;
+    setFrozen(keep);
+    setStartAt(clock() - 320);
+    setResult(null);
+    dispatch({ kind: 'retry', accountIds: failedRows });
+    void run(failedRows);
+  };
+  const reportOnly = anyFailed && failedRows.every((id) => {
+    const e = progress.rows[id].error;
+    return e ? needsReport(e) : false;
+  });
+
+  // ---- footer, by state (FLOW 5.4)
+  let footer: ReactNode;
+  if (refused) {
+    footer = (
+      <Footer
+        onEscape={onDone}
+        companion={<Button onClick={onDone}>{t.cancel}</Button>}
+        main={
+          needsReport(refused) ? (
+            <CopyReportButton variant="primary" size="md" main />
+          ) : (
+            <Button variant="primary" main onClick={() => void run()}>
+              {t.tryAgain}
+            </Button>
+          )
+        }
+      />
+    );
+  } else if (finished) {
+    const undoBtn =
+      historyId && doneCount > 0 && job.kind !== 'undo' ? (
+        <Button variant="quiet" className="-ml-3" onClick={() => setConfirmUndo(true)}>
           {t.undo}
         </Button>
-      )}
-    </>
-  ) : refused ? (
-    <>
-      <Button variant="primary" onClick={() => void run()}>
-        {t.tryAgain}
-      </Button>
-      {refused.code === 'programFilesNoPermission' && <Button onClick={() => void backend.copyReport()}>{t.copyReport}</Button>}
-      <Button onClick={onDone}>{t.back}</Button>
-    </>
-  ) : null;
+      ) : undefined;
+    footer = anyFailed ? (
+      <Footer
+        left={undoBtn}
+        companion={reportOnly ? <CopyReportButton size="md" /> : <Button onClick={onDone}>{t.done}</Button>}
+        main={
+          reportOnly ? (
+            <Button variant="primary" main onClick={onDone}>
+              {t.done}
+            </Button>
+          ) : (
+            <Button variant="primary" main onClick={retry}>
+              {t.tryAgain}
+            </Button>
+          )
+        }
+      />
+    ) : (
+      <Footer
+        left={undoBtn}
+        companion={nextVersion ? <Button onClick={onDone}>{t.done}</Button> : undefined}
+        main={
+          nextVersion ? (
+            <Button variant="primary" main autoFocus onClick={() => onNext(nextVersion.id)}>
+              {t.next(labelOf(nextVersion))}
+            </Button>
+          ) : (
+            <Button variant="primary" main autoFocus onClick={onDone}>
+              {t.done}
+            </Button>
+          )
+        }
+      />
+    );
+  } else if (waiting) {
+    footer = (
+      <Footer
+        onEscape={canCancel ? () => void backend.cancelWaiting({ planId: planIdRef.current }) : undefined}
+        left={<FooterNote tone="wait">{canCancel ? t.nothingChangedYet : ''}</FooterNote>}
+        main={canCancel ? <Button onClick={() => void backend.cancelWaiting({ planId: planIdRef.current })}>{t.cancel}</Button> : undefined}
+      />
+    );
+  } else {
+    footer = <Footer />;
+  }
+
+  const barDone = presented.progress >= 1 && presented.failed === 0 && progress.finished;
 
   return (
     <FocusedLayout footer={footer}>
-      <div className="mb-3 flex h-8 items-center gap-2.5 text-[14px] text-ink-2">
-        {code && (
+      <div onWheel={() => (lastUserScroll.current = Date.now())}>
+        <div className="h-9">{code && <VersionEyebrow code={code} label={version} />}</div>
+
+        {refused ? (
+          <div className="rise-in">
+            <h1 className="text-[24px] leading-tight font-semibold tracking-[-0.012em] text-ink">{t.nothingWasChanged}</h1>
+            <p className="mt-3 max-w-[60ch] text-[15px] leading-relaxed text-ink">
+              {refused.code === 'ransomwareProtection' ? t.ransomware : errorText(refused, nameOf(ids[0] ?? ''), verb)}
+            </p>
+            {refused.code === 'ransomwareProtection' && (
+              <>
+                <p className="mt-2 max-w-[60ch] text-[14px] leading-relaxed text-ink-2">{t.ransomwareHow}</p>
+                <Button className="mt-4" size="sm" onClick={() => void backend.openSystemSettings({ page: 'ransomwareProtection' })}>
+                  {t.openWindowsSecurity}
+                </Button>
+              </>
+            )}
+          </div>
+        ) : (
           <>
-            <VersionIcon code={code} size={32} />
-            <VersionName code={code} />
+            <div className="flex items-center gap-3">
+              {celebrate && <LinkMark size={26} />}
+              <h1 key={finished ? 'f' : 'r'} className="rise-in text-[24px] leading-tight font-semibold tracking-[-0.012em] text-ink" aria-live="polite">
+                {headline}
+              </h1>
+            </div>
+            {nowTrue && <p className="rise-in mt-2 text-[15px] text-ink-2">{nowTrue}</p>}
+
+            {(waiting || resumed !== null) && !finished && (
+              <div role="status" className="rise-in mt-4 flex items-start gap-3 rounded-[var(--radius-card)] border border-warn/35 bg-warn/[0.07] px-4 py-3 text-[14px] text-ink">
+                <span aria-hidden="true" className={`mt-[7px] h-1.5 w-1.5 shrink-0 rounded-full ${waiting ? 'breathe bg-warn' : 'bg-ok'}`} />
+                <span>{waiting ? (progress.blocked === 'game' ? t.waitGame(version) : t.waitBattleNet(version)) : t.waitResumed}</span>
+              </div>
+            )}
+
+            {!finished && (
+              <div className="mt-5 flex items-center gap-4">
+                <div
+                  className="relative h-1.5 flex-1 overflow-hidden rounded-full bg-raised"
+                  role="progressbar"
+                  aria-valuemin={0}
+                  aria-valuemax={total}
+                  aria-valuenow={doneCount}
+                  aria-label={t.progressOf(doneCount, total)}
+                >
+                  <div className="bar-fill absolute inset-0 rounded-full bg-ink-2" style={{ transform: `scaleX(${presented.progress})` }} />
+                  <div
+                    className="bar-fill absolute inset-0 rounded-full bg-ok transition-opacity duration-200"
+                    style={{ transform: `scaleX(${presented.progress})`, opacity: barDone ? 1 : 0 }}
+                  />
+                </div>
+                <span key={doneCount} className="fade-in w-14 shrink-0 text-right text-[13px] text-ink-2 tabular-nums">
+                  {t.progressOf(doneCount, total)}
+                </span>
+              </div>
+            )}
+
+            {finished && !anyFailed && tips.length > 0 && (
+              <ul className="mt-5 flex max-w-[62ch] flex-col gap-2.5 text-[14px] leading-snug text-ink-2">
+                {tips.map((tip, i) => (
+                  <li key={i} className="rise-in flex gap-3" style={{ animationDelay: `${360 + i * 60}ms` }}>
+                    <span className="mt-[2px] shrink-0 text-ink-3" aria-hidden="true">
+                      {tip.icon}
+                    </span>
+                    <span className={i === 0 ? 'text-ink' : ''}>{tip.text}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {finished && notes.length > 0 && (
+              <Expander className="rise-in mt-3" label={t.leftAlone(notes.length)} labelClass="text-[13px] text-ink-2">
+                <ul className="flex flex-col gap-1.5 pt-1 pl-6 text-[13px] leading-snug text-ink-2">
+                  {notes.map((n, i) => (
+                    <li key={i}>{noteText(n, nameOf)}</li>
+                  ))}
+                </ul>
+              </Expander>
+            )}
+            {finished && !anyFailed && offer !== 'hidden' && doneCount > 0 && (
+              <div className="rise-in mt-5 flex items-center gap-4 rounded-[var(--radius-card)] border border-line bg-surface px-4 py-3" style={{ animationDelay: '540ms' }}>
+                <BellRing size={16} className="shrink-0 text-ink-2" aria-hidden="true" />
+                <div className="min-w-0 flex-1">
+                  <p className="text-[14px] font-medium text-ink">{t.offerTitle}</p>
+                  <p className="text-[13px] text-ink-2">{offer === 'on' ? t.offerOn : t.offerBody()}</p>
+                </div>
+                {offer === 'show' && (
+                  <Button
+                    size="sm"
+                    onClick={async () => {
+                      await backend.setUpdateNotice({ on: true });
+                      await setSettings({ ...settings, tellMeAfterUpdate: true, updateNoticeOffered: true });
+                      setOffer('on');
+                    }}
+                  >
+                    {t.turnOn}
+                  </Button>
+                )}
+              </div>
+            )}
+
+            <ul
+              className={`mt-6 overflow-hidden rounded-[var(--radius-card)] border border-line ${finished && !anyFailed ? 'opacity-90' : ''}`}
+              aria-label={runTitle}
+            >
+              {progress.order.map((id, i) => {
+                const row = presented.rows[id] ?? { phase: 'waiting', since: 0 };
+                const a = accountOf(id);
+                const active = id === activeId;
+                const error = progress.rows[id].error;
+                return (
+                  <li
+                    key={id}
+                    ref={(el) => {
+                      rowRefs.current[id] = el;
+                    }}
+                    className={`lift-in transition-colors duration-200 ${active ? 'bg-raised' : 'bg-surface'} ${i > 0 ? 'border-t border-line' : ''}`}
+                    style={{ animationDelay: `${Math.min(i, 5) * 40}ms`, contentVisibility: progress.order.length > 20 ? 'auto' : undefined }}
+                  >
+                    <div className="flex h-14 items-center gap-4 px-4">
+                      {a ? <AccountRowText account={a} name={nameOf(id)} now={now()} withPlayed={false} /> : <span className="flex-1 text-ink-2">{nameOf(id)}</span>}
+                      <span className="flex w-[150px] shrink-0 items-center justify-end gap-2.5 text-[13px] font-medium">
+                        <span
+                          key={stepWord(row.phase, job.kind)}
+                          className={`rise-in ${row.phase === 'done' ? 'text-ok-ink' : row.phase === 'failed' ? 'text-bad-ink' : row.phase === 'waiting' ? 'text-ink-3' : 'text-ink'}`}
+                        >
+                          {stepWord(row.phase, job.kind)}
+                        </span>
+                        <RowGlyph phase={row.phase} />
+                      </span>
+                    </div>
+                    {row.slow && <p className="fade-in -mt-2 px-4 pb-2 text-[12px] text-ink-3">{t.largeBackup}</p>}
+                    {row.phase === 'failed' && error && (
+                      <div className="rise-in px-4 pb-3">
+                        <Notice tone="bad">
+                          <span className="block">{errorText(error, nameOf(id), verb)}</span>
+                          <span className="mt-1 block text-[13px] text-ink-2">{t.putBack}</span>
+                        </Notice>
+                      </div>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
           </>
         )}
       </div>
 
-      {refused ? (
-        <Notice tone="bad" live className="mt-2">
-          {errorText(refused, nameOf(ids[0] ?? ''))}
-        </Notice>
-      ) : (
-        <>
-          <h1 className="text-[24px] leading-tight font-semibold tracking-[-0.01em] text-ink" aria-live="polite">
-            {headline}
-          </h1>
-          {!finished && (
-            <div
-              className="mt-4 h-1.5 overflow-hidden rounded-full bg-raised"
-              role="progressbar"
-              aria-valuemin={0}
-              aria-valuemax={counts.total}
-              aria-valuenow={counts.done}
-              aria-label={t.progressCount(counts.done, counts.total)}
-            >
-              <div
-                className="bar-fill h-full rounded-full bg-ink-2"
-                style={{ width: `${counts.total ? ((counts.done + (active ? 0.5 : 0)) / counts.total) * 100 : 0}%` }}
-              />
-            </div>
-          )}
-          {state.blocked && code && (
-            <Notice tone="wait" live className="rise-in mt-4">
-              {state.blocked === 'game' ? t.gameRunning(versionLabel(code)) : t.battleNetUpdating(versionLabel(code))}
-            </Notice>
-          )}
-          {showTips && counts.done > 0 && (
-            <ul className="mt-4 flex flex-col gap-2 text-[14px] text-ink-2">
-              <li className="flex gap-2.5">
-                <Gamepad2 size={16} className="mt-[2px] shrink-0 text-ink-3" aria-hidden="true" />
-                {t.logInOnce}
-              </li>
-              <li className="flex gap-2.5">
-                <Info size={16} className="mt-[2px] shrink-0 text-ink-3" aria-hidden="true" />
-                {t.twoAtOnce}
-              </li>
-            </ul>
-          )}
-          {finished && notes.length > 0 && (
-            <ul className="mt-3 flex flex-col gap-1.5 border-t border-line pt-3 text-[13px] text-ink-2">
-              {notes.map((n, i) => (
-                <li key={i}>{noteText(n, nameOf)}</li>
-              ))}
-            </ul>
-          )}
-          {finished && offer !== 'hidden' && counts.done > 0 && !anyFailed && (
-            <Notice
-              tone="info"
-              className="rise-in mt-4"
-              actions={
-                offer === 'show' ? (
-                  <>
-                    <Button
-                      size="sm"
-                      icon={<BellRing size={14} />}
-                      onClick={async () => {
-                        await backend.setUpdateNotice({ on: true });
-                        await setSettings({ ...settings, tellMeAfterUpdate: true, updateNoticeOffered: true });
-                        setOffer('on');
-                      }}
-                    >
-                      {t.turnOn}
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="quiet"
-                      onClick={async () => {
-                        await setSettings({ ...settings, updateNoticeOffered: true });
-                        setOffer('hidden');
-                      }}
-                    >
-                      {t.noThanks}
-                    </Button>
-                  </>
-                ) : undefined
-              }
-            >
-              {offer === 'on' ? t.updateOfferOn : t.updateOffer()}
-            </Notice>
-          )}
-        </>
-      )}
-
       {confirmUndo && historyId && (
-        <div className="mt-5">
-          <UndoConfirm
-            historyId={historyId}
-            versionId={job.versionId}
-            onCancel={() => setConfirmUndo(false)}
-            onConfirm={(accountIds, acceptPartial) =>
-              onUndo({ versionId: job.versionId, kind: 'undo', historyId, accountIds, acceptPartial })
-            }
-          />
-        </div>
+        <Modal
+          title={t.undoTitle}
+          onClose={() => setConfirmUndo(false)}
+          footer={(close) => (
+            <>
+              <Button onClick={close}>{t.cancel}</Button>
+              <Button
+                variant="primary"
+                main
+                autoFocus
+                onClick={() => onUndo({ versionId: job.versionId, kind: 'undo', historyId, accountIds: jobAccounts(job).filter((x) => progress.rows[x].step === 'done'), acceptPartial: false })}
+              >
+                {t.undo}
+              </Button>
+            </>
+          )}
+        >
+          <UndoConfirmBody historyId={historyId} versionId={job.versionId} />
+        </Modal>
       )}
-
-      <ul className="mt-5 overflow-hidden rounded-[var(--radius-card)] border border-line">
-        {state.order.map((id, i) => {
-          const row = state.rows[id];
-          const a = accountOf(id);
-          return (
-            <li key={id} className={`bg-surface px-4 py-3 ${i > 0 ? 'border-t border-line' : ''}`}>
-              <div className="flex items-center gap-4">
-                <div className="min-w-0 flex-1">{a ? <AccountText account={a} now={now()} /> : <span className="text-ink-2">{id}</span>}</div>
-                <StepLabel step={row.step} undo={isUndo} />
-              </div>
-              {row.step === 'failed' && row.error && (
-                <div className="rise-in mt-2.5 flex items-start gap-4 rounded-lg border border-bad/35 bg-bad/8 px-3 py-2.5">
-                  <p className="min-w-0 flex-1 text-[13px] text-ink">{errorText(row.error, nameOf(id))}</p>
-                  {finished && (
-                    <Button size="sm" onClick={() => void run([id])}>
-                      {t.tryAgain}
-                    </Button>
-                  )}
-                </div>
-              )}
-            </li>
-          );
-        })}
-      </ul>
+      <RefreshOnDone done={finished} refresh={refreshScan} />
     </FocusedLayout>
   );
 }
 
-function StepLabel({ step, undo }: { step: RowStep; undo: boolean }) {
-  const label =
-    step === 'done' ? (undo ? t.stepLabel.broughtBack : t.stepLabel.done) : step === 'failed' ? t.stepLabel.failed : t.stepLabel[step];
-  const icon =
-    step === 'done' ? (
-      <span className="flex h-[18px] w-[18px] items-center justify-center rounded-full bg-ok text-canvas">
-        <Check size={12} strokeWidth={3} />
-      </span>
-    ) : step === 'failed' ? (
-      <span className="flex h-[18px] w-[18px] items-center justify-center rounded-full bg-bad text-canvas">
-        <X size={12} strokeWidth={3} />
-      </span>
-    ) : step === 'waiting' ? (
-      <Circle size={16} className="text-ink-3" />
-    ) : (
-      <Spinner size={16} className="text-ink" />
-    );
-  const color =
-    step === 'done' ? 'text-ok-ink' : step === 'failed' ? 'text-bad-ink' : step === 'waiting' ? 'text-ink-3' : 'text-ink';
-  return (
-    <span className={`flex w-[150px] shrink-0 items-center justify-end gap-2.5 text-[13px] font-medium ${color}`}>
-      <span>{label}</span>
-      <span aria-hidden="true" className="flex w-[18px] justify-center">
-        {icon}
-      </span>
-    </span>
-  );
+/** Home must arrive already up to date (MOTION.md 2): refresh the scan as the run finishes. */
+function RefreshOnDone({ done, refresh }: { done: boolean; refresh: () => Promise<unknown> }) {
+  useEffect(() => {
+    if (done) void refresh();
+  }, [done, refresh]);
+  return null;
 }

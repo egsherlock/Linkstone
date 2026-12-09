@@ -1,50 +1,72 @@
+import { useState } from 'react';
 import type { AccountStatus } from '../api/types';
-import type { Dot } from '../logic/status';
-import { t } from '../text/en';
+import { statusColour, type Dot } from '../logic/status';
+import { statusText } from '../text/en';
 
-const dotClass: Record<Dot, string> = {
-  ok: 'bg-ok',
-  attention: 'bg-warn',
-  problem: 'bg-bad',
-  idle: 'border border-ink-3 bg-transparent',
-};
+const dotFill: Record<Exclude<Dot, null>, string> = { warn: 'bg-warn', bad: 'bg-bad' };
 
-export function StatusDot({ dot, className = '' }: { dot: Dot; className?: string }) {
-  return <span aria-hidden="true" className={`inline-block h-2 w-2 shrink-0 rounded-full ${dotClass[dot]} ${className}`} />;
+/**
+ * A status dot. Never pulses. When its colour changes while on screen it
+ * ripples once (MOTION.md 4); on load it simply appears.
+ */
+export function StatusDot({ dot, hollow, className = '' }: { dot: Dot; hollow?: boolean; className?: string }) {
+  // Compare with the previous colour during render (React's "previous props" pattern).
+  const [prev, setPrev] = useState(dot);
+  const [ripple, setRipple] = useState(0);
+  if (prev !== dot) {
+    setPrev(dot);
+    if (dot) setRipple(ripple + 1);
+  }
+  if (!dot && !hollow) return null;
+  return (
+    <span aria-hidden="true" className={`relative inline-flex h-2 w-2 shrink-0 ${className}`}>
+      <span
+        className={`h-2 w-2 rounded-full transition-colors duration-200 ${dot ? dotFill[dot] : 'border border-ink-3'}`}
+      />
+      {ripple > 0 && dot && (
+        <span
+          key={ripple}
+          className={`absolute inset-0 rounded-full ${dotFill[dot]}`}
+          style={{ animation: 'ripple 600ms var(--ease-out) both' }}
+        />
+      )}
+    </span>
+  );
 }
 
-const statusDot: Record<AccountStatus, Dot | null> = {
-  main: null,
-  upToDate: 'ok',
-  needsUpdate: 'attention',
-  needsFixing: 'problem',
-  notIncluded: 'idle',
-};
-
-const statusText: Record<AccountStatus, string> = {
-  main: 'text-ink',
-  upToDate: 'text-ink-2',
+const textClass: Record<AccountStatus, string> = {
+  main: 'text-ink font-semibold',
+  linked: 'text-ink-2',
   needsUpdate: 'text-warn-ink',
   needsFixing: 'text-bad-ink',
-  notIncluded: 'text-ink-3',
+  notLinked: 'text-ink-3',
+  newNotLinked: 'text-warn-ink',
+  notChecked: 'text-ink-3',
 };
 
-/** One status, with its reason under it when there is one. */
-export function StatusLabel({ status, reason, align = 'right' }: { status: AccountStatus; reason?: string | null; align?: 'left' | 'right' }) {
-  const dot = statusDot[status];
+/**
+ * One status word with its dot: amber or red only when the user is needed,
+ * hollow for "Not linked", nothing for Main, Linked and Not checked
+ * (FLOW 7.2, DIRECTION ruling 6).
+ */
+export function StatusLabel({
+  status,
+  reason,
+  align = 'right',
+}: {
+  status: AccountStatus;
+  reason?: string | null;
+  align?: 'left' | 'right';
+}) {
+  const c = statusColour[status];
+  const dot: Dot = c === 'bad' ? 'bad' : c === 'warn' ? 'warn' : null;
   return (
     <span className={`flex min-w-0 flex-col ${align === 'right' ? 'items-end text-right' : 'items-start'}`}>
-      {status === 'main' ? (
-        <span className="inline-flex h-[22px] items-center rounded-md border border-line-strong bg-raised px-2 text-[13px] font-semibold text-ink">
-          {t.status.main}
-        </span>
-      ) : (
-        <span className={`inline-flex items-center gap-2 text-[13px] font-medium ${statusText[status]}`}>
-          {dot && <StatusDot dot={dot} />}
-          {t.status[status]}
-        </span>
-      )}
-      {reason && <span className="mt-0.5 max-w-[190px] truncate text-2xs text-ink-3" title={reason}>{reason}</span>}
+      <span className={`inline-flex items-center gap-2 text-[13px] leading-5 font-medium whitespace-nowrap ${textClass[status]}`}>
+        <StatusDot dot={dot} hollow={status === 'notLinked'} />
+        {statusText[status]}
+      </span>
+      {reason && <span className="text-[12px] leading-4 text-ink-3">{reason}</span>}
     </span>
   );
 }

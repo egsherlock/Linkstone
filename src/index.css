@@ -1,42 +1,125 @@
 @import 'tailwindcss';
 
-/* Design tokens. Dark only: the app sits beside the game, usually in a dim room. */
+/*
+ * Colour: semantic tokens. Components use only these names (bg-surface,
+ * text-ink-2, border-line...). Each points at a palette value set per theme
+ * below, so a light theme is one more block of palette values, nothing else.
+ */
 @theme {
   --font-sans: 'Segoe UI Variable Text', 'Segoe UI', system-ui, -apple-system, 'Helvetica Neue', sans-serif;
   --font-display: 'Cinzel Variable', 'Cinzel', Georgia, serif;
 
-  --color-canvas: #0d131d;
-  --color-rail: #0a0f17;
-  --color-surface: #121a26;
-  --color-raised: #172131;
-  --color-hover: #1b2638;
-  --color-line: #212c3c;
-  --color-line-strong: #2e3a4e;
-  --color-ink: #e8ecf3;
-  --color-ink-2: #a6b1c3;
-  --color-ink-3: #8390a6;
-
-  --color-gold: #e3b45a;
-  --color-gold-hover: #efc472;
-  --color-gold-press: #d4a248;
-  --color-on-gold: #1b1305;
-
-  --color-ok: #4ec38a;
-  --color-ok-ink: #93e2bb;
-  --color-warn: #f0a13c;
-  --color-warn-ink: #f8c886;
-  --color-bad: #ef6a6a;
-  --color-bad-ink: #ffa3a3;
-  --color-focus: #7eaaff;
-
-  /* Test-version flags (DESIGN.md: PTR amber, BETA blue, ALPHA purple, TEST teal) */
-  --color-tag-ptr: #f0a43a;
-  --color-tag-beta: #5c9dff;
-  --color-tag-alpha: #b48cff;
-  --color-tag-test: #39c5ba;
+  /* Surfaces, back to front */
+  --color-canvas: var(--p-canvas);
+  --color-rail: var(--p-rail);
+  --color-surface: var(--p-surface);
+  --color-raised: var(--p-raised);
+  --color-hover: var(--p-hover);
+  --color-press: var(--p-press);
+  --color-line: var(--p-line);
+  --color-line-strong: var(--p-line-strong);
+  --color-line-hover: var(--p-line-hover);
+  /* Text, strongest to quietest */
+  --color-ink: var(--p-ink);
+  --color-ink-2: var(--p-ink-2);
+  --color-ink-3: var(--p-ink-3);
+  /* The one accent: main buttons, selection, the switch */
+  --color-accent: var(--p-accent);
+  --color-accent-hover: var(--p-accent-hover);
+  --color-accent-press: var(--p-accent-press);
+  --color-on-accent: var(--p-on-accent);
+  /* Meaning (DIRECTION ruling 6): red broken, amber needs update or a question, green only the success tick */
+  --color-ok: var(--p-ok);
+  --color-ok-ink: var(--p-ok-ink);
+  --color-warn: var(--p-warn);
+  --color-warn-ink: var(--p-warn-ink);
+  --color-bad: var(--p-bad);
+  --color-bad-ink: var(--p-bad-ink);
+  --color-on-bad: var(--p-on-bad);
+  --color-focus: var(--p-focus);
+  --color-scrim: var(--p-scrim);
 
   --radius-card: 10px;
+  --radius-control: 8px;
   --text-2xs: 12px;
+
+  /* Motion tokens (MOTION.md section 1) */
+  --dur-instant: 0ms;
+  --dur-press: 80ms;
+  --dur-fast: 120ms;
+  --dur-quick: 160ms;
+  --dur-base: 220ms;
+  --dur-expand: 260ms;
+  --dur-screen: 320ms;
+  --dur-bar: 420ms;
+  --dur-highlight: 1600ms;
+  --dur-breathe: 2000ms;
+  --dur-spin: 900ms;
+
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-in: cubic-bezier(0.4, 0, 1, 1);
+  --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
+
+  --dist-nudge: 2px;
+  --dist-rise: 4px;
+  --dist-lift: 8px;
+  --dist-step: 16px;
+  --dist-sheet: 24px;
+  --scale-press: 0.98;
+  --scale-dialog: 0.98;
+
+  --stagger-list: 40ms;
+  --stagger-reveal: 24ms;
+  --stagger-tips: 60ms;
+}
+
+/* Dark palette: the app sits beside the game, usually in a dim room. */
+:root {
+  color-scheme: dark;
+  --p-canvas: #0d131d;
+  --p-rail: #0a0f17;
+  --p-surface: #121a26;
+  --p-raised: #182233;
+  --p-hover: #1a2537;
+  --p-press: #1e2a3e;
+  --p-line: #212c3c;
+  --p-line-strong: #2e3a4e;
+  --p-line-hover: #3a4860;
+  --p-ink: #e8ecf3;
+  --p-ink-2: #a9b3c4;
+  --p-ink-3: #8a96ab;
+  --p-accent: #e3b45a;
+  --p-accent-hover: #efc472;
+  --p-accent-press: #d4a248;
+  --p-on-accent: #1b1305;
+  --p-ok: #4ec38a;
+  --p-ok-ink: #93e2bb;
+  --p-warn: #f0a13c;
+  --p-warn-ink: #f8c886;
+  --p-bad: #ef6a6a;
+  --p-bad-ink: #ffa3a3;
+  --p-on-bad: #1f0606;
+  --p-focus: #7eaaff;
+  --p-scrim: rgb(4 7 12 / 0.62);
+}
+
+/* Reduced motion: keep time and opacity, remove travel, scale and rotation (MOTION.md 1). */
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --dist-nudge: 0px;
+    --dist-rise: 0px;
+    --dist-lift: 0px;
+    --dist-step: 0px;
+    --dist-sheet: 0px;
+    --scale-press: 1;
+    --scale-dialog: 1;
+    --stagger-list: 0ms;
+    --stagger-reveal: 0ms;
+    --stagger-tips: 0ms;
+    --dur-screen: 200ms;
+    --dur-expand: 0ms;
+    --dur-bar: 0ms;
+  }
 }
 
 @layer base {
@@ -46,7 +129,6 @@
     height: 100%;
   }
   html {
-    color-scheme: dark;
     background: var(--color-canvas);
   }
   body {
@@ -58,11 +140,11 @@
     background: var(--color-canvas);
     -webkit-font-smoothing: antialiased;
     text-rendering: optimizeLegibility;
-    caret-color: var(--color-gold);
+    caret-color: var(--color-accent);
     font-variant-numeric: tabular-nums;
   }
   ::selection {
-    background: rgb(227 180 90 / 0.32);
+    background: color-mix(in srgb, var(--color-accent) 32%, transparent);
     color: var(--color-ink);
   }
   :focus-visible {
@@ -82,12 +164,14 @@
   button {
     font: inherit;
     color: inherit;
+    cursor: pointer;
+  }
+  button:disabled {
+    cursor: not-allowed;
   }
   input {
     font: inherit;
   }
-
-  /* Scrollbars in the palette. */
   * {
     scrollbar-width: thin;
     scrollbar-color: var(--color-line-strong) transparent;
@@ -107,21 +191,83 @@
   }
 }
 
+@layer components {
+  /* Press feedback for every control (MOTION.md 4): scale and colour, never layout. */
+  .press {
+    transition:
+      background-color var(--dur-fast) var(--ease-out),
+      border-color var(--dur-fast) var(--ease-out),
+      color var(--dur-fast) var(--ease-out),
+      transform var(--dur-quick) var(--ease-out);
+  }
+  .press:active:not(:disabled) {
+    transform: scale(var(--scale-press));
+    transition-duration: var(--dur-press);
+  }
+  /* Text buttons: a real underline offset from the palette, not the browser's. */
+  .link-button {
+    text-decoration-line: underline;
+    text-decoration-color: color-mix(in srgb, currentColor 40%, transparent);
+    text-underline-offset: 3px;
+    text-decoration-thickness: 1px;
+  }
+  .link-button:hover {
+    text-decoration-color: currentColor;
+  }
+}
+
 @layer utilities {
   .spin {
-    animation: spin 0.9s linear infinite;
+    animation: spin var(--dur-spin) linear infinite;
   }
   .fade-in {
-    animation: fade-in 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
+    animation: fade-in var(--dur-base) var(--ease-out) both;
   }
   .rise-in {
-    animation: rise-in 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
+    animation: rise-in var(--dur-base) var(--ease-out) both;
+  }
+  .lift-in {
+    animation: lift-in var(--dur-screen) var(--ease-out) both;
+  }
+  .breathe {
+    animation: breathe var(--dur-breathe) linear infinite;
+  }
+  .highlight {
+    animation: highlight var(--dur-highlight) var(--ease-out) both;
+  }
+  /* Height reveals by grid rows, never by animating height (MOTION.md 8). */
+  .reveal {
+    display: grid;
+    grid-template-rows: 0fr;
+    transition: grid-template-rows var(--dur-expand) var(--ease-out);
+  }
+  .reveal[data-open='true'] {
+    grid-template-rows: 1fr;
+  }
+  .reveal > * {
+    min-height: 0;
+    overflow: hidden;
+  }
+  .reveal > * > * {
+    opacity: 0;
+    transition: opacity 100ms var(--ease-in);
+  }
+  .reveal[data-open='true'] > * > * {
+    opacity: 1;
+    transition: opacity 180ms var(--ease-out) 60ms;
   }
   .bar-fill {
-    transition: width 420ms cubic-bezier(0.16, 1, 0.3, 1);
+    transform-origin: left center;
+    transition: transform var(--dur-bar) var(--ease-out);
   }
-  .sheet-in {
-    animation: sheet-in 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  .chevron {
+    transition: transform var(--dur-base) var(--ease-in-out);
+  }
+  .nudge {
+    transition: transform var(--dur-quick) var(--ease-out);
+  }
+  .group:hover .nudge {
+    transform: translateX(var(--dist-nudge));
   }
 }
 
@@ -138,29 +284,166 @@
 @keyframes rise-in {
   from {
     opacity: 0;
-    transform: translateY(4px);
+    transform: translateY(var(--dist-rise));
+  }
+}
+@keyframes lift-in {
+  from {
+    opacity: 0;
+    transform: translateY(var(--dist-lift));
+  }
+}
+@keyframes breathe {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.4;
+  }
+}
+@keyframes highlight {
+  from {
+    background-color: color-mix(in srgb, var(--color-accent) 8%, transparent);
+  }
+}
+@keyframes ripple {
+  from {
+    transform: scale(1);
+    opacity: 0.5;
+  }
+  to {
+    transform: scale(2.5);
+    opacity: 0;
+  }
+}
+@keyframes arc-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
+}
+
+/* The spinner without spatial motion: a still arc whose opacity pulses (MOTION.md 6). */
+@media (prefers-reduced-motion: reduce) {
+  .spin {
+    animation: arc-pulse var(--dur-highlight) var(--ease-in-out) infinite;
+  }
+  .breathe {
+    animation: none;
+  }
+}
+
+/* Loops pause when the window is hidden (set by main.tsx on visibilitychange). */
+html[data-hidden='true'] .spin,
+html[data-hidden='true'] .breathe {
+  animation-play-state: paused;
+}
+
+dialog::backdrop {
+  background: var(--color-scrim);
+}
+
+/* Modal and Details sheet: in and out (MOTION.md 2). No blur, no animated shadow. */
+.ls-modal[open] {
+  animation: modal-in var(--dur-base) var(--ease-out) both;
+}
+.ls-modal[data-closing] {
+  animation: fade-out 140ms var(--ease-in) both;
+}
+.ls-sheet[open] {
+  animation: sheet-in var(--dur-screen) var(--ease-out) both;
+}
+.ls-sheet[data-closing] {
+  animation: sheet-out var(--dur-quick) var(--ease-in) both;
+}
+.ls-modal[open]::backdrop,
+.ls-sheet[open]::backdrop {
+  animation: fade-in var(--dur-base) var(--ease-out) both;
+}
+.ls-modal[data-closing]::backdrop,
+.ls-sheet[data-closing]::backdrop {
+  animation: fade-out var(--dur-quick) var(--ease-in) both;
+}
+@keyframes modal-in {
+  from {
+    opacity: 0;
+    transform: scale(var(--scale-dialog));
+  }
+}
+@keyframes fade-out {
+  to {
+    opacity: 0;
   }
 }
 @keyframes sheet-in {
   from {
     opacity: 0;
-    transform: translateX(16px);
+    transform: translateX(var(--dist-sheet));
+  }
+}
+@keyframes sheet-out {
+  to {
+    opacity: 0;
+    transform: translateX(var(--dist-sheet));
   }
 }
 
-dialog::backdrop {
-  background: rgb(4 7 12 / 0.6);
+/* The row glyph: tick and cross draw, the glyph settles 0.92 to 1 (MOTION.md 3). */
+.draw {
+  stroke-dasharray: 1 1;
+  animation: draw var(--dur-tick, 200ms) var(--ease-out) both;
 }
-
+.glyph-settle {
+  animation: settle 200ms var(--ease-out) both;
+}
+@keyframes draw {
+  from {
+    stroke-dashoffset: 1;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+@keyframes settle {
+  from {
+    transform: scale(0.92);
+  }
+}
 @media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
+  .glyph-settle {
+    animation: none;
   }
-  .spin {
-    animation: none !important;
+}
+
+/* Skeleton blocks breathe in phase; no shimmer sweep (MOTION.md 6). */
+.skeleton {
+  background: var(--color-raised);
+  animation: skeleton 1600ms var(--ease-in-out) infinite;
+}
+@keyframes skeleton {
+  0%,
+  100% {
+    opacity: 0.55;
   }
+  50% {
+    opacity: 0.85;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .skeleton {
+    animation: none;
+    opacity: 0.7;
+  }
+}
+html[data-hidden='true'] .skeleton {
+  animation-play-state: paused;
+}
+
+/* History and Settings switching inside the shell: fade and a 4 px rise from 60 ms (MOTION.md 2). */
+.section-in {
+  animation: rise-in var(--dur-base) var(--ease-out) 60ms both;
 }

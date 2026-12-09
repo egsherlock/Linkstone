@@ -1,37 +1,45 @@
-import { useEffect, useState } from 'react';
-import type { Plan, VersionDetail } from '../api/types';
+import { useEffect, useMemo, useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
+import type { AccountView, Plan, VersionDetail } from '../api/types';
 import { useApp } from '../state/app';
-import { FocusedLayout, ScreenTitle } from '../components/Layout';
-import { Button } from '../components/Button';
-import { Notice } from '../components/Notice';
-import { VersionIcon, VersionName } from '../components/VersionIcon';
-import { accountStatus } from '../logic/status';
-import { displayName } from '../logic/format';
+import { Footer, FooterNote, FocusedLayout, ScreenTitle, VersionEyebrow } from '../components/Layout';
+import { Button, TextButton } from '../components/Button';
+import { InlineNote } from '../components/Notice';
+import { AccountCard } from '../components/Account';
+import { accountStatus, versionState } from '../logic/status';
+import { compareAccountsByPlay, displayNames } from '../logic/accounts';
+import { labelOf } from '../logic/versions';
 import { t } from '../text/en';
-import { PickCard } from './FirstRun';
-import type { Job } from './Working';
+import { stepVariants } from '../ui/motion';
+import type { Job } from './jobs';
 
-/** DESIGN "Change main": pick, then one plain question, then progress. */
+/** Change main (FLOW 5.4): pick, then confirm, then the run. */
 export function ChangeMain({
   versionId,
   preselect,
+  initialStep = 'pick',
   mainSettingsMissing,
   onCancel,
   onStart,
   onHistory,
+  onFixFirst,
 }: {
   versionId: string;
   preselect?: string;
+  initialStep?: 'pick' | 'confirm';
   mainSettingsMissing?: boolean;
   onCancel: () => void;
   onStart: (job: Job) => void;
   onHistory: () => void;
+  onFixFirst: (accountId: string) => void;
 }) {
-  const { backend, settings } = useApp();
+  const { backend, settings, now } = useApp();
   const [detail, setDetail] = useState<VersionDetail | null>(null);
   const [pick, setPick] = useState<string | null>(preselect ?? null);
   const [plan, setPlan] = useState<Plan | null>(null);
   const [winner, setWinner] = useState<'current' | 'newMainsOwn'>('current');
+  const [step, setStep] = useState<'pick' | 'confirm'>(preselect ? initialStep : 'pick');
+  const [dir, setDir] = useState(1);
 
   useEffect(() => {
     void backend.versionDetail({ versionId }).then(setDetail);
@@ -40,108 +48,161 @@ export function ChangeMain({
   useEffect(() => {
     if (!pick) return;
     let live = true;
-    void backend
-      .buildPlan({ versionId, kind: 'changeMain', include: [], share: settings.share, newMain: pick })
-      .then((p) => live && setPlan(p));
+    void backend.buildPlan({ versionId, kind: 'changeMain', include: [], link: settings.link, newMain: pick }).then((p) => live && setPlan(p));
     return () => {
       live = false;
     };
-  }, [backend, versionId, pick, settings.share]);
+  }, [backend, versionId, pick, settings.link]);
 
+  const names = useMemo(() => displayNames(detail?.accounts ?? []), [detail]);
   if (!detail) return <FocusedLayout>{null}</FocusedLayout>;
-  const candidates = detail.accounts.filter((a) => !a.isMain);
+  const nameOf = (id: string) => names.get(id) ?? id;
+  const state = versionState(detail.card, detail.main);
+  const candidates = detail.accounts.filter((a) => !a.isMain).sort(compareAccountsByPlay);
   const picked = candidates.find((a) => a.id === pick);
-  const name = picked ? displayName(picked) : '';
-  const needsFixing = picked ? accountStatus(picked) === 'needsFixing' : false;
+  const name = picked ? nameOf(picked.id) : '';
+  const mainName = detail.main ? nameOf(detail.main) : '';
+  const needsFixing = picked ? accountStatus(picked, state) === 'needsFixing' : false;
   const asksWhich = !!plan && plan.newMain === pick && plan.questions.some((q) => q.kind === 'whichSettingsWin');
   const ready = !!picked && !!plan && plan.newMain === pick && !needsFixing;
+  const version = labelOf(detail.version);
 
   const start = (w: 'current' | 'newMainsOwn') => {
     if (!plan || !pick) return;
-    onStart({
-      versionId,
-      kind: 'changeMain',
-      plan,
-      req: { versionId, kind: 'changeMain', include: [], share: settings.share, newMain: pick, winner: w },
-    });
+    onStart({ versionId, kind: 'changeMain', plan, req: { versionId, kind: 'changeMain', include: [], link: settings.link, newMain: pick, winner: w } });
+  };
+  const go = (s: 'pick' | 'confirm') => {
+    setDir(s === 'confirm' ? 1 : -1);
+    setStep(s);
   };
 
-  const footer =
-    ready && mainSettingsMissing ? (
-      <>
-        <Button variant="primary" onClick={() => start('newMainsOwn')}>
-          {t.winnerOwn(name)}
+  const pickFooter = (
+    <Footer
+      onEscape={onCancel}
+      left={
+        !picked ? (
+          <FooterNote tone="answer">{t.pickFirst}</FooterNote>
+        ) : needsFixing ? (
+          <FooterNote tone="answer">
+            {t.changeMainRefused(name)}{' '}
+            <TextButton onClick={() => onFixFirst(picked.id)}>{t.fixFirst(name)}</TextButton>
+          </FooterNote>
+        ) : undefined
+      }
+      companion={<Button onClick={onCancel}>{t.cancel}</Button>}
+      main={
+        <Button variant="primary" main disabled={!ready} onClick={() => go('confirm')}>
+          {t.continue}
         </Button>
-        <Button onClick={onHistory}>{t.bringBack}</Button>
-        <Button variant="quiet" onClick={onCancel}>
-          {t.cancel}
+      }
+    />
+  );
+  const confirmFooter = mainSettingsMissing ? (
+    <Footer
+      onEscape={() => go('pick')}
+      left={
+        <Button variant="quiet" className="-ml-3" onClick={onHistory}>
+          {t.undoFromHistory}
         </Button>
-      </>
-    ) : (
-      <>
-        <Button variant="primary" disabled={!ready} onClick={() => start(asksWhich ? winner : 'current')}>
-          {t.changeMainButton}
+      }
+      companion={<Button onClick={() => go('pick')}>{t.back}</Button>}
+      main={
+        <Button variant="primary" main onClick={() => start('newMainsOwn')}>
+          {t.useOwnSettings(name)}
         </Button>
-        <Button onClick={onCancel}>{t.cancel}</Button>
-      </>
-    );
+      }
+    />
+  ) : (
+    <Footer
+      onEscape={() => go('pick')}
+      companion={<Button onClick={() => go('pick')}>{t.back}</Button>}
+      main={
+        <Button variant="primary" main disabled={!ready} onClick={() => start(asksWhich ? winner : 'current')}>
+          {t.changeMain}
+        </Button>
+      }
+    />
+  );
 
   return (
-    <FocusedLayout footer={footer}>
-      <div className="mb-3 flex items-center gap-2.5 text-[14px] text-ink-2">
-        <VersionIcon code={detail.version.code} size={32} />
-        <VersionName code={detail.version.code} />
-      </div>
-      <ScreenTitle>{t.pickNewMain}</ScreenTitle>
-      <div role="radiogroup" aria-label={t.pickNewMain} className="mt-6 grid grid-cols-2 gap-3">
-        {candidates.map((a) => (
-          <PickCard key={a.id} account={a} selected={a.id === pick} onSelect={() => setPick(a.id)} />
-        ))}
-      </div>
+    <AnimatePresence mode="popLayout" custom={dir} initial={false}>
+      <motion.div key={step} custom={dir} variants={stepVariants} initial="enter" animate="center" exit="exit" className="h-full">
+        {step === 'pick' ? (
+          <FocusedLayout footer={pickFooter}>
+            <VersionEyebrow code={detail.version.code} label={version} />
+            <ScreenTitle>{t.changeMainTitle}</ScreenTitle>
+            {mainName && <p className="mt-2 text-[15px] text-ink-2">{t.changeMainNow(mainName)}</p>}
+            <div role="radiogroup" aria-label={t.changeMainTitle} className="mt-6 flex flex-col gap-2">
+              {candidates.map((a) => (
+                <Choice key={a.id} account={a} name={nameOf(a.id)} selected={a.id === pick} onSelect={() => setPick(a.id)} now={now()} />
+              ))}
+            </div>
+            {picked && needsFixing && (
+              <div className="rise-in mt-4 flex items-center gap-4">
+                <InlineNote tone="warn" className="flex-1">
+                  {t.changeMainRefused(name)}
+                </InlineNote>
+                <Button size="sm" onClick={() => onFixFirst(picked.id)}>
+                  {t.fixFirst(name)}
+                </Button>
+              </div>
+            )}
+          </FocusedLayout>
+        ) : (
+          <FocusedLayout footer={confirmFooter}>
+            <VersionEyebrow code={detail.version.code} label={version} />
+            <ScreenTitle>{t.confirmTitle(name)}</ScreenTitle>
+            {mainSettingsMissing ? (
+              <p className="mt-3 max-w-[60ch] text-[15px] leading-relaxed text-ink">{t.mainSettingsMissing(mainName, name)}</p>
+            ) : asksWhich ? (
+              <fieldset className="mt-5">
+                <legend className="text-[15px] leading-relaxed text-ink">{t.changeMainWhich(name)}</legend>
+                <div className="mt-3 flex flex-col gap-2">
+                  {(['current', 'newMainsOwn'] as const).map((w) => (
+                    <label
+                      key={w}
+                      className={`press flex cursor-pointer items-center gap-3 rounded-[var(--radius-card)] border px-4 py-3 text-[14px] ${
+                        winner === w ? 'border-accent bg-raised text-ink' : 'border-line bg-surface text-ink-2 hover:border-line-strong hover:bg-hover'
+                      }`}
+                    >
+                      <input type="radio" name="winner" checked={winner === w} onChange={() => setWinner(w)} className="h-4 w-4 accent-[var(--color-accent)]" />
+                      {w === 'current' ? t.winnerCurrent(mainName) : t.winnerOwn(name)}
+                    </label>
+                  ))}
+                </div>
+                <p className="mt-3 text-[13px] text-ink-2">{t.otherSetKept}</p>
+              </fieldset>
+            ) : (
+              <p className="mt-3 max-w-[60ch] text-[15px] leading-relaxed text-ink">{t.changeMainSimple(name)}</p>
+            )}
+            <p className="mt-6 text-[13px] text-ink-2">{t.footerBackedUp}</p>
+          </FocusedLayout>
+        )}
+      </motion.div>
+    </AnimatePresence>
+  );
+}
 
-      {picked && needsFixing && (
-        <Notice tone="bad" live className="rise-in mt-4">
-          {t.changeMainRefused(name)}
-        </Notice>
-      )}
-      {ready && mainSettingsMissing && (
-        <Notice tone="bad" live className="rise-in mt-4">
-          {t.mainSettingsMissing(name)}
-        </Notice>
-      )}
-      {ready && !mainSettingsMissing && !asksWhich && (
-        <Notice tone="info" live className="rise-in mt-4">
-          {t.changeMainSimple(name)}
-        </Notice>
-      )}
-      {ready && !mainSettingsMissing && asksWhich && (
-        <fieldset className="rise-in mt-4 rounded-[var(--radius-card)] border border-line-strong bg-raised px-4 py-4">
-          <legend className="sr-only">{t.changeMainWhich(name)}</legend>
-          <p className="text-[14px] font-medium text-ink" aria-hidden="true">
-            {t.changeMainWhich(name)}
-          </p>
-          <div className="mt-3 flex flex-col gap-2">
-            {(['current', 'newMainsOwn'] as const).map((w) => (
-              <label
-                key={w}
-                className={`flex cursor-pointer items-center gap-3 rounded-lg border px-3 py-2.5 text-[14px] ${
-                  winner === w ? 'border-gold bg-surface text-ink' : 'border-line bg-surface text-ink-2 hover:border-line-strong'
-                }`}
-              >
-                <input
-                  type="radio"
-                  name="winner"
-                  checked={winner === w}
-                  onChange={() => setWinner(w)}
-                  className="h-4 w-4 accent-[var(--color-gold)]"
-                />
-                {w === 'current' ? t.winnerCurrent : t.winnerOwn(name)}
-              </label>
-            ))}
-          </div>
-          <p className="mt-3 text-[13px] text-ink-2">{t.otherSetKept}</p>
-        </fieldset>
-      )}
-    </FocusedLayout>
+function Choice({ account, name, selected, onSelect, now }: { account: AccountView; name: string; selected: boolean; onSelect: () => void; now: Date }) {
+  return (
+    <button
+      type="button"
+      role="radio"
+      aria-checked={selected}
+      tabIndex={selected ? 0 : -1}
+      onClick={onSelect}
+      className={`press w-full rounded-[var(--radius-card)] border px-4 py-3 text-left ${selected ? 'border-accent bg-raised' : 'border-line bg-surface hover:border-line-strong hover:bg-hover'}`}
+    >
+      <AccountCard
+        account={account}
+        name={name}
+        now={now}
+        lead={
+          <span aria-hidden="true" className={`mt-[3px] flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-full border ${selected ? 'border-accent' : 'border-line-hover'}`}>
+            <span className={`h-2.5 w-2.5 rounded-full bg-accent transition-[opacity,transform] duration-200 ${selected ? 'scale-100 opacity-100' : 'scale-60 opacity-0'}`} />
+          </span>
+        }
+      />
+    </button>
   );
 }

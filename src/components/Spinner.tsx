@@ -1,3 +1,4 @@
+/** A ring with a quarter arc. Spins; in reduced motion the arc stays still and pulses. */
 export function Spinner({ size = 16, className = '' }: { size?: number; className?: string }) {
   return (
     <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true" className={`spin shrink-0 ${className}`}>

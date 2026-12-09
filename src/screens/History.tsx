@@ -1,58 +1,69 @@
-import { useCallback, useEffect, useState } from 'react';
-import { Archive, HardDrive } from 'lucide-react';
-import type { HistoryEntry, HistoryResult, VersionCode } from '../api/types';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Archive, FolderOpen, HardDrive } from 'lucide-react';
+import type { HistoryEntry, HistoryResult, VersionDetail, VersionSummary } from '../api/types';
 import { useApp } from '../state/app';
-import { Button } from '../components/Button';
-import { VersionIcon, VersionName } from '../components/VersionIcon';
-import { formatBytes, shortDay } from '../logic/format';
+import { Button, TextButton } from '../components/Button';
+import { Modal } from '../components/Dialog';
+import { VersionIcon } from '../components/VersionIcon';
+import { displayNames } from '../logic/accounts';
 import { thingsText } from '../logic/loses';
-import { t } from '../text/en';
-import { UndoConfirm } from './UndoConfirm';
-import type { Job } from './Working';
+import { dayAndTime, formatBytes } from '../logic/time';
+import { labelOf } from '../logic/versions';
+import { joinList, t } from '../text/en';
+import { UndoConfirmBody } from './UndoConfirm';
+import type { Job } from './jobs';
 
 export function HistoryPage({
-  versionId,
-  code,
+  version,
   onUndo,
   autoConfirm,
 }: {
-  versionId: string;
-  code: VersionCode;
+  version: VersionSummary;
   onUndo: (job: Job) => void;
   /** Dev only: open the first undo confirmation. */
   autoConfirm?: boolean;
 }) {
   const { backend, now } = useApp();
+  const versionId = version.id;
   const [result, setResult] = useState<HistoryResult | null>(null);
-  const [confirming, setConfirming] = useState<string | null>(null);
+  const [detail, setDetail] = useState<VersionDetail | null>(null);
+  const [confirming, setConfirming] = useState<HistoryEntry | null>(null);
   const [backingUp, setBackingUp] = useState(false);
-  const [backedUp, setBackedUp] = useState<number | null>(null);
+  const [backedUp, setBackedUp] = useState<{ bytes: number; path?: string } | null>(null);
+  const [fresh, setFresh] = useState<Set<string>>(new Set());
 
   const load = useCallback(
     () =>
-      backend.history({ versionId }).then((r) => {
+      Promise.all([backend.history({ versionId }), backend.versionDetail({ versionId })]).then(([r, d]) => {
         setResult(r);
+        setDetail(d);
+        // A line written in the last few seconds gets a one-time highlight (MOTION.md 4).
+        const at = Date.now();
+        setFresh(new Set(r.entries.filter((e) => at - new Date(e.when).getTime() < 15_000).map((e) => e.id)));
         return r;
       }),
     [backend, versionId],
   );
   useEffect(() => {
     void load().then((r) => {
-      if (autoConfirm) setConfirming(r.entries.find((e) => e.undoable && e.backup.kind === 'ok')?.id ?? null);
+      if (autoConfirm) setConfirming(r.entries.find((e) => e.undoable && e.backup.kind === 'ok') ?? null);
     });
   }, [load, autoConfirm]);
+  const names = useMemo(() => displayNames(detail?.accounts ?? []), [detail]);
 
-  if (!result) return <div className="h-[200px]" />;
+  if (!result || !detail) return <div className="h-[200px]" />;
+  const nameOf = (id: string) => names.get(id) ?? id;
   const stored = result.entries.reduce((sum, e) => sum + (e.backup.kind === 'missing' ? 0 : e.restorePointBytes), 0);
+  const label = labelOf(version);
 
   return (
     <div className="fade-in">
-      <div className="flex items-end justify-between gap-6">
+      <div className="flex items-start justify-between gap-6">
         <div>
-          <h1 className="text-[24px] leading-tight font-semibold tracking-[-0.01em] text-ink">{t.history}</h1>
-          <p className="mt-1 flex items-center gap-2 text-[13px] text-ink-2">
-            <VersionIcon code={code} size={24} />
-            <VersionName code={code} />
+          <h1 className="text-[24px] leading-tight font-semibold tracking-[-0.012em] text-ink">{t.history}</h1>
+          <p className="mt-1.5 flex items-center gap-2 text-[14px] text-ink-2">
+            <VersionIcon code={version.code} size={20} />
+            {label}
           </p>
         </div>
         <Button
@@ -62,7 +73,7 @@ export function HistoryPage({
             setBackingUp(true);
             const r = await backend.backupEverything({ versionId }, () => {});
             setBackingUp(false);
-            if (r.path) setBackedUp(r.bytes);
+            setBackedUp(r);
             await load();
           }}
         >
@@ -70,61 +81,68 @@ export function HistoryPage({
         </Button>
       </div>
 
-      {backedUp !== null && (
-        <p role="status" className="rise-in mt-3 text-right text-[13px] text-ok-ink">
-          {t.backedUp(formatBytes(backedUp))}
+      {backedUp && (
+        <p role="status" className="rise-in mt-3 text-right text-[13px] text-ink-2">
+          {t.backedUpTo(formatBytes(backedUp.bytes), backedUp.path ?? '')}
         </p>
       )}
 
       {result.entries.length === 0 ? (
-        <p className="mt-6 rounded-[var(--radius-card)] border border-dashed border-line-strong px-5 py-8 text-center text-[14px] text-ink-2">
-          {t.nothingYet}
-        </p>
+        <p className="mt-7 rounded-[var(--radius-card)] border border-dashed border-line-strong px-5 py-10 text-center text-[14px] text-ink-2">{t.nothingYet}</p>
       ) : (
-        <ul className="mt-5 overflow-hidden rounded-[var(--radius-card)] border border-line">
+        <ul className="mt-6 overflow-hidden rounded-[var(--radius-card)] border border-line">
           {result.entries.map((e, i) => (
-            <li key={e.id} className={`bg-surface ${i > 0 ? 'border-t border-line' : ''}`}>
-              <HistoryLine
-                entry={e}
-                code={code}
-                now={now()}
-                confirming={confirming === e.id}
-                onAsk={() => setConfirming(e.id)}
-              />
-              {confirming === e.id && (
-                <div className="px-4 pb-4">
-                  <UndoConfirm
-                    historyId={e.id}
-                    versionId={versionId}
-                    backup={e.backup}
-                    onCancel={() => setConfirming(null)}
-                    onConfirm={(accountIds, acceptPartial) => onUndo({ versionId, kind: 'undo', historyId: e.id, accountIds, acceptPartial })}
-                  />
-                </div>
-              )}
+            <li key={e.id} className={`bg-surface ${i > 0 ? 'border-t border-line' : ''} ${fresh.has(e.id) ? 'highlight' : ''}`}>
+              <HistoryLine entry={e} code={version} nameOf={nameOf} now={now()} onAsk={() => setConfirming(e)} onShow={() => void backend.openRestorePoint({ historyId: e.id })} />
             </li>
           ))}
         </ul>
       )}
 
-      <div className="mt-4 flex flex-col gap-1.5 text-[13px] text-ink-2">
-        <p className="flex items-center gap-2">
-          <HardDrive size={15} className="shrink-0 text-ink-3" aria-hidden="true" />
-          {t.storedSize(formatBytes(stored))}
-          <span className="text-ink-3">·</span>
-          {t.backupsInGameFolder}
+      <div className="mt-4 flex gap-2.5 text-[13px] leading-snug text-ink-2">
+        <HardDrive size={15} className="mt-px shrink-0 text-ink-3" aria-hidden="true" />
+        <p>
+          <span className="text-ink">{t.storage(formatBytes(stored), detail.drive)}</span>
+          <span className="block">{t.storageHow}</span>
         </p>
       </div>
 
       {result.olderBackups > 0 && (
-        <section className="mt-6" aria-labelledby="older-title">
+        <section className="mt-8" aria-labelledby="older-title">
           <h2 id="older-title" className="mb-2 text-[13px] font-semibold text-ink-2">
             {t.olderBackupsHeading}
           </h2>
-          <p className="rounded-[var(--radius-card)] border border-line bg-surface px-4 py-3 text-[13px] text-ink-2">
-            {t.olderBackups(result.olderBackups)}
-          </p>
+          <div className="flex items-center gap-4 rounded-[var(--radius-card)] border border-line bg-surface px-4 py-3 text-[13px] text-ink-2">
+            <p className="min-w-0 flex-1">{t.olderBackups(result.olderBackups)}</p>
+            <Button size="sm" icon={<FolderOpen size={14} />} onClick={() => void backend.revealVersionFolder({ versionId })}>
+              {t.show}
+            </Button>
+          </div>
         </section>
+      )}
+
+      {confirming && (
+        <Modal
+          title={t.undoTitle}
+          onClose={() => setConfirming(null)}
+          footer={(close) => (
+            <>
+              <Button onClick={close}>{t.cancel}</Button>
+              <Button
+                variant="primary"
+                main
+                autoFocus
+                onClick={() =>
+                  onUndo({ versionId, kind: 'undo', historyId: confirming.id, accountIds: confirming.accountIds, acceptPartial: confirming.backup.kind === 'partial' })
+                }
+              >
+                {confirming.backup.kind === 'partial' ? t.undoWhatsLeft : t.undo}
+              </Button>
+            </>
+          )}
+        >
+          <UndoConfirmBody historyId={confirming.id} versionId={versionId} backup={confirming.backup} entry={confirming} />
+        </Modal>
       )}
     </div>
   );
@@ -133,32 +151,54 @@ export function HistoryPage({
 function HistoryLine({
   entry,
   code,
+  nameOf,
   now,
-  confirming,
   onAsk,
+  onShow,
 }: {
   entry: HistoryEntry;
-  code: VersionCode;
+  code: VersionSummary;
+  nameOf: (id: string) => string;
   now: Date;
-  confirming: boolean;
   onAsk: () => void;
+  onShow: () => void;
 }) {
   const missing = entry.backup.kind === 'missing';
+  const accounts = entry.kind === 'changeMain' || entry.kind === 'backup' ? '' : joinList(entry.accountIds.map(nameOf));
+  const things = entry.kind === 'backup' || entry.kind === 'changeMain' ? '' : thingsText(entry.things);
+  const meta = [accounts, things].filter(Boolean);
   return (
-    <div className="flex min-h-[56px] items-center gap-3.5 px-4 py-2.5">
-      <VersionIcon code={code} size={32} ring="var(--color-surface)" />
+    <div className="flex min-h-[60px] items-center gap-3.5 px-4 py-3">
+      <VersionIcon code={code.code} size={20} />
       <div className="min-w-0 flex-1">
-        <p className="text-[14px] text-ink">
-          {t.historyEntry(entry.kind, entry.count, thingsText(entry.things))}
-          <span className="text-ink-2">, {shortDay(entry.when, now)}</span>
+        <p className="flex flex-wrap items-baseline gap-x-2 text-[14px] leading-5 text-ink">
+          <span>{t.historyLine(entry.kind, entry.accountIds.length, thingsText(entry.things), entry.newMain ? nameOf(entry.newMain) : '')}</span>
+          <span className="text-[13px] whitespace-nowrap text-ink-3">{dayAndTime(entry.when, now)}</span>
         </p>
-        {missing && <p className="mt-0.5 text-[13px] text-warn-ink">{t.backupMissing}</p>}
+        <p className="mt-0.5 text-[13px] leading-5 text-ink-2">
+          {meta.map((m, i) => (
+            <span key={i}>
+              {i > 0 && <span className="mx-1.5 text-ink-3">·</span>}
+              {m}
+            </span>
+          ))}
+          {entry.kind === 'backup' && entry.savedTo && <span>{entry.savedTo}</span>}
+          {!missing && entry.kind !== 'backup' && (
+            <span className="whitespace-nowrap">
+              {meta.length > 0 && <span className="mx-1.5 text-ink-3">·</span>}
+              <TextButton onClick={onShow}>{t.showInFileManager()}</TextButton>
+            </span>
+          )}
+        </p>
+        {missing && <p className="mt-1 text-[13px] leading-snug text-ink-3">{t.backupMissing}</p>}
       </div>
-      {entry.undoable && !confirming && (
-        <Button size="sm" variant="secondary" disabled={missing} onClick={onAsk}>
+      {entry.undoneBy ? (
+        <span className="shrink-0 text-[13px] text-ink-3">{t.undone}</span>
+      ) : entry.undoable ? (
+        <Button size="sm" disabled={missing} onClick={onAsk}>
           {t.undo}
         </Button>
-      )}
+      ) : null}
     </div>
   );
 }

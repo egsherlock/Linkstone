@@ -1,3 +1,6 @@
+// What the backend has done, account by account. The presenter
+// (./presenter.ts) decides when the screen catches up; this reducer stays the
+// source of truth.
 import type { AccountId, AccountStep, ProgressEvent, UiError } from '../api/types';
 
 export type RowStep = AccountStep | 'done' | 'failed';
@@ -5,37 +8,44 @@ export type RowStep = AccountStep | 'done' | 'failed';
 export interface ProgressRow {
   step: RowStep;
   error?: UiError;
+  /** When the backend reached each step, in ms on the caller's clock. */
+  reached: Partial<Record<RowStep, number>>;
 }
 
 export interface ProgressState {
   order: AccountId[];
   rows: Record<AccountId, ProgressRow>;
   blocked: 'game' | 'battleNet' | null;
+  /** The backend said it was blocked at some point and has since carried on. */
+  wasBlocked: boolean;
   running: boolean;
   finished: boolean;
+  finishedAt: number | null;
 }
 
 export type ProgressAction =
-  | { kind: 'event'; event: ProgressEvent }
+  | { kind: 'event'; event: ProgressEvent; at: number }
   /** Start again for just these accounts; the others keep their result. */
   | { kind: 'retry'; accountIds: AccountId[] };
 
 export function initialProgress(accountIds: AccountId[]): ProgressState {
   return {
     order: accountIds,
-    rows: Object.fromEntries(accountIds.map((id) => [id, { step: 'waiting' as RowStep }])),
+    rows: Object.fromEntries(accountIds.map((id) => [id, { step: 'waiting' as RowStep, reached: {} }])),
     blocked: null,
+    wasBlocked: false,
     running: true,
     finished: false,
+    finishedAt: null,
   };
 }
 
 /** Steps only move forward; a late or repeated event never moves a row back. */
-const rank: Record<RowStep, number> = {
+export const stepRank: Record<RowStep, number> = {
   waiting: 0,
-  savingBackup: 1,
-  sharing: 2,
-  puttingBack: 2,
+  backingUp: 1,
+  linking: 2,
+  bringingBack: 2,
   checking: 3,
   done: 4,
   failed: 4,
@@ -44,30 +54,39 @@ const rank: Record<RowStep, number> = {
 export function progressReducer(state: ProgressState, action: ProgressAction): ProgressState {
   if (action.kind === 'retry') {
     const rows = { ...state.rows };
-    for (const id of action.accountIds) rows[id] = { step: 'waiting' };
-    return { ...state, rows, blocked: null, running: true, finished: false };
+    for (const id of action.accountIds) rows[id] = { step: 'waiting', reached: {} };
+    return { ...state, rows, blocked: null, running: true, finished: false, finishedAt: null };
   }
-  const e = action.event;
-  const setRow = (id: AccountId, row: ProgressRow) => {
-    if (!(id in state.rows)) return state;
-    if (rank[row.step] < rank[state.rows[id].step]) return state;
-    return { ...state, blocked: null, rows: { ...state.rows, [id]: row } };
+  const { event: e, at } = action;
+  const setRow = (id: AccountId, step: RowStep, error?: UiError): ProgressState => {
+    const row = state.rows[id];
+    if (!row) return state;
+    if (stepRank[step] < stepRank[row.step]) return state;
+    const reached = { ...row.reached, [step]: row.reached[step] ?? at };
+    return {
+      ...state,
+      blocked: null,
+      wasBlocked: state.wasBlocked || state.blocked !== null,
+      rows: { ...state.rows, [id]: { step, error, reached } },
+    };
   };
   switch (e.kind) {
     case 'started':
       return { ...state, running: true, finished: false };
     case 'accountStep':
-      return setRow(e.accountId, { step: e.step });
+      return setRow(e.accountId, e.step);
     case 'accountDone':
-      return setRow(e.accountId, { step: 'done' });
+      return setRow(e.accountId, 'done');
     case 'accountFailed':
-      return setRow(e.accountId, { step: 'failed', error: e.error });
+      return setRow(e.accountId, 'failed', e.error);
     case 'blockedByGame':
       return { ...state, blocked: 'game' };
     case 'blockedByBattleNet':
       return { ...state, blocked: 'battleNet' };
+    case 'unblocked':
+      return { ...state, blocked: null, wasBlocked: state.wasBlocked || state.blocked !== null };
     case 'finished':
-      return { ...state, blocked: null, running: false, finished: true };
+      return { ...state, blocked: null, running: false, finished: true, finishedAt: at };
   }
 }
 
@@ -80,7 +99,7 @@ export function progressCounts(state: ProgressState) {
   };
 }
 
-/** The account currently being worked on, if any. */
-export function activeAccount(state: ProgressState): AccountId | null {
-  return state.order.find((id) => rank[state.rows[id].step] > 0 && rank[state.rows[id].step] < 4) ?? null;
+/** No account has started yet: cancelling now changes nothing. */
+export function nothingStarted(state: ProgressState): boolean {
+  return state.order.every((id) => state.rows[id].step === 'waiting');
 }

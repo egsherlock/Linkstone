@@ -1,34 +1,123 @@
 import { useEffect, useRef, type ReactNode } from 'react';
+import { CircleAlert, Clock, ShieldCheck } from 'lucide-react';
+import type { VersionCode } from '../api/types';
 import { AppMark } from './AppMark';
+import { VersionIcon } from './VersionIcon';
 
-/** One-question screens: first run, working, change main. */
-export function FocusedLayout({ children, footer }: { children: ReactNode; footer?: ReactNode }) {
+/** Width of the content column on full-window screens; the footer aligns to it. */
+const COLUMN = 'mx-auto w-full max-w-[680px] px-6';
+
+/**
+ * One-question screens: first run, linking, change main. The mark at the top
+ * and the footer bar never move between steps; only the body changes.
+ */
+export function FocusedLayout({ children, footer, center }: { children: ReactNode; footer?: ReactNode; center?: boolean }) {
   return (
     <div className="flex h-full flex-col bg-canvas">
       <header className="flex h-14 shrink-0 items-center px-6">
         <AppMark />
       </header>
-      <main className="min-h-0 flex-1 overflow-y-auto">
-        <div className="mx-auto w-full max-w-[640px] px-6 pt-4 pb-6">{children}</div>
+      <main className="relative min-h-0 flex-1 overflow-y-auto overflow-x-hidden" data-scroll-body>
+        <div className={`${COLUMN} ${center ? 'flex min-h-full flex-col justify-center pb-16' : 'pt-4 pb-8'}`}>{children}</div>
       </main>
-      {footer && (
-        <footer className="shrink-0 border-t border-line bg-canvas">
-          <div className="mx-auto flex w-full max-w-[640px] items-center gap-3 px-6 py-3.5">{footer}</div>
-        </footer>
-      )}
+      {footer}
     </div>
   );
 }
 
-/** A screen heading that takes focus when the screen appears, for keyboard and screen-reader users. */
+const isTyping = (el: Element | null) =>
+  !!el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || (el as HTMLElement).isContentEditable);
+
+/**
+ * The footer bar (FLOW 5.1): far left a reassurance, the reason the main
+ * button is off, or a quiet tertiary action; at the right the companion
+ * ("Back", "Cancel") and then the main button, rightmost. Enter presses the
+ * main button unless focus is in a text field or on another button; Escape
+ * presses the companion when it is Back or Cancel.
+ */
+export function Footer({
+  left,
+  companion,
+  main,
+  onEscape,
+}: {
+  left?: ReactNode;
+  companion?: ReactNode;
+  main?: ReactNode;
+  onEscape?: () => void;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || document.querySelector('dialog[open]')) return;
+      const active = document.activeElement;
+      if (e.key === 'Enter') {
+        if (isTyping(active) || (active && active.tagName === 'BUTTON') || (active as HTMLElement | null)?.getAttribute?.('role') === 'switch') return;
+        const btn = ref.current?.querySelector<HTMLButtonElement>('button[data-main="true"]');
+        if (btn && !btn.disabled) {
+          e.preventDefault();
+          btn.click();
+        }
+      } else if (e.key === 'Escape' && onEscape) {
+        if (isTyping(active)) return;
+        e.preventDefault();
+        onEscape();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onEscape]);
+  return (
+    <footer className="shrink-0 border-t border-line bg-canvas">
+      <div ref={ref} className={`${COLUMN} flex h-[72px] items-center gap-2`}>
+        <div className="mr-auto flex min-w-0 items-center">{left}</div>
+        {companion}
+        {main}
+      </div>
+    </footer>
+  );
+}
+
+const noteIcon = {
+  safe: <ShieldCheck size={16} className="shrink-0 text-ink-2" aria-hidden="true" />,
+  wait: <Clock size={16} className="shrink-0 text-ink-2" aria-hidden="true" />,
+  answer: <CircleAlert size={16} className="shrink-0 text-warn" aria-hidden="true" />,
+} as const;
+
+/** The far-left line of a footer: reassurance (shield), waiting (clock), or "answer first" (amber). Never in a box. */
+export function FooterNote({ tone, children, onClick }: { tone: keyof typeof noteIcon; children: ReactNode; onClick?: () => void }) {
+  const body = (
+    <span className="flex items-center gap-2.5 text-[13px] leading-snug text-ink">
+      {noteIcon[tone]}
+      <span className="min-w-0 max-w-[360px]">{children}</span>
+    </span>
+  );
+  return (
+    <span role="status" aria-live="polite" className="fade-in min-w-0" onClick={onClick}>
+      {body}
+    </span>
+  );
+}
+
+/** A screen heading that takes focus as the screen appears (screen readers are never kept waiting). */
 export function ScreenTitle({ children, className = '' }: { children: ReactNode; className?: string }) {
   const ref = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
     ref.current?.focus({ preventScroll: true });
   }, []);
   return (
-    <h1 ref={ref} tabIndex={-1} className={`text-[24px] leading-tight font-semibold tracking-[-0.01em] text-ink outline-none ${className}`}>
+    <h1 ref={ref} tabIndex={-1} className={`text-[24px] leading-[1.2] font-semibold tracking-[-0.012em] text-ink outline-none ${className}`}>
       {children}
     </h1>
+  );
+}
+
+/** The version's icon (24 px) and name above a first-run screen's title (FLOW 3.3). */
+export function VersionEyebrow({ code, label }: { code: VersionCode; label: string }) {
+  return (
+    <div className="mb-3 flex h-6 items-center gap-2.5 text-[14px] text-ink-2">
+      <VersionIcon code={code} size={24} />
+      <span>{label}</span>
+    </div>
   );
 }

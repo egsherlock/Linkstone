@@ -1,19 +1,21 @@
 import type { Backend } from './backend';
 import { isTauri } from './backend';
-import { MockBackend } from './mock/mockBackend';
-import { isScenario, type ScenarioName } from './mock/scenarios';
 import { TauriBackend } from './tauri';
 
 export type { Backend } from './backend';
 
-/** The scenario named in the URL (`?scenario=…`), or the first-run default. */
-export function scenarioFromUrl(search = window.location.search): ScenarioName {
-  const name = new URLSearchParams(search).get('scenario');
-  return isScenario(name) ? name : 'firstRun';
-}
-
-/** The real backend inside Tauri; the mock anywhere else. */
-export function createBackend(): Backend {
+/**
+ * The real backend inside Tauri. In a development browser, the mock backend,
+ * loaded on demand: `import.meta.env.DEV` is false in a production build, so
+ * the bundler drops this branch and the mock never ships.
+ */
+export async function createBackend(): Promise<Backend> {
   if (isTauri()) return new TauriBackend();
-  return new MockBackend(scenarioFromUrl());
+  if (import.meta.env.DEV) {
+    const { MockBackend } = await import('./mock/mockBackend');
+    const { scenarioFromUrl } = await import('./mock/scenarios');
+    const speed = Number(new URLSearchParams(window.location.search).get('speed') ?? '1');
+    return new MockBackend(scenarioFromUrl(), { speed: Number.isFinite(speed) ? speed : 1 });
+  }
+  return new TauriBackend();
 }

@@ -1,34 +1,46 @@
-// Every sentence a user can see, in one place. Wording comes from
-// docs/DESIGN.md word for word; anything DESIGN.md does not give is marked
-// "not in DESIGN.md" so it can be reviewed.
+// Every sentence a user can see, in one place.
+//
+// Sources, in the order that wins: docs/ux/DIRECTION.md, the owner's words in
+// it, docs/ux/FLOW.md (section 2.3 term table, section 6 screens), then
+// docs/ux/CLARITY.md (section 3 text table), then the messages of
+// docs/DESIGN.md that FLOW keeps word for word. Strings no spec gives are
+// marked "new wording, owner has not reviewed".
+//
+// One verb: link. Never "share", never the folder words (a test enforces it).
 import type {
   AccountNow,
-  HistoryKind,
+  ClassicExpansion,
+  AccountStatus,
+  LinkThing,
   LookOnlyReason,
-  ShareThing,
+  Playstyle,
   StatusReason,
   VersionCode,
 } from '../api/types';
 
-/** Windows says "PC" and "drive"; macOS says "Mac" and "folder" (DESIGN "Words"). */
+/** Windows says "PC" and "drive"; macOS says "Mac" and "folder". */
 let platform: 'windows' | 'macos' = 'windows';
 export function setTextPlatform(p: 'windows' | 'macos') {
   platform = p;
 }
-const pc = () => (platform === 'macos' ? 'Mac' : 'PC');
-const drive = () => (platform === 'macos' ? 'folder' : 'drive');
+export const pc = () => (platform === 'macos' ? 'Mac' : 'PC');
+const driveWord = () => (platform === 'macos' ? 'folder' : 'drive');
+const signIn = () => (platform === 'macos' ? 'your Mac' : 'Windows');
+const fileManager = () => (platform === 'macos' ? 'Finder' : 'File Explorer');
 
-/** "a", "a and b", "a, b and c" (no Oxford comma, as in DESIGN.md). */
+/** "a", "a and b", "a, b and c" (no Oxford comma). */
 export function joinList(items: string[]): string {
   if (items.length <= 1) return items.join('');
   return `${items.slice(0, -1).join(', ')} and ${items[items.length - 1]}`;
 }
 
+/** "1 account", "3 accounts". */
 export function plural(n: number, one: string, many: string): string {
   return `${n} ${n === 1 ? one : many}`;
 }
+const accounts = (n: number) => plural(n, 'account', 'accounts');
 
-export const thingName: Record<ShareThing, string> = {
+export const thingName: Record<LinkThing, string> = {
   addonSettings: 'addon settings',
   keybinds: 'keybinds',
   macros: 'macros',
@@ -37,8 +49,8 @@ export const thingName: Record<ShareThing, string> = {
   chatWindows: 'chat windows',
 };
 
-/** Toggle labels in "Change" and Settings. */
-export const thingLabel: Record<ShareThing, string> = {
+/** Toggle labels on the review screen and in Settings. */
+export const thingLabel: Record<LinkThing, string> = {
   addonSettings: 'Addon settings',
   keybinds: 'Keybinds',
   macros: 'Macros',
@@ -47,18 +59,18 @@ export const thingLabel: Record<ShareThing, string> = {
   chatWindows: 'Chat windows',
 };
 
-/** Short hint under a toggle (from DESIGN.md "What gets shared"). */
-export const thingHint: Partial<Record<ShareThing, string>> = {
+export const thingHint: Partial<Record<LinkThing, string>> = {
   gameSettings: 'Camera, nameplates, chat options',
+  hudLayout: "The game's Edit Mode layout", // new wording, owner has not reviewed
 };
 
-/** Names from DESIGN.md "Version icons and test-version markers". */
+/** FLOW 3.1. Classic takes its expansion's name when known (DIRECTION ruling 12). */
 export const versionName: Record<VersionCode, string> = {
   wow: 'Retail',
   wowt: 'Retail test realm',
   wowxptr: 'Retail test realm 2',
   wow_beta: 'Retail beta',
-  wow_alpha: 'Retail alpha',
+  wowdev: 'Retail alpha',
   wow_classic: 'Classic',
   wow_classic_ptr: 'Classic test realm',
   wow_classic_era: 'Classic Era',
@@ -68,335 +80,545 @@ export const versionName: Record<VersionCode, string> = {
   wow_classic_beta: 'Forever test client',
   wow_classic_titan: 'Titan Reforged',
 };
+/** DIRECTION ruling 12: Classic named by its current expansion when the build says. */
+export const expansionName: Record<ClassicExpansion, string> = {
+  classic: 'Classic',
+  burningCrusade: 'Burning Crusade Classic',
+  wrath: 'Wrath of the Lich King Classic',
+  cataclysm: 'Cataclysm Classic',
+  mistsOfPandaria: 'Mists of Pandaria Classic',
+  warlordsOfDraenor: 'Warlords of Draenor Classic',
+  legion: 'Legion Classic',
+};
 
-/** Second line under a version's name, where one helps. */
-export const versionSubtitle: Partial<Record<VersionCode, string>> = {
-  wow_classic: 'Currently Mists of Pandaria', // not in DESIGN.md (from its table)
-  wow_classic_ptr: 'Currently Mists of Pandaria',
+export const playstyleName: Record<Playstyle, string> = {
+  pve: 'PvE',
+  pvp: 'PvP',
+  rp: 'RP',
+  rppvp: 'RP-PvP',
+  hardcore: 'Hardcore',
+};
+
+export const statusText: Record<AccountStatus, string> = {
+  main: 'Main',
+  linked: 'Linked',
+  needsUpdate: 'Needs update',
+  needsFixing: 'Needs fixing',
+  notLinked: 'Not linked',
+  newNotLinked: 'New, not linked yet',
+  notChecked: 'Not checked',
 };
 
 export const reasonText: Record<StatusReason, string> = {
-  turnedOff: 'You turned it off',
+  turnedOff: 'You chose not to link it',
   differentLogin: 'Different Battle.net login',
   notPlayedForAYear: 'Not played for over a year',
   setUpByAnotherTool: 'Set up by another tool',
   managedByAnotherProgram: 'Managed by another program',
   unsupportedFolderSetting: "Uses a folder setting Linkstone doesn't support",
-  sharingBroke: 'Sharing broke',
-  gameUpdateUndid: 'A game update undid sharing',
-  playedWhileOff: 'Played while sharing was off',
-  staleCopy: "A copy of your main's that no longer updates",
-  sharesThroughAnother: 'Shares through another account',
+  outsideFolder: 'Uses a folder outside the game', // CLARITY fix 1
+  linkBroke: 'The link broke',
+  gameUpdateUnlinked: 'A game update unlinked it',
+  playedWhileUnlinked: 'Played while unlinked',
+  oldCopy: "Has an old copy of your main's addon settings",
+  linkedThroughAnother: 'Linked through another account',
+  driveNotConnected: "Its drive isn't connected", // new wording, owner has not reviewed
 };
 
 export const t = {
   appName: 'Linkstone',
+  versions: 'Game versions', // screen-reader label for the rail
+  cancel: 'Cancel',
+  back: 'Back',
+  close: 'Close',
+  done: 'Done',
+  gotIt: 'Got it',
+  undo: 'Undo',
+  tryAgain: 'Try again',
+  copyReport: 'Copy report',
+  copied: 'Copied',
+  couldntCopy: "Couldn't copy", // MOTION.md
+  reportCopied: 'Report copied', // MOTION.md, screen readers
+  checkAgain: 'Check again', // CLARITY feature 4
+  checking: 'Checking…', // MOTION.md section 5
 
-  // ---- First run
-  findingWow: 'Finding WoW…', // not in DESIGN.md (the step's name)
-  notFound: () => `Couldn't find World of Warcraft on this ${pc()}.`,
+  // ---------------------------------------------------------------- first open
+  lookingForWow: 'Looking for World of Warcraft…',
+  notFoundTitle: () => `Couldn't find World of Warcraft on this ${pc()}`,
+  notFoundBody: 'If WoW is installed somewhere unusual, show Linkstone the folder you installed it in.',
+  notWowFolder: "That folder doesn't hold World of Warcraft. Pick the folder WoW is installed in.",
   findItMyself: 'Find it myself',
   lookAgain: 'Look again',
-  notWowFolder: "That folder doesn't hold World of Warcraft. Pick the folder WoW is installed in.", // not in DESIGN.md
-  isThisYourMain: 'Is this your main?',
-  yesContinue: 'Yes, continue',
-  pickAnother: 'Pick another',
-  mainWarning:
-    'This account has no characters and almost no addon settings. Most people pick the account they play most. Use it anyway?',
-  useItAnyway: 'Use it anyway',
-  alreadyShareMain: (main: string) => `Your accounts already share ${main}'s addon settings. Keep ${main} as your main?`,
-  keepMain: (main: string) => `Keep ${main}`,
-  useInstead: (other: string) => `Use ${other} instead`,
-  whatWillHappen: "Here's what will happen.",
-  sharedWithThese: (things: string) => `Shared with these accounts: ${things}.`,
-  change: 'Change',
-  backedUpFirst: 'Everything replaced is backed up first. Undo any time from History.',
-  shareNow: 'Share now',
-  back: 'Back',
-  setUpLater: (name: string) => `${name}: set up later`,
-  include: 'Include',
-  losesNothing: 'Nothing to replace',
-  loses: (things: string) => `Its ${things} will be replaced by your main's`,
-  groupYours: 'Your Battle.net login',
+  onlyOneTitle: "Only one account here, so there's nothing to link yet",
+  onlyOneBody: 'Bought another licence? Log in on it once, then come back.',
+
+  // Pick your main (DIRECTION ruling 1)
+  whichMain: 'Which account is your main?',
+  whichMainIntro:
+    'The one you play most. Linkstone makes your other accounts use its addon settings, keybinds, macros and HUD layout.',
+  safetyLine: 'Nothing changes until you press Link now. Everything replaced is backed up first.',
+  isItSafe: 'Is it safe?', // CLARITY feature 12
+  continue: 'Continue',
+  useAnyway: (name: string) => `Use ${name} anyway`,
+  doThisLater: 'Do this later',
+  moreOldAccounts: (n: number) =>
+    n === 1 ? '1 more account not played for over a year' : `${n} more accounts not played for over a year`,
+  noteAlreadyLinked: (main: string) => `Your accounts are already linked to ${main}.`,
+  noteAlreadyLinkedPickOther: (main: string, picked: string) =>
+    `Your accounts are already linked to ${main}. Picking ${picked} makes it the main instead. ${main}'s addon settings are kept and can be brought back.`,
+  noteNoCharacters: (name: string) =>
+    `${name} has no characters and almost no addon settings. Most people pick the account they play most.`,
+  noteFewerSettings: (name: string, other: string) =>
+    `${name} has far fewer addon settings than ${other}. Most people pick the account they play most.`,
+  noteTwoMains: (a: string, b: string) =>
+    `Your accounts are linked to two different mains, ${a} and ${b}. Pick one. The other's addon settings are kept and can be brought back.`,
+  noteOtherLogin: (name: string) => `${name} looks like it's on a different Battle.net login. Only pick it if it's yours.`,
+
+  // Battle.net login groups (FLOW 6.4)
+  groupYours: 'This Battle.net login',
   groupOther: 'Another Battle.net login',
   groupLegacy: 'Older WoW login',
-  // Review row notes
-  alreadyShared: "Already shares your main's addon settings.",
-  differentLogin: "Looks like a different Battle.net login. Only include it if it's yours.",
-  strayFile: (name: string) => `${name} has a stray file where its addon settings belong. It will be moved into the backup.`,
+
+  // Is it safe? (CLARITY feature 12; four lines, new wording, owner has not reviewed)
+  safeTitle: 'Is it safe?',
+  safeLines: () => [
+    'Linkstone only changes settings: addon settings, keybinds, macros and HUD layout. Never the game itself or your characters.',
+    'It never changes anything while World of Warcraft is running.',
+    'Everything it replaces is backed up first.',
+    'Every change can be undone from History.',
+  ],
+
+  // Review (FLOW 6.5)
+  reviewTitle: "Here's what will change",
+  reviewSummary: (n: number, main: string, things: string) =>
+    `${n === 1 ? '1 account will' : `${n} accounts will`} be linked to ${main}. ${n === 1 ? "It'll" : "They'll"} use its ${things}.`,
+  reviewSummaryNone: 'No accounts will be linked yet.', // new wording, owner has not reviewed
+  change: 'Change',
+  linkToggle: 'Link',
+  losesNothing: 'Nothing to replace',
+  loses: (things: string) => `Replaced, and kept in a backup: ${things}`,
+  alreadyLinked: 'Already linked to your main.',
+  notLinking: (n: number) => `Not linking (${n})`,
+  differentLoginRow: "Looks like a different Battle.net login. Only link it if it's yours.",
+  unexpectedFile: (name: string) =>
+    `${name} has an unexpected file where its addon settings go. It will be moved into the backup.`, // CLARITY
   changedMoreRecently: (name: string, thing: string) =>
-    `${name}'s ${thing} were changed more recently than your main's. They'll be replaced and kept in the backup.`,
+    `${name}'s ${thing} were changed more recently than your main's.`,
+  takesOverOtherTool:
+    "Another tool linked this account. Linkstone backs up that setup, removes the other tool's link and links it to your main.", // new wording, owner has not reviewed
   readOnly: (name: string, thing: string) => `${name}'s ${thing} file is locked (read-only). Replace it anyway?`,
   replaceIt: 'Replace it',
   skip: 'Skip',
-  willReplace: 'Will be replaced', // not in DESIGN.md (answer shown after "Replace it")
-  willSkip: 'Will be left as it is', // not in DESIGN.md (answer shown after "Skip")
-  answerFirst: 'Answer the question above first.', // not in DESIGN.md
+  willReplace: 'Will be replaced',
+  willSkip: 'Will be left as it is',
+  gameOpenLine: (version: string) => `World of Warcraft (${version}) is open. Close it before linking. Linkstone waits for you.`,
+  battleNetLine: (version: string) => `Battle.net is updating ${version}. Linkstone waits for it to finish.`, // new wording, owner has not reviewed
+  footerBackedUp: 'Everything replaced is backed up first. You can undo it from History.',
+  answerFirst: (name: string) => `Answer the question on ${name} first.`,
+  turnOnOne: 'Turn on at least one account to link.',
+  nothingToLink: 'Turn on at least one thing to link.', // new wording, owner has not reviewed
+  cantLinkHere: "Can't link here. See above.",
+  linkNow: 'Link now',
 
-  // ---- Working and finished
-  stepLabel: {
+  // ---------------------------------------------------------------- linking
+  linkingTitle: (n: number) => `Linking ${accounts(n)}`,
+  updatingTitle: (n: number) => `Updating ${accounts(n)}`, // new wording, owner has not reviewed
+  fixingTitle: (n: number) => `Fixing ${accounts(n)}`, // new wording, owner has not reviewed
+  changingMainTitle: 'Changing main', // new wording, owner has not reviewed
+  unlinkingTitle: (n: number) => `Unlinking ${accounts(n)}`, // new wording, owner has not reviewed
+  bringingBackTitle: (n: number) => `Bringing back ${accounts(n)}`, // new wording, owner has not reviewed
+  progressOf: (done: number, total: number) => `${done} of ${total}`,
+  step: {
     waiting: 'Waiting',
-    savingBackup: 'Saving a backup',
-    sharing: 'Sharing',
-    puttingBack: 'Bringing back', // not in DESIGN.md (bring-back progress)
+    backingUp: 'Backing up',
+    linking: 'Linking',
+    updating: 'Updating',
+    fixing: 'Fixing',
+    bringingBack: 'Bringing back',
+    unlinking: 'Unlinking', // new wording, owner has not reviewed
     checking: 'Checking',
-    done: 'Shared',
-    broughtBack: 'Brought back', // not in DESIGN.md
-    failed: 'Not changed', // not in DESIGN.md (the reason follows in full)
+    linked: 'Linked',
+    updated: 'Updated',
+    fixed: 'Fixed',
+    broughtBack: 'Brought back',
+    unlinked: 'Unlinked', // new wording, owner has not reviewed
+    notChanged: 'Not changed',
   },
-  progressCount: (done: number, total: number) => `${done} of ${total} ${total === 1 ? 'account' : 'accounts'}`,
-  allSet: (n: number) => `All set. ${plural(n, 'account now shares', 'accounts now share')} your main's setup.`,
-  partDone: (done: number, total: number) => `${done} of ${total} done.`,
-  allBroughtBack: (n: number) => `${plural(n, 'account', 'accounts')} brought back.`, // not in DESIGN.md
-  logInOnce: 'Log in once on each account to pick up keybinds and macros.',
-  twoAtOnce: 'Playing on two at once? Change addon settings on your main and close it last.',
+  largeBackup: 'Large backup, still working', // MOTION.md 3, proposal
+  waitGame: (version: string) => `Close World of Warcraft (${version}) to continue. This carries on by itself once it's closed.`,
+  waitBattleNet: (version: string) => `Battle.net is updating ${version}. This carries on when it finishes.`,
+  waitResumed: 'World of Warcraft closed. Carrying on.', // MOTION.md 3, proposal
+  nothingChangedYet: 'Nothing has changed yet.',
+  closingMidRun: (name: string) => `Linkstone is finishing ${name}. It will close when that's done.`,
+
+  // ---------------------------------------------------------------- linked
+  linkedTitle: (n: number, main: string) =>
+    `Linked. ${n === 1 ? '1 account now uses' : `${n} accounts now use`} ${main}'s setup.`,
+  partLinked: (done: number, total: number) => `${done} of ${total} linked.`,
+  updatedTitle: (n: number) => `Updated. ${n === 1 ? '1 account now has' : `${n} accounts now have`} your main's latest setup.`, // new wording, owner has not reviewed
+  fixedTitle: (n: number) => `Fixed. ${n === 1 ? '1 account is' : `${n} accounts are`} linked again.`, // new wording, owner has not reviewed
+  partFixed: (done: number, total: number) => `${done} of ${total} fixed.`, // new wording, owner has not reviewed
+  partUpdated: (done: number, total: number) => `${done} of ${total} updated.`, // new wording, owner has not reviewed
+  mainChangedDone: (name: string) => `${name} is now your main.`,
+  unlinkedTitle: (n: number) => `Unlinked ${accounts(n)}. Each keeps its own copy now.`, // new wording, owner has not reviewed
+  broughtBackTitle: (n: number) => `Brought back ${accounts(n)}.`, // new wording, owner has not reviewed
+  nowTrue: (text: string) => `Now ${text}.`, // new wording, owner has not reviewed (DIRECTION ruling 15)
+  tipLogIn: 'Log in once on each account to pick up keybinds and macros.',
+  tipInStep:
+    'Addon settings stay in step by themselves. When you change keybinds, macros or HUD layout on your main, Linkstone offers to update the others.',
+  tipTwoAtOnce: 'Playing two at once? Change addon settings on your main, and close it last.',
+  leftAlone: (n: number) => (n === 1 ? '1 thing was left alone' : `${n} things were left alone`), // CLARITY fix 15
   mainHasNoMacros: "Your main has no saved macros yet, so other accounts' macros were left as they are.",
   mainFileEmpty: (thing: string) => `Your main's ${thing} file is empty, so it wasn't copied.`,
   characterKeybinds: (n: number) => `${plural(n, 'character uses', 'characters use')} their own keybinds, so those weren't changed.`,
   keybindsBroughtBack: (name: string) =>
-    `${name}'s old keybinds are back. If you've logged in on ${name} since sharing, the game may bring the shared ones back from Blizzard's servers.`,
-  updateOffer: () =>
-    `Want a heads-up if a game update undoes sharing? Linkstone can check when you sign in to ${platform === 'macos' ? 'your Mac' : 'Windows'}.`,
+    `${name}'s old keybinds are back. If you've logged in on ${name} since it was linked, the game may bring your main's back from Blizzard's servers.`,
+  offerTitle: 'Tell me if a game update breaks a link',
+  offerBody: () => `Linkstone can check when you sign in to ${signIn()}.`,
   turnOn: 'Turn on',
-  noThanks: 'No thanks',
-  updateOfferOn: "Turned on. You can change this in Settings.", // not in DESIGN.md
-  done: 'Done',
-  undo: 'Undo',
-  tryAgain: 'Try again',
-  copyReport: 'Copy report',
-  copied: 'Copied', // not in DESIGN.md
+  offerOn: 'Turned on. You can change this in Settings.',
+  next: (version: string) => `Next: ${version}`,
+  putBack: 'Put back as it was.',
 
-  // ---- Errors (DESIGN "Messages")
-  fileInUseKnown: (name: string, program: string) =>
-    `Couldn't change ${name}: ${program} has one of its files open. Close ${program} and try again.`,
-  fileInUseUnknown:
-    "Couldn't change this account: a file was in use. Close anything that has it open and try again. A folder window or a command window open inside WoW's folder can also cause this.",
+  // ---------------------------------------------------------------- errors
+  nothingWasChanged: 'Nothing was changed.', // DIRECTION ruling 10
+  fileInUseKnown: (name: string, program: string, verb = 'link') =>
+    `Couldn't ${verb} ${name}: ${program} has one of its files open. Close ${program}, then press Try again.`,
+  fileInUseUnknown: (name: string, verb = 'link') =>
+    `Couldn't ${verb} ${name}: something has one of its files open. Close your addon manager and any ${fileManager()} windows in the WoW folder, then press Try again.`,
   accessDenied: (name: string) =>
-    `Windows won't let Linkstone change ${name}'s settings. They may belong to another Windows user on this PC.`,
+    `Windows won't let Linkstone change ${name}'s settings. They may belong to another Windows user on this PC. Sign in as the person who installed WoW, or copy the report.`,
   programFilesNoPermission:
-    "Windows won't let Linkstone change files in this WoW folder. If you always run WoW as administrator, that's why.",
-  ransomware:
-    'Windows security blocked Linkstone from changing your WoW folder. Allow Linkstone under Ransomware protection, then try again.',
-  notEnoughSpace: (d: string) => `Not enough free space on ${drive()} ${d} to do this safely. Free up some space and try again.`,
-  notEnoughSpaceStop: (n: number, need: string, d: string, free: string) =>
-    `Giving ${plural(n, 'account', 'accounts')} their own copy needs ${need}. ${platform === 'macos' ? 'Folder' : 'Drive'} ${d} has ${free} free.`,
-  busy: 'Linkstone is still finishing something. Try again in a moment.', // not in DESIGN.md
-  unknownError: (name: string) => `Couldn't change ${name}. It was put back as it was.`, // not in DESIGN.md
+    "Windows won't let Linkstone change files in this WoW folder, usually because WoW is set to run as administrator. Copy the report and send it to whoever helps you.",
+  ransomware: 'Windows security blocked Linkstone from changing your WoW folder.',
+  ransomwareHow:
+    'Open Windows Security > Virus & threat protection > Ransomware protection > Allow an app, add Linkstone, then press Try again.',
+  openWindowsSecurity: 'Open Windows Security', // CLARITY fix 8
+  notEnoughSpace: (d: string, need: string, free: string) =>
+    `Linkstone needs ${need} free on ${driveWord()} ${d} and there is ${free}. Free up some space, then press Try again.`, // CLARITY fix 8
+  notEnoughSpaceUnlink: (n: number, need: string, d: string, free: string) =>
+    `Unlinking ${accounts(n)} needs ${need}, so each keeps its own copy. ${platform === 'macos' ? 'Folder' : 'Drive'} ${d} has ${free} free.`,
+  busy: 'Linkstone is still finishing something. Try again in a moment.',
+  unknownError: (name: string, verb = 'link') => `Couldn't ${verb} ${name}. It was put back as it was. Press Try again, or copy the report.`,
 
-  // ---- Waiting (DESIGN "Messages")
-  gameRunning: (version: string) =>
-    `Close World of Warcraft (${version}) to continue. This carries on by itself once it's closed.`,
-  battleNetUpdating: (version: string) => `Battle.net is updating ${version}. This carries on when it finishes.`,
+  // ---------------------------------------------------------------- home
+  history: 'History',
+  settings: 'Settings',
+  oldInstallsHidden: (n: number) => `${plural(n, 'old install', 'old installs')} hidden`,
+  sectionMain: 'Main',
+  sectionLinked: 'Linked accounts',
+  sectionNotLinked: (n: number) => `Not linked (${n})`,
+  sectionAccounts: 'Accounts', // not-set-up versions have no main yet; new wording, owner has not reviewed
+  foundLinked: (main: string) => `Linkstone found your accounts already linked to ${main}. It checks them every time it opens.`,
+  railNeeds: (version: string, sentence: string) => `${version}: ${sentence}`,
 
-  // ---- Home card
-  allUpToDate: (n: number) => `All ${plural(n, 'account', 'accounts')} up to date`,
+  // Card sentences (FLOW 2.3)
+  allLinked: (n: number) => `All ${accounts(n)} linked`,
   checkedJustNow: 'Checked just now',
-  checkedAgo: (ago: string) => `Checked ${ago}`, // not in DESIGN.md (later form of "Checked just now")
-  patchUndid: (n: number) => `A game update undid sharing on ${plural(n, 'account', 'accounts')}`,
-  smallFix: (n: number) => `Sharing needs a small fix on ${plural(n, 'account', 'accounts')}`,
+  checkedAgo: (ago: string) => `Checked ${ago}`, // new wording, owner has not reviewed
+  patchUnlinked: (n: number) => `A game update unlinked ${accounts(n)}`,
+  smallFix: (n: number) => (n === 1 ? '1 link needs a small fix' : `${n} links need a small fix`),
+  smallFixStake: (names: string) => `${names} still ${names.includes(' and ') ? 'work' : 'works'}, but won't follow your main until it's fixed.`, // new wording, owner has not reviewed
   fixNow: 'Fix now',
   mainChanged: (things: string) => `Your main's ${things} changed`,
-  updateN: (n: number) => `Update ${plural(n, 'account', 'accounts')}`,
-  newLicence: "New licence found. Share your main's setup with it?",
-  share: 'Share',
+  updateN: (n: number) => `Update ${accounts(n)}`,
+  newAccount: (name: string) => `New account found: ${name}. Link it to your main?`,
+  linkIt: 'Link it',
   notNow: 'Not now',
-  notSetUp: 'Not set up yet',
-  setUp: 'Set up',
+  notLinkedYet: 'Not linked yet',
+  linkAccounts: 'Link accounts',
+  linkN: (n: number) => `Link ${accounts(n)}`,
+  someNotLinked: (n: number) => (n === 1 ? "1 account isn't linked yet" : `${n} accounts aren't linked yet`),
   settingsReset: (version: string) =>
-    `It looks like ${version}'s settings were reset. Your old ones are still in the game folder. Set up sharing again?`,
+    `It looks like ${version}'s settings were reset. Your old ones are still in the game folder. Link your accounts again?`,
+  linkAgain: 'Link again',
   neverPlayed: () => `Not played on this ${pc()} yet. Play it once, then come back.`,
-  onlyOneAccount: (version: string) =>
-    `Only one account found for ${version}. Nothing to share yet. Bought another licence? Log in on it once, then come back.`,
-  // not in DESIGN.md: an account that failed, or one included again by hand
-  notSharedYet: (n: number) => `${plural(n, "account isn't", "accounts aren't")} sharing your main's setup yet`,
-  // What "Needs fixing" puts at stake (under the card sentence)
+  onlyOneHome: (version: string) =>
+    `Only one account found for ${version}, so there's nothing to link yet. Bought another licence? Log in on it once, then come back.`,
   stakeBroke: (name: string) => `Until it's fixed, addon changes made on ${name} aren't saved.`,
-  stakeUndid: (names: string, many: boolean) =>
+  stakeUnlinked: (names: string, many: boolean) =>
     many
       ? `Until it's fixed, ${names} use their own addon settings, not your main's. Changes made there won't reach your other accounts.`
       : `Until it's fixed, ${names} uses its own addon settings, not your main's. Changes made there won't reach your other accounts.`,
-  // Account questions
-  sharingBroke: (name: string) =>
-    `Sharing broke on ${name}. The folder it used has moved or gone. Until it's fixed, addon changes made on ${name} aren't saved.`,
-  playedWhileOff: (name: string) =>
-    `${name} was played while sharing was off, so it saved its own addon settings. Fixing replaces them with your main's. ${name}'s are kept and can be brought back.`,
+  linkBrokeCard: (name: string) => `${name}'s link broke. The folder it used has moved or gone.`,
+  playedWhileUnlinkedCard: (name: string) => `${name} was played while it was unlinked, so it saved its own addon settings.`,
+  playedWhileUnlinkedStake: (name: string) =>
+    `Fixing replaces them with your main's. ${name}'s are kept and can be brought back.`,
   unpluggedDrive: (name: string, d: string) =>
-    `${name} shared addon settings from ${drive()} ${d}, which isn't connected. Share your main's instead?`,
-  outsideFolder: (name: string) =>
-    `${name} shares addon settings with a folder outside this game. Share your main's instead?`,
-  shareYourMains: "Share your main's",
+    `${name} is linked to addon settings on ${driveWord()} ${d}, which isn't connected. Link it to your main instead?`,
+  outsideFolder: (name: string) => `${name} is linked to a folder outside this game. Link it to your main instead?`,
+  linkToMain: 'Link to your main',
+  manageThis: 'Let Linkstone manage this', // DIRECTION ruling 11
   leaveIt: 'Leave it',
 
-  // Look only
-  lookOnly: (reason: LookOnlyReason, version: string, names: string[]): string => {
+  // Look-only cards (DESIGN messages kept where FLOW keeps them; CLARITY fix 2 adds the way out)
+  lookOnly: (reason: LookOnlyReason, version: string, names: string[], extra: { cloud?: string; newer?: string }): string => {
+    const [a = 'WoW1', b = 'WoW3'] = names;
     switch (reason) {
       case 'safeMode':
-        return `Linkstone was interrupted last time and couldn't tidy up ${version} on its own. Nothing will change until this is sorted out.`; // not in DESIGN.md
+        return `Linkstone was interrupted last time and couldn't tidy up ${version} on its own. Your game works as normal.`;
       case 'otherWindowsUser':
         return 'Linkstone is running as a different Windows user. Close it and open it normally to make changes.';
       case 'movedByAnotherTool':
-        return `${version}'s settings have been moved to another place by another tool. Linkstone can't work there yet.`;
+        return `${version}'s settings have been moved to another place by another tool. Linkstone only works with them inside the game folder.`;
       case 'restorePointsMoved':
         return `Linkstone's backup folder for ${version} has been moved. Put it back in the game folder to make changes.`;
       case 'otherWindow':
         return `Linkstone is already working on ${version} in another window.`;
       case 'historyDamaged':
-        return "Linkstone's history file is damaged. Your settings are fine. Nothing will change until this is sorted out.";
+        return "Linkstone's record of past changes is damaged. Your settings and game are fine.";
       case 'newerHistory':
-        return 'This history was written by a newer Linkstone. Update Linkstone to make changes.';
+        return extra.newer
+          ? `A newer Linkstone (${extra.newer}) was used here. Update Linkstone to make changes.`
+          : 'A newer Linkstone was used here. Update Linkstone to make changes.';
       case 'programFilesNoPermission':
-        return t.programFilesNoPermission;
+        return "Windows won't let Linkstone change files in this WoW folder, usually because WoW is set to run as administrator.";
       case 'mainKeptOutside':
-        return "Your main's addon settings are kept in a folder outside the game, set up by another tool. Linkstone can't share them safely. Pick another main, or undo that setup first.";
+        return `${a}'s addon settings are kept in a folder outside the game, set up by another tool. Linkstone can't link to them safely. Pick another main, or undo that setup first.`;
       case 'mainFolderMissing':
-        return "Your main's addon settings folder is missing. Pick another main or bring back a backup.";
+        return `${a}'s addon settings folder is missing. Pick another main or bring back a backup.`;
       case 'twoMains':
-        return `Your accounts share addon settings from two accounts, ${names[0] ?? 'WoW1'} and ${names[1] ?? 'WoW3'}. Pick one main. The other's settings are kept and can be brought back.`;
+        return `Your accounts are linked to two different mains, ${a} and ${b}. Pick one. The other's addon settings are kept and can be brought back.`;
       case 'unsupportedDrive':
-        return t.unsupportedDrive();
+        return `Can't link accounts here: WoW is on a ${driveWord()} that doesn't allow it.`;
       case 'cloudFolder':
-        return t.cloudFolder();
+        return extra.cloud
+          ? `Can't link accounts here: WoW is inside your ${extra.cloud} folder, which keeps copies of everything in it.`
+          : "Can't link accounts here: WoW is in a folder that a cloud service keeps copies of.";
+      case 'waitingToTidy':
+        return "Waiting to finish last time's change."; // CLARITY fix 1
     }
   },
-  unsupportedDrive: () => `Can't share settings here: WoW is on a ${drive()} that doesn't allow it.`,
-  // not in DESIGN.md
-  cloudFolder: () => "Can't share settings here: WoW is in a folder that a cloud service keeps copies of.",
+  // The how-to under a look-only card (CLARITY fix 2), where the way out is outside Linkstone.
+  lookOnlyHow: (reason: LookOnlyReason, version: string, names: string[]): string | null => {
+    const [a = 'WoW1'] = names;
+    switch (reason) {
+      case 'safeMode':
+      case 'historyDamaged':
+      case 'programFilesNoPermission':
+        return 'Copy the report and send it to whoever helps you.';
+      case 'otherWindowsUser':
+        return 'This usually means it was opened with Run as administrator.'; // CLARITY
+      case 'movedByAnotherTool':
+        return `Move ${version}'s settings back with the tool that moved them, then press Check again.`; // new wording, owner has not reviewed
+      case 'restorePointsMoved':
+        return `It belongs in a folder called Linkstone, inside ${version}'s game folder.`; // new wording, owner has not reviewed
+      case 'otherWindow':
+        return 'Use that window, or close it and press Check again.';
+      case 'newerHistory':
+        return null;
+      case 'mainKeptOutside':
+        return `To undo that setup, remove the link your other tool made for ${a}, then press Check again.`; // CLARITY fix 2
+      case 'mainFolderMissing':
+      case 'twoMains':
+        return null;
+      case 'unsupportedDrive':
+        return `Move WoW to another ${driveWord()} with Battle.net's Settings > Game install, then press Check again.`;
+      case 'cloudFolder':
+        return "Move WoW out of that folder with Battle.net's Settings > Game install, then press Check again.";
+      case 'waitingToTidy':
+        return `Close World of Warcraft (${version}) so it can tidy up. Nothing else changes until then.`; // new wording, owner has not reviewed
+    }
+  },
+  chooseMain: 'Choose one main', // new wording, owner has not reviewed
+  pickAnotherMain: 'Pick another main',
+  undoFromHistory: 'Undo from History',
+  showGameFolder: (version: string) => `Show the ${version} folder`,
 
-  // ---- App-level notices
+  // ---------------------------------------------------------------- notices
+  interrupted: 'Linkstone was interrupted last time.',
+  interruptedPutBack: (name: string) => `${name} was put back as it was.`,
+  interruptedFinished: (name: string) => `${name}'s link was finished.`,
   interruptedGameOpen: (version: string) =>
     `Linkstone was interrupted last time. Close World of Warcraft (${version}) so it can tidy up.`,
-  interruptedPutBack: (name: string) => `Linkstone was interrupted last time. ${name} was put back as it was.`,
-  interruptedFinished: (name: string) => `Linkstone was interrupted last time. ${name}'s sharing was finished.`,
   preferencesReadOnly: () => `Linkstone can't save its preferences on this ${pc()}. Everything else still works.`,
   runFromZip: 'Unzip Linkstone first, then open it from there.',
+  runFromZipHow: 'In File Explorer, right-click the zip, choose Extract All, then open Linkstone from the new folder.',
   macPreview: 'Mac: preview, not tested with the game',
   /** The system notification from the sign-in check (sent by the Rust side). */
-  updateNotice: (version: string) => `A game update undid sharing on ${version}. Open Linkstone to fix it.`,
-  dismiss: 'Dismiss', // not in DESIGN.md
+  updateNotice: (version: string) => `A game update unlinked your ${version} accounts. Open Linkstone to fix it.`,
 
-  // ---- Statuses
-  status: {
-    main: 'Main',
-    upToDate: 'Up to date',
-    needsUpdate: 'Needs update',
-    needsFixing: 'Needs fixing',
-    notIncluded: 'Not included',
-  },
-
-  // ---- Home and Details
-  accounts: 'Accounts', // not in DESIGN.md (list heading)
-  history: 'History',
-  settings: 'Settings',
-  oldInstallsHidden: (n: number) => `${plural(n, 'old install', 'old installs')} hidden`,
-  oldInstall: 'Old install', // not in DESIGN.md
+  // ---------------------------------------------------------------- accounts
   andMore: (n: number) => `and ${n} more`,
-  noCharacters: 'No characters yet', // not in DESIGN.md
-  neverPlayedAccount: 'Never played', // not in DESIGN.md
-  played: (when: string) => `Played ${when}`, // not in DESIGN.md
-  versions: 'Game versions', // not in DESIGN.md (screen-reader label)
-  sharedWithThisAccount: 'Shared with this account', // not in DESIGN.md
-  nothingSharedYet: 'Nothing shared yet', // not in DESIGN.md
+  noCharactersYet: 'No characters yet',
+  notPlayedHere: () => `Not played on this ${pc()}`, // docs/CHARACTERS.md
+  timeUnknown: 'Unknown', // docs/CHARACTERS.md
+  played: (when: string) => `Played ${when}`,
+  otherLoginSuffix: 'other login', // CLARITY fix 5: "WoW1 (other login)"
+  oldLoginSuffix: 'old login', // new wording, owner has not reviewed
+
+  // Details panel (FLOW 7.3)
+  usesFromMain: 'What this account uses from your main',
+  isMainNote: 'Your main. Linked accounts use its setup.',
+  notLinkedYetDetails: 'Not linked yet',
+  brokenThing: 'broken', // CLARITY fix 12
+  charactersHeading: (n: number) => `Characters (${n})`,
+  charactersOnPcHeading: (n: number) => `Characters on this ${pc()} (${n})`,
+  searchPlaceholder: (playstyles: boolean) => (playstyles ? 'Search names or playstyles' : 'Search names or realms'),
+  found: (n: number) => `${n} found`,
+  noMatch: 'No characters match',
+  groupRecent: 'Played in the last month',
+  groupEarlier: 'Earlier',
+  groupOld: 'Over a year ago',
+  groupUnknown: 'Play time unknown', // new wording, owner has not reviewed
+  groupNotHere: () => `Not played on this ${pc()}`,
+  groupLeftover: () => `Older characters on this ${pc()}`, // docs/CHARACTERS.md 4
+  leftoverExplain: "Characters you've deleted, renamed or moved can still have a folder here.", // docs/CHARACTERS.md 4
+  noCharactersDetails: (name: string) => `No characters yet. Log in on ${name} once and its characters will show here.`,
+  timesReset:
+    'Some play times on this account were reset all at once, so they show as Unknown.', // new wording, owner has not reviewed
   nickname: 'Nickname',
-  nicknameHint: 'Shown instead of the character names', // not in DESIGN.md
-  save: 'Save', // not in DESIGN.md
-  close: 'Close', // not in DESIGN.md
-  isMainNote: 'Your main. Other accounts share its setup.', // not in DESIGN.md
-  folderLabel: 'Folder', // not in DESIGN.md
-  licenceLabel: 'In game', // not in DESIGN.md
+  nicknameHint: (licence: string) => `Shown instead of ${licence}`,
+  save: 'Save',
+  saved: 'Saved', // MOTION.md 4
+  aboutAccount: 'About this account',
+  inGame: 'In game',
+  folder: 'Folder',
+  battleNetLogin: 'Battle.net login',
+  loginThis: 'this one',
+  loginAnother: 'another one',
+  loginOlder: 'an older WoW login',
+  linkThisAccount: 'Link this account',
+  linkOnHint: "On: uses your main's setup.", // CLARITY fix 12
+  linkOffHint: 'Off: keeps its own settings.', // CLARITY fix 12
+  lockedHint: 'Another tool looks after this account, so this switch is off.', // new wording, owner has not reviewed
   ownAddonSettings:
     "This account has its own addon settings. Your main's will replace them. Theirs are kept and can be brought back.",
   copiesKeepChangingBack: (name: string) =>
     `${name}'s keybinds keep changing back. They may be saved on Blizzard's servers for that licence.`,
-  staleCopyRow: "Its addon settings are a copy of your main's that no longer updates.",
-  setUpByAnotherToolNote: "This account's whole folder is shared with another account by another tool. Linkstone leaves it alone.",
+  copiesKeepChangingBackHow: (name: string) => `Log in on ${name}, set them once, then log out normally.`, // CLARITY fix 2, unverified remedy
+  setUpByAnotherToolNote: 'Another tool has joined this account\'s whole folder to another account. Linkstone leaves it alone.',
   managedByAnotherProgram: (name: string) =>
     `${name}'s addon settings folder is managed by another program. Linkstone leaves it alone.`,
   unsupportedFolderSetting: (name: string) => `${name}'s folder uses a setting Linkstone doesn't support.`,
+  oldCopyNote: "Its addon settings are an old copy of your main's that no longer updates.",
 
-  // ---- History
-  historyEntry: (kind: HistoryKind, n: number, things: string): string => {
+  // ---------------------------------------------------------------- history
+  historyLine: (kind: string, n: number, things: string, newMain: string): string => {
     switch (kind) {
-      case 'share':
-        return `Shared with ${plural(n, 'account', 'accounts')}`;
+      case 'link':
+        return `Linked ${accounts(n)}`;
       case 'repair':
-        return `Fixed sharing on ${plural(n, 'account', 'accounts')}`; // not in DESIGN.md
+        return n === 1 ? 'Fixed 1 link' : `Fixed ${n} links`;
       case 'update':
-        return `Updated ${things} on ${plural(n, 'account', 'accounts')}`; // not in DESIGN.md
+        return `Updated ${things} on ${accounts(n)}`;
       case 'changeMain':
-        return 'Changed main'; // not in DESIGN.md
-      case 'stopSharing':
-        return `Stopped sharing on ${plural(n, 'account', 'accounts')}`; // not in DESIGN.md
+        return `Changed main to ${newMain}`;
+      case 'unlinkAll':
+        return `Unlinked ${accounts(n)}`;
       case 'backup':
-        return 'Backed up everything'; // not in DESIGN.md
-      case 'bringBack':
-        return `Brought back ${plural(n, 'account', 'accounts')}`; // not in DESIGN.md
+        return 'Backed up everything';
+      default:
+        return `Brought back ${accounts(n)}`;
     }
   },
-  // not in DESIGN.md: the undo confirmation, built from DESIGN's description
-  undoComesBack: (names: string) => `Brings back what ${names} had before this change.`,
-  undoNow: 'Now:',
+  undone: 'Undone', // new wording, owner has not reviewed (MOTION "Brought back, 9 Dec" reads as a second event)
+  showInFileManager: () => `Show in ${fileManager()}`,
+  undoTitle: 'Undo this change?', // CLARITY fix 11
+  undoComesBack: (names: string, when: string) => `${names} go back to what they had before ${when}.`, // CLARITY
+  undoComesBackOne: (name: string, when: string) => `${name} goes back to what it had before ${when}.`, // CLARITY
+  rightNow: 'Right now:', // CLARITY
   accountNow: (name: string, now: AccountNow) =>
-    now === 'sharesMain'
-      ? `${name} shares your main's setup`
-      : now === 'ownSettings'
-        ? `${name} uses its own settings`
-        : `${name} isn't sharing`,
-  undoKeepsCopy: 'A copy of how things are now is kept first, so this can be undone too.',
-  bringBack: 'Bring back', // not in DESIGN.md (confirm button)
-  cancel: 'Cancel',
+    now === 'linkedToMain' ? `${name} is linked to your main` : now === 'ownSettings' ? `${name} uses its own settings` : `${name} isn't linked`,
+  alsoUndoesNewer: 'Newer changes to these accounts will also be undone.', // CLARITY fix 11
+  undoKeepsCopy: 'Your current setup is backed up first, so you can undo this too.', // CLARITY
   backupMissing: "This backup is missing. It may have been moved or deleted, so this change can't be undone from here.",
   backupPartial: (missing: number, total: number) =>
-    `Part of this backup is missing (${missing} of ${total} files). Bring back what's there?`,
-  bringBackWhatsThere: "Bring back what's there",
+    `Part of this backup is missing (${missing} of ${total} files). Undo with what's left?`, // CLARITY
+  undoWhatsLeft: "Undo with what's left",
+  olderBackupsHeading: 'Made by another tool',
   olderBackups: (n: number) =>
     `Found ${plural(n, 'older backup', 'older backups')} of addon settings made by another tool. Linkstone leaves them where they are.`,
-  olderBackupsHeading: 'Made by another tool', // not in DESIGN.md
-  backupsInGameFolder: 'Backups are kept inside the game folder. Uninstalling the game removes them.',
+  show: 'Show',
+  storage: (size: string, d: string) => `Backups use ${size} on ${driveWord()} ${d}`, // CLARITY
+  storageHow:
+    'They stay until you delete them. Uninstalling WoW deletes them too, so use Back up everything now to keep a copy elsewhere.', // CLARITY
   backUpEverything: 'Back up everything now',
-  backingUp: 'Backing up…', // not in DESIGN.md
-  storedSize: (size: string) => `Stored: ${size}`, // not in DESIGN.md
-  nothingYet: 'No changes yet. Every change Linkstone makes will be listed here.', // not in DESIGN.md
-  backedUp: (size: string) => `Backed up ${size}.`, // not in DESIGN.md
+  backingUp: 'Backing up…',
+  backedUpTo: (size: string, where: string) => `Backed up ${size} to ${where}.`, // new wording, owner has not reviewed
+  nothingYet: 'No changes yet. Every change Linkstone makes will be listed here.',
 
-  // ---- Settings
-  advanced: 'Advanced',
-  settingLabel: {
-    shareTestRealm: 'Share addons between Retail and its test realm',
-    addFolder: 'Add a folder by hand',
-    showHidden: 'Show hidden versions',
-    changeMain: 'Change main',
-    includeOld: 'Include old accounts',
-    tellMe: 'Tell me after a game update',
-    stopSharing: 'Stop sharing everything',
-    copyReport: 'Copy report',
-  },
-  settingHint: {
-    includeOld: 'Accounts not played for over a year', // not in DESIGN.md
-    showHidden: 'Old installs that Battle.net no longer manages', // not in DESIGN.md
-    copyReport: 'A plain summary to send to whoever is helping you', // not in DESIGN.md
-    addFolder: "For a copy of WoW that wasn't found", // not in DESIGN.md
-    tellMe: () => `Checks when you sign in to ${platform === 'macos' ? 'your Mac' : 'Windows'}`, // not in DESIGN.md
-  },
-  later: 'Later', // not in DESIGN.md (DESIGN lists it as "(later)")
-  shareWhat: 'Also share', // not in DESIGN.md (settings group heading)
-  forVersion: (version: string) => `For ${version}`, // not in DESIGN.md
-  folderAdded: 'Folder added.', // not in DESIGN.md
-  // not in DESIGN.md: warnings before "Change main" and "Stop sharing everything"
-  changeMainWarning: (version: string) =>
-    `Pick a new main for ${version}. Everything replaced is backed up first, and you can undo it from History.`,
-  stopSharingWarning: (version: string) =>
-    `Every other account on ${version} gets its own copy of what it shares now. Your main keeps its own.`,
+  // ---------------------------------------------------------------- settings (FLOW 7.5)
+  alsoUse: "Also use your main's",
+  changeMain: 'Change main',
+  changeMainHint: (main: string) => `Now: ${main}`, // CLARITY fix 17
+  testRealmAddons: "Use Retail's addons on its test realm",
+  later: 'Later',
+  groupLinkstone: 'Linkstone',
+  tellMe: 'Tell me if a game update breaks a link',
+  tellMeHint: () => `Checks when you sign in to ${signIn()}`,
+  showHidden: 'Show hidden versions',
+  showHiddenHint: 'Old installs that Battle.net no longer manages',
+  includeOld: 'Include old accounts',
+  includeOldHint: 'Offer accounts not played for over a year for linking', // new wording, owner has not reviewed
+  addFolder: 'Add a folder by hand',
+  addFolderHint: "For a copy of WoW that wasn't found",
+  addFolderButton: 'Add folder', // CLARITY
+  folderAdded: 'Folder added.',
+  copyReportHint: 'A summary for whoever helps you. No passwords.', // CLARITY
+  safeHint: 'What Linkstone changes, and how to undo it', // new wording, owner has not reviewed
+  dangerHeading: 'Unlink', // new wording, owner has not reviewed
+  unlinkAll: 'Unlink all accounts',
+  unlinkAllHint: (version: string) =>
+    `Every account on ${version} keeps a copy of what it uses now and stops following your main.`, // new wording, owner has not reviewed
+  unlinkAllTitle: (version: string) => `Unlink all accounts on ${version}?`,
+  unlinkAllBody:
+    "Every account linked to your main keeps a copy of what it uses now, and stops following your main. Your main isn't changed.",
+  unlinkAllButton: 'Unlink all',
 
-  // ---- Change main (DESIGN "Change main")
-  pickNewMain: 'Pick the new main', // not in DESIGN.md (heading of step 1)
+  // ---------------------------------------------------------------- change main
+  changeMainTitle: 'Pick a new main', // new wording, owner has not reviewed
+  changeMainNow: (main: string) => `Now: ${main}`, // CLARITY fix 17
   changeMainSimple: (name: string) =>
     `${name} will become your main. Everyone keeps the same addon settings. Keybinds and macros will come from ${name} from now on.`,
   changeMainWhich: (name: string) => `${name} has its own addon settings. Which should everyone use?`,
-  winnerCurrent: 'The ones your accounts use now',
+  winnerCurrent: (main: string) => `The ones your accounts use now (from ${main})`, // CLARITY
   winnerOwn: (name: string) => `${name}'s own`,
   otherSetKept: 'The other set is kept and can be brought back.',
   changeMainRefused: (name: string) => `${name}'s addon settings folder needs fixing before it can be your main.`,
-  mainSettingsMissing: (name: string) => `Your main's addon settings are missing. Use ${name}'s own, or bring back a backup?`,
-  changeMainButton: 'Change main',
-  mainChangedDone: (name: string) => `${name} is now your main.`, // not in DESIGN.md
+  fixFirst: (name: string) => `Fix ${name} first`, // CLARITY
+  mainSettingsMissing: (main: string, name: string) =>
+    `${main}'s addon settings are missing. Use ${name}'s own, or bring back a backup from History?`, // CLARITY
+  useOwnSettings: (name: string) => `Use ${name}'s settings`, // CLARITY
+  confirmTitle: (name: string) => `Make ${name} your main?`, // new wording, owner has not reviewed
+  pickFirst: 'Pick an account first.', // new wording, owner has not reviewed
 };
+
+/** Every user-facing string, flattened, for the word tests. */
+export function allStrings(): string[] {
+  const out: string[] = [];
+  const sample = ['WoW2', 'WoW3'];
+  const visit = (v: unknown) => {
+    if (typeof v === 'string') out.push(v);
+    else if (Array.isArray(v)) v.forEach(visit);
+    else if (typeof v === 'function') {
+      for (const args of [[2, 'WoW2', 'WoW3', 'Retail'], ['WoW2', 'keybinds', 'Retail'], [1, 2], ['link', 2, 'keybinds', 'WoW3']]) {
+        try {
+          visit((v as (...a: unknown[]) => unknown)(...args));
+        } catch {
+          // a signature that does not fit these arguments
+        }
+      }
+    } else if (v && typeof v === 'object') Object.values(v).forEach(visit);
+  };
+  visit(t);
+  visit(statusText);
+  visit(reasonText);
+  visit(thingName);
+  visit(thingLabel);
+  visit(thingHint);
+  visit(versionName);
+  visit(playstyleName);
+  visit(expansionName);
+  const reasons: LookOnlyReason[] = [
+    'safeMode', 'otherWindowsUser', 'movedByAnotherTool', 'restorePointsMoved', 'otherWindow', 'historyDamaged',
+    'newerHistory', 'programFilesNoPermission', 'mainKeptOutside', 'mainFolderMissing', 'twoMains', 'unsupportedDrive',
+    'cloudFolder', 'waitingToTidy',
+  ];
+  for (const r of reasons) {
+    out.push(t.lookOnly(r, 'Retail', sample, { cloud: 'OneDrive', newer: '0.3.0' }));
+    const how = t.lookOnlyHow(r, 'Retail', sample);
+    if (how) out.push(how);
+  }
+  return out;
+}
