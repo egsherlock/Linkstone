@@ -238,12 +238,19 @@ mod tests {
 
     #[test]
     fn zip_detection() {
-        assert!(run_from_zip(Path::new(
-            r"C:\Users\X\AppData\Local\Temp\Temp1_Linkstone.zip\linkstone.exe"
-        )));
+        // A backslash separates folders only on Windows; elsewhere such a path is one name.
+        #[cfg(windows)]
+        {
+            assert!(run_from_zip(Path::new(
+                r"C:\Users\X\AppData\Local\Temp\Temp1_Linkstone.zip\linkstone.exe"
+            )));
+            assert!(!run_from_zip(Path::new(
+                r"C:\Games\Linkstone\linkstone.exe"
+            )));
+        }
         assert!(run_from_zip(Path::new("/tmp/Linkstone.ZIP/linkstone")));
         assert!(!run_from_zip(Path::new(
-            r"C:\Games\Linkstone\linkstone.exe"
+            "/Applications/Linkstone.app/Contents/MacOS/linkstone"
         )));
     }
 }

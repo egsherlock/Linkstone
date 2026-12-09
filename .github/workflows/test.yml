@@ -105,7 +105,8 @@ jobs:
       - run: cargo clippy --workspace --exclude linkstone-app --all-targets -- -D warnings
       - name: Rust tests (fake installs in temp folders only; real symlinks on APFS)
         run: cargo test --no-fail-fast -p linkstone-core -p linkstone-testkit -p linkstone-scan -p linkstone-engine -p linkstone-backup
-      - name: The app crate on macOS, look-only and with changes (end to end on fake installs)
-        run: |
-          cargo test --no-fail-fast -p linkstone-app
-          cargo test --no-fail-fast -p linkstone-app --features changes
+      - name: The app crate on macOS, look-only
+        run: cargo test --no-fail-fast -p linkstone-app
+      - name: The app crate on macOS, with changes (end to end on fake installs)
+        if: ${{ !cancelled() }}
+        run: cargo test --no-fail-fast -p linkstone-app --features changes
