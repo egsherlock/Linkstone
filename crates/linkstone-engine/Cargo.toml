@@ -1,0 +1,23 @@
+[package]
+name = "linkstone-engine"
+description = "Linkstone's engine: planner, executor, crash recovery, bring back, history. Builds on linkstone-core; pure Rust, no Tauri."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+linkstone-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+uuid.workspace = true
+jiff.workspace = true
+sha2.workspace = true
+
+[dev-dependencies]
+linkstone-testkit.workspace = true
+proptest.workspace = true
