@@ -8,6 +8,71 @@ fills in the detail. Everything here stands until the owner overturns it. Entrie
 From 2026-12-09 evening the newest sections are placed first, newest at the top; the
 sections after them run oldest first, as they were written.
 
+## 2026-12-09, night: full backups (the design)
+
+The owner said yes to a Backups page (`.dev/screenshots/proposals/backups-page.png`):
+backups by hand, a full backup before every change, backups on a schedule, and keeping
+the first and the newest few. A read-only study of the code produced this design. It is
+the overseer's until the owner overturns it; the items marked **his call** have been put
+to him. Built in the order at the end; `HANDOFF.md` says how far it has got.
+
+1. **Two faults in what exists, fixed first.** The record of backups sits in the app's
+   settings file, which has a size cap and is replaced by defaults when over it: years of
+   scheduled backups would wipe the settings and the record. The record moves to its own
+   file, with a per-backup ledger beside it. And the game is checked only when a backup is
+   planned: the backup now stops if the game is opened part-way.
+2. **A backup stays a whole, plain copy** in its own dated folder with its manifest and
+   its note, browsable in File Explorer. No hard links between backups, no archive, no
+   shared store: one damaged file must never damage another backup. Disk cost is the
+   settings folder's size times the number kept.
+3. **The backup folder.** One folder, remembered, default in the person's own user folder
+   ("Linkstone backups"), not Documents: OneDrive and iCloud commonly take Documents over,
+   which would upload every backup, and on a Mac a background start would raise a privacy
+   prompt. **His call** (the picture said Documents). Refused: inside a game folder,
+   inside Linkstone's own data folder, or a link. Warned, not refused: cloud-synced,
+   removable, network, same drive as the game. Changing the folder never moves old
+   backups; they stay listed, and are never removed automatically.
+4. **Before a change.** In the app's core, so nothing can skip it: wait for the game to
+   close, back up that version, then run. Applies to link, update, fix, unlink, change
+   main, take over and undo; not to start-up recovery, which cannot wait. If the backup
+   fails or is cancelled nothing runs, and the person may try again, change the folder, or
+   say "without a full backup" for that reason only. A backup that finishes with files it
+   could not copy is a question, not a go-ahead. Restore points are unchanged: they are
+   what Undo uses; the full backup covers what Undo cannot.
+5. **What is kept, and removing.** Per version: the first complete backup, the newest N
+   complete ones (3, 5 or 10), and the newest scheduled one. Only backups Linkstone made
+   automatically, in the current folder, with a ledger, can ever be removed; backups made
+   by hand and every older record never are. Removal happens only right after a new
+   backup has completed and verified, with the game closed. It removes a backup only when
+   every file and folder in it is one the ledger says Linkstone created there, with the
+   same identity, size and fingerprint, and nothing else is in it; files one at a time
+   through the platform layer, folders only once empty, the folder first renamed "(being
+   removed)" so a half-done removal is visible, and resumed with the same checks after a
+   crash. Anything that does not match stops it and the backup is kept. Lowering the
+   number kept asks first, with the count and size. This is a new exception to "never
+   delete" and changes `CLAUDE.md` and FAILURE-MODES I-11 in the commit that builds it,
+   after its own independent review. Restore points are still never removed.
+6. **The schedule.** Daily, twice a week (every three and a half days, not fixed
+   weekdays) or weekly, counted in UTC from the last complete backup; several missed
+   periods make one backup. It runs at a quiet moment: no game open, nothing else running
+   in Linkstone, the computer up ten minutes, the person idle ten minutes, on mains power.
+   Opened by the person while one is due, it runs once the scan is done. It yields at once
+   to a change the person starts. No notifications at first: the tray and the page say
+   what happened.
+7. **Running in the background** is off by default and changes the person's system only
+   when switched on: one start-up entry (a per-user Run value on Windows, one LaunchAgent
+   file on a Mac) written by Linkstone's own code, removed exactly when switched off, and
+   a tray icon; closing the window then keeps Linkstone in the tray. Refused when run
+   from a zip or a temp folder. Never in the look-only build, which also never removes a
+   backup. Needs its own review.
+8. **Words.** Restore points are already called "backups" on screen ("kept in a backup").
+   A page of full copies beside that will confuse. **His call**; the overseer suggests
+   "full backups" on the new page.
+9. **Build order:** the ledger and manifest (backup crate); the record, folder and
+   commands without removal (app); the page (interface); before-a-change (app and
+   interface, reviewed); the schedule; the background switch (reviewed); removal
+   (reviewed, with crash tests at every step); docs.
+
 ## 2026-12-09, night: the owner approves the three designs
 
 Shown as pictures (today beside proposed), the owner said to build all three designs left

@@ -109,12 +109,19 @@ To build next (the owner has agreed the shape of 1; the rest are drawn or asked 
    icons beside character names (Blizzard's flat class emblems, 13 files; downloading and
    bundling them needs the owner's yes); an Appearance section (theme System, Dark or
    Light; accent colour; class icons on or off; `appearance.png`), not yet agreed.
-2. **Backups** (`backups-page.png`, drawn, not agreed): a Backups page beside History and
-   Settings; a full backup made as part of every run; scheduled backups, which only run
-   while Linkstone is running, so they need an opt-in "keep running in the background";
-   keeping the first backup and the newest few. Removing an old backup is new for
-   Linkstone and needs a rule (only a backup it made, by its own record, never the first)
-   and its own review.
+2. **Backups: agreed by the owner, design in `docs/DECISIONS.md` ("full backups (the
+   design)"), build in flight.** A Rust builder is on its steps 1 and 2 (the ledger and
+   manifest in the backup crate; the record, the remembered folder and the new commands in
+   the app, with no removal, no before-a-change backup and no schedule yet). Its work is
+   uncommitted and unreviewed until the overseer has run the gates and read it. After it:
+   the Backups page (interface), then before-a-change, the schedule, the background
+   switch and removal, the last three each needing an independent review. Put to the
+   owner and not answered: the default folder (his picture said Documents; the design
+   says the user folder, because of OneDrive and iCloud), and what to call full backups
+   on screen now that restore points are already called backups.
+   Also drawn and waiting for his pick: three step indicators (`options-steps.png`) and
+   the old install shown greyed in the version list with Hide and a per-version switch
+   in Settings (`options-old.png`).
 3. **The per-account keybinds and macros choice** (engine): "keep its own" and "use this
    account's for everyone", shown under the thing on "What to copy". The engine plan is
    summarised in `DECISIONS.md` (top section, items 4 to 8). Needs a fifth independent
