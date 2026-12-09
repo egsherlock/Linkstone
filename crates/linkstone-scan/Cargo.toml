@@ -23,6 +23,7 @@ sysinfo.workspace = true
 ts-rs.workspace = true
 
 [dev-dependencies]
+linkstone-backup.workspace = true
 linkstone-testkit.workspace = true
 tempfile.workspace = true
 insta.workspace = true

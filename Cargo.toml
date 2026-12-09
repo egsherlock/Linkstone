@@ -15,18 +15,17 @@ linkstone-core = { path = "crates/linkstone-core" }
 linkstone-testkit = { path = "crates/linkstone-testkit" }
 linkstone-scan = { path = "crates/linkstone-scan" }
 linkstone-engine = { path = "crates/linkstone-engine" }
+linkstone-backup = { path = "crates/linkstone-backup" }
 
 windows-sys = "0.101.0"
 libc = "0.2.191"
 sysinfo = { version = "0.40.5", default-features = false, features = ["system"] }
 prost = "0.14.6"
-dunce = "1.0.5"
 tempfile = "3.27.0"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 uuid = { version = "1.29.3", features = ["v4", "v7", "serde"] }
 jiff = { version = "1.1.0", features = ["serde"] }
-zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
 sha2 = "0.11.3"
 thiserror = "2.0.21"
 log = "0.4.35"
