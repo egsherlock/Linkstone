@@ -562,8 +562,11 @@ enum Stop {
     FolderMoved { to: Option<PathBuf> },
 }
 
+/// The error's display, never its fields' debug form: the display shortens every path in
+/// it and hides the account folder, realm and character (error details reach "Copy
+/// report", AP-06).
 fn platform_stop(what: &str, e: &PlatformError) -> Stop {
-    Stop::Platform(format!("{what}: {:?} (os error {:?})", e.kind, e.code))
+    Stop::Platform(format!("{what}: {e}"))
 }
 
 struct Writer<'p, 'a> {
@@ -810,10 +813,7 @@ pub fn run(
             Ok(x) => x,
             Err(e) => {
                 let mut o = BackupOutcome::new(End::Stopped {
-                    what: format!(
-                        "the backup folder could not be made: {:?} (os error {:?})",
-                        e.kind, e.code
-                    ),
+                    what: format!("the backup folder could not be made: {e}"),
                 });
                 o.skipped = plan.skipped.clone();
                 return o;

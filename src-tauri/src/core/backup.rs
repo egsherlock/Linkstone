@@ -18,7 +18,7 @@ use std::sync::{MutexGuard, TryLockError};
 use std::time::Instant;
 
 use linkstone_backup::{self as backup, Blocker, End, NativeTimes, Parts, Reason};
-use linkstone_core::model::EncodedPath;
+use linkstone_core::model::{EncodedPath, short_path};
 use linkstone_core::platform::{Fs, Node, PlatformErrorKind};
 use linkstone_scan::checks;
 use linkstone_scan::detect::Version;
@@ -72,8 +72,10 @@ pub fn blocker_error(b: &Blocker, destination: &Path) -> UiError {
         Blocker::SourceMissing => named(ErrorCode::NothingToBackUp, "sourceMissing"),
         Blocker::NoSettingsFolder => named(ErrorCode::NothingToBackUp, "noSettingsFolder"),
         Blocker::SourceIsLink => named(ErrorCode::NothingToBackUp, "sourceIsLink"),
+        // A blocker a newer backup crate adds: named without its fields, which may hold a
+        // path (error details reach "Copy report").
         #[allow(unreachable_patterns)]
-        other => UiError::unknown(format!("{other:?}")),
+        _ => UiError::unknown("the backup was refused"),
     }
 }
 
@@ -162,8 +164,9 @@ impl AppCore {
         }
     }
 
-    /// "Back up now" on the Backups page: each version (every version on the rail when
-    /// `version_ids` is absent; hidden old installs are left out) into the backup folder,
+    /// "Back up now" on the Backups page: each version (every version shown in the list
+    /// when `version_ids` is absent: hidden versions are left out, an old install that is
+    /// not hidden is in; a list given is honoured as it is) into the backup folder,
     /// with no picker, as one set. Refused as a whole (`busy`, a backup folder that cannot
     /// be used, an unknown version) with an error; a version that cannot be backed up
     /// (its game is running, nothing to back up, no room) is refused on its own line with
@@ -181,10 +184,13 @@ impl AppCore {
                 .collect::<Result<_, _>>()?,
             None => {
                 let scan = self.current_scan();
-                let show_hidden = lock(&self.state).app.show_hidden_versions;
+                let hidden = {
+                    let st = lock(&self.state);
+                    Self::hidden_in(&scan, &st.app)
+                };
                 let mut vs: Vec<Version> = scan
                     .versions()
-                    .filter(|v| show_hidden || !v.old_install)
+                    .filter(|v| !hidden.contains(&v.id.0))
                     .cloned()
                     .collect();
                 vs.sort_by_key(|v| (v.old_install, v.code.rail_order()));
@@ -380,9 +386,12 @@ impl AppCore {
         let stopped = match &out.end {
             End::Stopped { what } => {
                 let mut e = UiError::unknown(format!("the backup stopped: {what}"));
+                // The backup folder is outside the game: its last two names only.
                 e.detail = Some(format!(
                     "the backup stopped: {what}; the unfinished folder is {}",
-                    result.path.as_deref().unwrap_or("not made")
+                    out.folder
+                        .as_deref()
+                        .map_or_else(|| "not made".to_string(), short_path)
                 ));
                 Some(e)
             }

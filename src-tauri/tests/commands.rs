@@ -42,8 +42,32 @@ impl Fixture {
         })
     }
 
+    /// Retail as [`Fixture::retail`], and Classic, which Battle.net's build file lists as
+    /// not active: an old install.
+    fn with_old_classic() -> Fixture {
+        let f = Self::build_with(
+            |v| {
+                v.add_account(format!("{LOGIN}#1"))
+                    .add_character("Silvermoon", "Thunderhoof");
+                v.add_account(format!("{LOGIN}#2"));
+            },
+            true,
+        );
+        assert!(f.install.root().join("_classic_").is_dir());
+        f
+    }
+
     fn build(setup: impl FnOnce(&Version)) -> Fixture {
+        Self::build_with(setup, false)
+    }
+
+    fn build_with(setup: impl FnOnce(&Version), old_classic: bool) -> Fixture {
         let install = FakeInstall::new();
+        if old_classic {
+            let c = install.version("_classic_", "wow_classic", "WowClassic.exe");
+            c.add_account(format!("{LOGIN}#1"))
+                .add_character("Mirage Raceway", "Oakhand");
+        }
         // Battle.net's build file names Retail as installed, so it is not an old install.
         std::fs::write(
             install.root().join(".build.info"),
@@ -143,6 +167,7 @@ const VERSION_SUMMARY: &[&str] = &[
     "code",
     "expansion",
     "oldInstall",
+    "hidden",
     "lastPlayed",
     "playedAccountCount",
     "firstRunState",
@@ -237,12 +262,7 @@ fn self_check_scan_detail_characters_blockers_settings() {
     let core = f.core_with_install();
 
     let scan = to_json(&core.scan(true));
-    assert_shape(
-        "ScanResult",
-        &scan,
-        &["versions", "hiddenOldInstalls", "notFound"],
-        &[],
-    );
+    assert_shape("ScanResult", &scan, &["versions", "notFound"], &[]);
     assert_eq!(scan["notFound"], json!(false));
     let versions = scan["versions"].as_array().unwrap();
     assert_eq!(versions.len(), 1, "{scan}");
@@ -280,7 +300,6 @@ fn self_check_scan_detail_characters_blockers_settings() {
         &settings,
         &[
             "link",
-            "showHiddenVersions",
             "includeOldAccounts",
             "tellMeAfterUpdate",
             "updateNoticeOffered",
@@ -332,10 +351,7 @@ fn nothing_found_without_an_install() {
     let f = Fixture::retail();
     let core = f.core();
     let scan = to_json(&core.scan(false));
-    assert_eq!(
-        scan,
-        json!({"versions": [], "hiddenOldInstalls": 0, "notFound": true})
-    );
+    assert_eq!(scan, json!({"versions": [], "notFound": true}));
     assert_ui_error(
         &core.version_detail("no-such-version").unwrap_err(),
         ErrorCode::Unknown,
@@ -632,7 +648,6 @@ fn settings_round_trip_and_persist() {
             chat_options: true,
             ..LinkSet::default()
         },
-        show_hidden_versions: true,
         include_old_accounts: true,
         tell_me_after_update: true,
         update_notice_offered: false,
@@ -641,7 +656,7 @@ fn settings_round_trip_and_persist() {
     // The update notice changes only through set_update_notice (phase 2).
     assert!(!saved.tell_me_after_update);
     assert_eq!(saved.link, wanted.link);
-    assert!(saved.show_hidden_versions && saved.include_old_accounts);
+    assert!(saved.include_old_accounts);
     assert!(f.app_dir().join("app-settings.json").is_file());
     assert!(f.app_dir().join("preferences.json").is_file());
     let fresh = f.core();
@@ -698,6 +713,158 @@ fn put_off_first_run() {
         ErrorCode::Unknown,
     );
     f.assert_game_untouched();
+}
+
+// ---------------------------------------------------------------------------------------
+// Hidden versions (DECISIONS 2026-12-09, late)
+
+fn hidden_flags(core: &AppCore) -> Vec<(String, bool, bool)> {
+    core.scan(false)
+        .versions
+        .iter()
+        .map(|v| (v.id.0.clone(), v.old_install, v.hidden))
+        .collect()
+}
+
+/// An old install is sent, after the others, not hidden; any version can be hidden and
+/// shown again; it is stored in the app's own settings file and survives a restart; a
+/// stale `set_settings` never changes it; the last version still shown cannot be
+/// hidden; an unknown id is refused. Works in the look-only build (this test runs in
+/// both), and never touches the game.
+#[test]
+fn versions_can_be_hidden_and_an_old_install_is_shown() {
+    let f = Fixture::with_old_classic();
+    let core = f.core_with_install();
+    let flags = hidden_flags(&core);
+    assert_eq!(flags.len(), 2, "{flags:?}");
+    let (retail, old) = (flags[0].0.clone(), flags[1].0.clone());
+    assert_eq!(
+        flags,
+        [(retail.clone(), false, false), (old.clone(), true, false)],
+        "the old install is shown, after the others"
+    );
+    let scan = to_json(&core.scan(false));
+    assert!(scan.get("hiddenOldInstalls").is_none(), "{scan}");
+    assert_eq!(scan["versions"][1]["hidden"], json!(false));
+
+    // A settings read taken before hiding, written back after it (a stale write).
+    let stale = core.get_settings();
+    core.set_version_hidden(&old, true).unwrap();
+    assert_eq!(
+        hidden_flags(&core),
+        [(retail.clone(), false, false), (old.clone(), true, true)]
+    );
+    assert!(core.version_detail(&old).unwrap().version.hidden);
+    core.set_settings(stale);
+    assert!(
+        hidden_flags(&core)[1].2,
+        "a stale set_settings changed nothing"
+    );
+
+    // Stored in app-settings.json, never in the Settings type.
+    let stored: Value =
+        serde_json::from_slice(&std::fs::read(f.app_dir().join("app-settings.json")).unwrap())
+            .unwrap();
+    assert_eq!(stored["hiddenVersions"], json!([old.clone()]), "{stored}");
+    assert!(stored.get("showHiddenVersions").is_none(), "{stored}");
+    assert!(
+        to_json(&core.get_settings())
+            .get("hiddenVersions")
+            .is_none()
+    );
+
+    // A restart keeps it.
+    let again = f.core_with_install();
+    assert!(hidden_flags(&again)[1].2, "survives a restart");
+
+    // The last version still shown cannot be hidden.
+    let e = again.set_version_hidden(&retail, true).unwrap_err();
+    assert_ui_error(&e, ErrorCode::Unknown);
+    assert!(
+        e.detail.as_deref().unwrap().starts_with("lastVersionShown"),
+        "{e:?}"
+    );
+    assert!(!hidden_flags(&again)[0].2);
+
+    // Shown again; then Retail can be hidden instead.
+    again.set_version_hidden(&old, false).unwrap();
+    again.set_version_hidden(&retail, true).unwrap();
+    assert_eq!(
+        hidden_flags(&again),
+        [(retail.clone(), false, true), (old.clone(), true, false)]
+    );
+    let e = again.set_version_hidden(&old, true).unwrap_err();
+    assert!(e.detail.as_deref().unwrap().starts_with("lastVersionShown"));
+    // Showing or hiding twice is harmless.
+    again.set_version_hidden(&retail, true).unwrap();
+    again.set_version_hidden(&old, false).unwrap();
+
+    // An unknown version is refused as every command refuses one.
+    assert_ui_error(
+        &again.set_version_hidden("nope", true).unwrap_err(),
+        ErrorCode::Unknown,
+    );
+    assert_ui_error(
+        &again.set_version_hidden("nope", false).unwrap_err(),
+        ErrorCode::Unknown,
+    );
+    assert_eq!(
+        hidden_flags(&f.core_with_install()),
+        [(retail, false, true), (old, true, false)]
+    );
+    f.assert_game_untouched();
+}
+
+/// An `app-settings.json` from before (with `showHiddenVersions`) loads with its other
+/// settings kept; the old switch hides nothing and is not written back.
+#[test]
+fn an_older_settings_file_with_show_hidden_versions_loads() {
+    let f = Fixture::with_old_classic();
+    std::fs::create_dir_all(f.app_dir()).unwrap();
+    std::fs::write(
+        f.app_dir().join("app-settings.json"),
+        br#"{"schema":1,"link":{"addonSettings":true,"keybinds":false,"macros":true,"hudLayout":true},"showHiddenVersions":true,"includeOldAccounts":true,"foundLinkedDismissed":[]}"#,
+    )
+    .unwrap();
+    let core = f.core_with_install();
+    let s = core.get_settings();
+    assert!(s.include_old_accounts && !s.link.keybinds, "{s:?}");
+    let flags = hidden_flags(&core);
+    assert!(flags.iter().all(|(_, _, h)| !h), "{flags:?}");
+    // The next save leaves the old switch out.
+    core.set_settings(s);
+    let stored = std::fs::read_to_string(f.app_dir().join("app-settings.json")).unwrap();
+    assert!(!stored.contains("showHiddenVersions"), "{stored}");
+    // The same file with the switch off loads the same way.
+    std::fs::write(
+        f.app_dir().join("app-settings.json"),
+        br#"{"schema":1,"showHiddenVersions":false}"#,
+    )
+    .unwrap();
+    let flags = hidden_flags(&f.core_with_install());
+    assert_eq!(flags.len(), 2);
+    assert!(flags.iter().all(|(_, _, h)| !h), "{flags:?}");
+    f.assert_game_untouched();
+}
+
+/// The set of hidden ids is capped: ids of versions no longer found are dropped first.
+#[test]
+fn the_hidden_set_is_capped_keeping_versions_still_found() {
+    use linkstone_app::app_prefs::{AppPrefs, MAX_HIDDEN_VERSIONS, set_hidden};
+    let found: std::collections::BTreeSet<String> = ["a".to_string(), "b".to_string()].into();
+    let mut app = AppPrefs::default();
+    for i in 0..MAX_HIDDEN_VERSIONS + 10 {
+        set_hidden(&mut app, &format!("gone-{i:03}"), true, &found);
+    }
+    assert_eq!(app.hidden_versions.len(), MAX_HIDDEN_VERSIONS);
+    set_hidden(&mut app, "a", true, &found);
+    assert_eq!(app.hidden_versions.len(), MAX_HIDDEN_VERSIONS);
+    assert!(
+        app.hidden_versions.contains("a"),
+        "a version still found is kept"
+    );
+    set_hidden(&mut app, "a", false, &found);
+    assert!(!app.hidden_versions.contains("a"));
 }
 
 #[test]
@@ -1054,7 +1221,7 @@ fn a_preferences_folder_that_is_a_link_is_refused() {
     let core = core_at(&f, linked.clone());
     assert!(core.app_info().preferences_read_only);
     let mut s = core.get_settings();
-    s.show_hidden_versions = true;
+    s.include_old_accounts = true;
     core.set_settings(s);
     assert_eq!(
         std::fs::read_dir(&real).unwrap().count(),

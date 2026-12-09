@@ -273,7 +273,7 @@ fn sweep(
                     {
                         notes.push(format!(
                             "left alone: {} does not point where its record says",
-                            rel.display_lossy()
+                            rel.display_shown()
                         ));
                         continue;
                     }

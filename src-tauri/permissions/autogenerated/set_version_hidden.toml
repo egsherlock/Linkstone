@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-set-version-hidden"
+description = "Enables the set_version_hidden command without any pre-configured scope."
+commands.allow = ["set_version_hidden"]
+
+[[permission]]
+identifier = "deny-set-version-hidden"
+description = "Denies the set_version_hidden command without any pre-configured scope."
+commands.deny = ["set_version_hidden"]

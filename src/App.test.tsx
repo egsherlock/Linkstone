@@ -212,7 +212,7 @@ describe('a rejected command', () => {
     const user = userEvent.setup();
     await start('linked', [{ command: 'setSettings', code: 'unknown' }]);
     await user.click(await screen.findByRole('button', { name: 'Settings' }));
-    await user.click(await screen.findByRole('switch', { name: /Show hidden versions/ }));
+    await user.click(await screen.findByRole('switch', { name: /Include old accounts/ }));
     await screen.findByText("Linkstone couldn't save that. Try again, or copy the report.");
   });
 });
@@ -1537,23 +1537,22 @@ describe('Settings: the same page whichever version was last open', () => {
   });
 });
 
-describe('old installs, under the version list', () => {
-  it('says how many are hidden, shows them there and then, and hides them again from the same place', async () => {
-    const user = userEvent.setup();
+// TODO(hidden drawer): the interface builder replaces these with the drawer's own tests.
+describe('old installs and hidden versions, in the version list', () => {
+  it('shows an old install by default, and leaves a hidden version out of the list', async () => {
     const { backend } = await start('oldInstall');
     const nav = await screen.findByRole('navigation', { name: 'Game versions' });
-    within(nav).getByText('1 old install hidden');
-    const before = within(nav).getAllByRole('button').length;
-    await user.click(within(nav).getByRole('button', { name: 'Show 1 old install' }));
-    await within(nav).findByRole('button', { name: 'Hide 1 old install' });
-    // The same setting as Settings' switch.
-    expect((await backend.getSettings()).showHiddenVersions).toBe(true);
-    expect(within(nav).getAllByRole('button').length).toBe(before + 1);
-    await user.click(within(nav).getByRole('button', { name: 'Settings' }));
-    expect((await screen.findByRole('switch', { name: /Show hidden versions/ })).getAttribute('aria-checked')).toBe('true');
-    await user.click(within(nav).getByRole('button', { name: 'Hide 1 old install' }));
-    await within(nav).findByText('1 old install hidden');
-    expect((await backend.getSettings()).showHiddenVersions).toBe(false);
+    await within(nav).findByText('Retail (old install)');
+    expect(within(nav).queryByText('1 old install hidden')).toBeNull();
+    const scan = await backend.scan();
+    const old = scan.versions.find((v) => v.oldInstall)!;
+    expect(old.hidden).toBe(false);
+    await backend.setVersionHidden({ versionId: old.id, hidden: true });
+    expect((await backend.scan()).versions.find((v) => v.id === old.id)?.hidden).toBe(true);
+    // The last version still shown cannot be hidden.
+    const others = scan.versions.filter((v) => v.id !== old.id);
+    for (const v of others.slice(0, -1)) await backend.setVersionHidden({ versionId: v.id, hidden: true });
+    await expect(backend.setVersionHidden({ versionId: others.at(-1)!.id, hidden: true })).rejects.toMatchObject({ code: 'unknown' });
   });
 });
 
@@ -1661,10 +1660,8 @@ describe('the independent review of the step flow: fixes', () => {
   });
 
   it('names a shown old install in the rail', async () => {
-    const user = userEvent.setup();
     await start('oldInstall');
     const nav = await screen.findByRole('navigation', { name: 'Game versions' });
-    await user.click(within(nav).getByRole('button', { name: 'Show 1 old install' }));
     await within(nav).findByText('Retail (old install)');
   });
 });

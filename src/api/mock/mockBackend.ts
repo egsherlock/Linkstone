@@ -85,6 +85,8 @@ const placeKey = (c: Character) => (c.place ? JSON.stringify(c.place) : null);
 export class MockBackend implements Backend {
   private w: ScenarioData;
   private settings: Settings;
+  /** Like the core's app settings file: the versions the person hid (`setVersionHidden`). */
+  private hiddenVersions = new Set<string>();
   private plans = new Map<string, { plan: Plan; req: BuildPlanRequest }>();
   private historyList: MockHistory[] = [];
   private gameClosesAt: Record<string, number> = {};
@@ -105,7 +107,6 @@ export class MockBackend implements Backend {
     this.speed = opts.speed ?? 1;
     this.settings = {
       link: { ...defaultLinkSet },
-      showHiddenVersions: false,
       includeOldAccounts: false,
       tellMeAfterUpdate: false,
       updateNoticeOffered: false,
@@ -321,6 +322,7 @@ export class MockBackend implements Backend {
       code: v.code,
       expansion: v.expansion,
       oldInstall: v.oldInstall,
+      hidden: this.hiddenVersions.has(v.id),
       lastPlayed: dated.sort().at(-1) ?? null,
       playedAccountCount: v.accounts.filter((a) => this.played(a)).length,
       firstRunState: this.firstRunState(v),
@@ -412,9 +414,9 @@ export class MockBackend implements Backend {
 
   async scan(): Promise<ScanResult> {
     await this.delay(this.w.scanSeconds * 1000);
-    if (this.w.notFound) return { versions: [], hiddenOldInstalls: 0, notFound: true };
-    const visible = this.w.versions.filter((v) => !v.oldInstall || this.settings.showHiddenVersions);
-    return { versions: visible.map((v) => this.summary(v)), hiddenOldInstalls: this.w.versions.length - visible.length, notFound: false };
+    if (this.w.notFound) return { versions: [], notFound: true };
+    // Like the core: every version, old installs and hidden ones included, each marked.
+    return { versions: this.w.versions.map((v) => this.summary(v)), notFound: false };
   }
 
   async versionDetail({ versionId }: { versionId: string }): Promise<VersionDetail> {
@@ -1080,7 +1082,7 @@ export class MockBackend implements Backend {
     };
   }
 
-  /** Like the core: every version on the rail into the backup folder, one after another, one set. */
+  /** Like the core: every version not hidden (or those named) into the backup folder, one after another, one set. */
   async backUpNow({ versionIds }: { versionIds?: string[] }, onProgress: OnProgress): Promise<BackUpNowResult> {
     await this.delay(250);
     const st = this.backupsState();
@@ -1089,7 +1091,7 @@ export class MockBackend implements Backend {
     if (folder.state === 'notChosen') throw { code: 'destinationNotUsable', detail: 'notChosen' } satisfies UiError;
     if (folder.state === 'notUsable') throw folder.refused === 'insideGame' ? ({ code: 'destinationInsideGame' } satisfies UiError) : ({ code: 'destinationNotUsable', detail: folder.refused } satisfies UiError);
     const seed = this.w.backups ?? {};
-    const ids = versionIds ?? this.w.versions.filter((v) => !v.oldInstall || this.settings.showHiddenVersions).map((v) => v.id);
+    const ids = versionIds ?? this.w.versions.filter((v) => !this.hiddenVersions.has(v.id)).map((v) => v.id);
     this.backupCancelled = false;
     const setId = this.nextId('set');
     const when = new Date().toISOString();
@@ -1278,6 +1280,16 @@ export class MockBackend implements Backend {
 
   async dismissFoundLinked({ versionId }: { versionId: string }) {
     this.version(versionId).foundLinkedNote = false;
+  }
+
+  /** Like the core: an unknown version and hiding the last one still shown are refused. */
+  async setVersionHidden({ versionId, hidden }: { versionId: string; hidden: boolean }) {
+    this.version(versionId);
+    if (hidden && !this.w.versions.some((v) => v.id !== versionId && !this.hiddenVersions.has(v.id))) {
+      throw { code: 'unknown', detail: 'lastVersionShown: the last version still shown cannot be hidden' } satisfies UiError;
+    }
+    if (hidden) this.hiddenVersions.add(versionId);
+    else this.hiddenVersions.delete(versionId);
   }
 
   async pickFolder() {

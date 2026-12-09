@@ -101,10 +101,11 @@ fn version_views_snapshot() {
         );
         (st, Some(found))
     };
+    let hidden = std::collections::BTreeSet::new();
     let ctx = ViewContext {
         now: now(),
         prefs: &prefs,
-        show_hidden_versions: false,
+        hidden_versions: &hidden,
     };
     let mut result = view::scan_result(&scan, &evaluate, &ctx);
     for v in &mut result.versions {
@@ -138,6 +139,84 @@ fn version_views_snapshot() {
         .account(&format!("{NUMBER}#1"))
         .unwrap();
     insta::assert_json_snapshot!("character_list", view::character_list(acc));
+}
+
+/// DECISIONS 2026-12-09, late: an old install is sent, after the others, not hidden; a
+/// hidden version is still sent, marked.
+#[test]
+fn every_version_is_sent_and_an_old_install_is_not_hidden() {
+    let fake = Fake::new();
+    let live = fake.root("World of Warcraft", &[("wow", true, "12.1.7.71319")]);
+    live.version(VersionCode::Wow);
+    let old = fake.root("Old WoW", &[("wow", false, "10.2.0.1")]);
+    old.version(VersionCode::Wow);
+    let scan = fake.scan(vec![], vec![live.path.clone(), old.path.clone()]);
+    assert_eq!(scan.versions().count(), 2);
+    let prefs = Preferences::default();
+    let session = FixedSession(Session::normal());
+    let evaluate = |v: &linkstone_scan::detect::Version| {
+        let found = checks::blockers(
+            &fake.platform,
+            v,
+            &CheckOptions {
+                sync_roots: &[],
+                session: &session,
+                need_bytes: None,
+            },
+        );
+        let st = status::evaluate(
+            &fake.platform,
+            v,
+            &StatusInput {
+                prefs: &prefs,
+                checks: &found,
+                now: now(),
+            },
+        );
+        (st, Some(found))
+    };
+    let mut hidden = std::collections::BTreeSet::new();
+    let result = |hidden: &std::collections::BTreeSet<String>| {
+        view::scan_result(
+            &scan,
+            &evaluate,
+            &ViewContext {
+                now: now(),
+                prefs: &prefs,
+                hidden_versions: hidden,
+            },
+        )
+    };
+    let shown = result(&hidden);
+    let flags: Vec<(bool, bool)> = shown
+        .versions
+        .iter()
+        .map(|v| (v.old_install, v.hidden))
+        .collect();
+    assert_eq!(flags, [(false, false), (true, false)]);
+    let json = serde_json::to_value(&shown).unwrap();
+    assert!(json.get("hiddenOldInstalls").is_none(), "{json}");
+    assert_eq!(json["versions"][1]["hidden"], serde_json::json!(false));
+
+    // Hiding marks the version; it is still sent, in the same place.
+    let live_id = shown.versions[0].id.0.clone();
+    hidden.insert(live_id.clone());
+    let marked = result(&hidden);
+    assert_eq!(marked.versions.len(), 2);
+    assert_eq!(marked.versions[0].id.0, live_id);
+    assert!(marked.versions[0].hidden && !marked.versions[1].hidden);
+    let v = scan.version(&live_id).unwrap();
+    let (st, found) = evaluate(v);
+    let ctx = ViewContext {
+        now: now(),
+        prefs: &prefs,
+        hidden_versions: &hidden,
+    };
+    assert!(
+        view::version_detail(v, &st, found.as_ref(), &ctx, false)
+            .version
+            .hidden
+    );
 }
 
 #[test]

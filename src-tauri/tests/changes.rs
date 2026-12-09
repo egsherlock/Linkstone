@@ -1052,6 +1052,104 @@ fn recovery_reports_what_it_did() {
     assert!(fx.is_real(2) || fx.linked_to(2, 1));
 }
 
+/// DECISIONS 2026-12-09, late: hiding is only about the list. A hidden version with an
+/// unfinished run is recovered at the next start, and a link, an update and an Undo on a
+/// hidden version work exactly as on a shown one; History keeps its entries.
+#[test]
+fn a_hidden_version_is_recovered_linked_updated_and_undone_as_any_other() {
+    let fx = Fx::build(
+        |v| {
+            v.add_account(acc(1))
+                .add_character("Silvermoon", "Thunderhoof");
+            v.add_account(acc(2));
+            v.add_account(acc(3));
+        },
+        true,
+    );
+    // A second version (an old install), so Retail is not the last one shown.
+    fx.install
+        .version("_classic_", "wow_classic", "WowClassic.exe")
+        .add_account(acc(1));
+    let faulty = fx.faulty.clone().unwrap();
+    let core = fx.start();
+    let id = fx.id(&core);
+    core.set_version_hidden(&id, true).unwrap();
+    let hidden = |core: &AppCore| {
+        core.scan(false)
+            .versions
+            .iter()
+            .find(|v| v.id.0 == id)
+            .unwrap()
+            .hidden
+    };
+    assert!(hidden(&core));
+    let before = fx.snap();
+    let main_before = fx.main_snap(1);
+
+    // A power cut mid-run on the hidden version.
+    let plan = core.build_plan(link_req(&id, &[2], Some(1))).unwrap();
+    faulty.reset();
+    faulty.inject_named(ops::CREATE_DIR_LINK, 1, Fault::CrashAfter);
+    assert!(catch_crash(|| core.apply_plan(&plan.plan_id, &|_| {})).is_err());
+    faulty.reset();
+    drop(core);
+
+    // The next start: still hidden, and recovery runs for it all the same.
+    let core = fx.open();
+    assert!(hidden(&core), "hidden across the restart");
+    assert!(core.build_plan(link_req(&id, &[2], Some(1))).is_err());
+    let rep = to_json(&core.recover_pending());
+    let mentioned =
+        rep["finished"].as_array().unwrap().len() + rep["rolledBack"].as_array().unwrap().len();
+    assert_eq!(mentioned, 1, "{rep}");
+    assert_eq!(rep["safeMode"], json!([]));
+    assert!(fx.is_real(2) || fx.linked_to(2, 1));
+    assert_nothing_lost(&before, &fx.snap());
+    assert_same(&main_before, &fx.main_snap(1));
+
+    // Link, then Undo, on the hidden version.
+    let linked = run(&core, link_req(&id, &[2, 3], Some(1)), 2);
+    assert!(fx.linked_to(2, 1) && fx.linked_to(3, 1));
+    assert_eq!(st(&detail(&core, &id)), ["main", "linked", "linked"]);
+    let mid = fx.snap();
+    let u = core
+        .undo(linked.history_id.as_deref().unwrap(), &NO, None, &|_| {})
+        .unwrap();
+    assert_eq!(u.done, 2, "{u:?}");
+    assert!(fx.is_real(2) && fx.is_real(3));
+    assert_nothing_lost(&mid, &fx.snap());
+
+    // Link again, then the main's keybinds change and are updated.
+    run(&core, link_req(&id, &[2, 3], Some(1)), 2);
+    std::fs::write(
+        fx.account_dir(1).join("bindings-cache.wtf"),
+        b"bind 1 NEW\n",
+    )
+    .unwrap();
+    assert_eq!(
+        st(&detail(&core, &id)),
+        ["main", "needsUpdate", "needsUpdate"]
+    );
+    let updated = run(&core, req(&id, PlanKind::Update), 2);
+    assert!(updated.history_id.is_some());
+    assert_eq!(
+        std::fs::read(fx.account_dir(2).join("bindings-cache.wtf")).unwrap(),
+        b"bind 1 NEW\n"
+    );
+    assert_eq!(st(&detail(&core, &id)), ["main", "linked", "linked"]);
+
+    // History keeps every entry of the hidden version, in the full list too.
+    let h = to_json(&core.history(None).unwrap());
+    let ours = h["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["versionId"] == json!(id))
+        .count();
+    assert!(ours >= 4, "{h}");
+    assert!(hidden(&core), "still hidden");
+}
+
 #[test]
 fn a_read_only_file_answered_both_ways() {
     for replace in [false, true] {
@@ -2638,6 +2736,13 @@ fn a_file_locked_during_the_run_fails_that_account_with_plan_changed() {
     assert!(d.contains("bindings-cache.wtf"), "{d}");
     assert!(d.contains("read-only"), "{d}");
     assert_no_full_path(&fx, &to_json(&res));
+    // The file is named inside the game folder with the account folder hidden.
+    let shown = std::path::Path::new("WTF")
+        .join("Account")
+        .join("*")
+        .join("bindings-cache.wtf");
+    assert!(d.contains(&*shown.to_string_lossy()), "{d}");
+    assert_no_account_names(&to_json(&res));
     // The progress event for it says the same.
     let failed_event: Vec<Value> = events
         .0
@@ -2689,11 +2794,52 @@ fn assert_no_full_path(fx: &Fx, v: &Value) {
     }
 }
 
+/// Every error detail in `v`, and recovery's notes (`needsAttention`), with every string
+/// inside them.
+fn details(v: &Value, out: &mut Vec<String>) {
+    match v {
+        Value::Object(m) => {
+            for (k, x) in m {
+                if k == "detail" || k == "needsAttention" {
+                    strings(x, out);
+                } else {
+                    details(x, out);
+                }
+            }
+        }
+        Value::Array(a) => a.iter().for_each(|x| details(x, out)),
+        _ => {}
+    }
+}
+
+fn strings(v: &Value, out: &mut Vec<String>) {
+    match v {
+        Value::String(s) => out.push(s.clone()),
+        Value::Array(a) => a.iter().for_each(|x| strings(x, out)),
+        Value::Object(m) => m.values().for_each(|x| strings(x, out)),
+        _ => {}
+    }
+}
+
+/// AP-06: no error detail in `v` names the fake install's account folders (the
+/// Battle.net account number), or its realm or character. `v` itself carries account ids
+/// elsewhere (they are the folder names); only the details are checked.
+fn assert_no_account_names(v: &Value) {
+    let mut found = Vec::new();
+    details(v, &mut found);
+    for d in &found {
+        for secret in [LOGIN, "Silvermoon", "Thunderhoof"] {
+            assert!(!d.contains(secret), "{secret} reached an error detail: {d}");
+        }
+    }
+}
+
 /// A fault built for a fixture (some carry a path inside its install).
 type FaultFor = Box<dyn Fn(&Fx) -> Fault>;
 
 /// Every error detail that can come back from a run carries no full path: the path is
-/// relative to the game version's folder, or its last two names. Each failure kind that
+/// relative to the game version's folder, or its last two names; and no account folder
+/// name (the account number), realm or character (AP-06). Each failure kind that
 /// can be driven through the commands on a fake install: a platform call failing in
 /// each way the engine words (in use, no permission, no space, a link or a file on the
 /// path, a name already taken, anything else), before the run (a refusal) and inside an
@@ -2763,6 +2909,7 @@ fn no_error_detail_carries_a_full_path() {
                 Err(e) => to_json(e),
             };
             assert_no_full_path(&fx, &v);
+            assert_no_account_names(&v);
             match &res {
                 Ok(r) if !r.failed.is_empty() => seen_failed += 1,
                 Ok(r) if r.refused.is_some() => seen_refused += 1,
@@ -2797,6 +2944,7 @@ fn no_error_detail_carries_a_full_path() {
         let core = fx.open();
         let rep = to_json(&core.recover_pending());
         assert_no_full_path(&fx, &rep);
+        assert_no_account_names(&rep);
         assert!(
             rep["rolledBack"] == json!([]) && rep["finished"] == json!([]),
             "recovery, {name}: the fault was not met: {rep}"
@@ -2804,5 +2952,6 @@ fn no_error_detail_carries_a_full_path() {
         // Whatever recovery left, what the version then shows carries none either.
         faulty.reset();
         assert_no_full_path(&fx, &detail(&core, &id));
+        assert_no_account_names(&detail(&core, &id));
     }
 }

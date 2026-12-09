@@ -55,8 +55,9 @@ export class TauriBackend implements Backend {
   setUpdateNotice: Backend['setUpdateNotice'] = (req) => call('set_update_notice', req);
   dismissQuestion: Backend['dismissQuestion'] = (req) => call('dismiss_question', req);
   dismissFoundLinked: Backend['dismissFoundLinked'] = (req) => call('dismiss_found_linked', req);
+  setVersionHidden: Backend['setVersionHidden'] = (req) => call('set_version_hidden', req);
   backupsOverview: Backend['backupsOverview'] = () => call('backups_overview');
-  // `versionIds` travels only when set: absent means every version on the rail.
+  // `versionIds` travels only when set: absent means every version that is not hidden.
   backUpNow: Backend['backUpNow'] = ({ versionIds }, onProgress) =>
     call('back_up_now', { ...(versionIds ? { versionIds } : {}), onProgress: channel(onProgress) });
   setBackupSettings: Backend['setBackupSettings'] = (settings) => call('set_backup_settings', { settings });

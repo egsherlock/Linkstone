@@ -11,7 +11,17 @@ export type VersionSummary = { id: VersionId, code: VersionCode,
 /**
  * Classic and its test realm only, from the build; null when unknown.
  */
-expansion: ClassicExpansion | null, oldInstall: boolean, lastPlayed: Time | null, playedAccountCount: number, firstRunState: FirstRunState, card: VersionCard, 
+expansion: ClassicExpansion | null, 
+/**
+ * Battle.net no longer manages it. Shown (greyed) after the others, unless hidden.
+ */
+oldInstall: boolean, 
+/**
+ * The person hid this version (`set_version_hidden`): it sits in the hidden drawer,
+ * out of the list, "Link all versions" and "Back up now". It changes nothing else:
+ * recovery, the game check, changes, Undo and History ignore it.
+ */
+hidden: boolean, lastPlayed: Time | null, playedAccountCount: number, firstRunState: FirstRunState, card: VersionCard, 
 /**
  * Every account's status, for the rail dot; the same as the rows.
  */

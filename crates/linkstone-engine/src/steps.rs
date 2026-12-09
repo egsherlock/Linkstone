@@ -290,7 +290,7 @@ pub(crate) fn locked_since_plan(fs: &dyn linkstone_core::platform::Fs, p: &Path)
 /// folder only (it reaches the player's "Copy report", so no user or drive names).
 pub(crate) fn locked_since_plan_error(from: &EncodedPath) -> EngineError {
     EngineError::LockedSincePlan {
-        file: from.display_lossy(),
+        file: from.display_shown(),
     }
 }
 
@@ -739,7 +739,7 @@ pub(crate) fn run(
             let Some(x) = expected.filter(|_| found == expected) else {
                 return Err(unexpected(format!(
                     "{} is not what the plan expected",
-                    from.display_lossy()
+                    from.display_shown()
                 )));
             };
             if *refuse_read_only && locked_since_plan(fs, &f) {
@@ -822,7 +822,7 @@ pub(crate) fn run(
             if !matches!(ctx.node(&t)?, Node::DirLink(_)) {
                 return Err(unexpected(format!(
                     "{} is not the new link",
-                    temp.display_lossy()
+                    temp.display_shown()
                 )));
             }
             ctx.act(&t, || fs.move_exclusive(&t, &a))?;
@@ -847,7 +847,7 @@ pub(crate) fn run(
             } else {
                 Err(unexpected(format!(
                     "{} does not reach the main's settings",
-                    at.display_lossy()
+                    at.display_shown()
                 )))
             }
         }
@@ -865,7 +865,7 @@ pub(crate) fn run(
                 Node::DirLink(_) if fell_back => Ok(json!({ "fallback": "junction" })),
                 _ => Err(unexpected(format!(
                     "{} did not come back as recorded",
-                    at.display_lossy()
+                    at.display_shown()
                 ))),
             }
         }
@@ -877,7 +877,7 @@ pub(crate) fn run(
                 _ => {
                     return Err(unexpected(format!(
                         "{} changed since the plan",
-                        at.display_lossy()
+                        at.display_shown()
                     )));
                 }
             }
@@ -892,7 +892,7 @@ pub(crate) fn run(
             } else {
                 Err(unexpected(format!(
                     "{} did not come back as expected",
-                    at.display_lossy()
+                    at.display_shown()
                 )))
             }
         }

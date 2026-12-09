@@ -103,26 +103,82 @@ impl EncodedPath {
     pub fn display_lossy(&self) -> String {
         self.0.to_string_lossy().into_owned()
     }
+    /// For error details only: [`shown_path`] (the account folder, realm and character
+    /// hidden).
+    pub fn display_shown(&self) -> String {
+        shown_path(self.as_path())
+    }
 }
 
-/// A path as an error message may show it: its last two names only, lossy. Error details
-/// reach the player's "Copy report", so they never carry a full path (a full path holds
-/// the Windows user name). For a path inside the version folder, prefer the path relative
-/// to it ([`EncodedPath::display_lossy`] of the relative path); this is for the rest.
-/// Never for anything that touches the disk, the journal or a restore point's records.
-pub fn short_path(p: &Path) -> String {
-    let names: Vec<&OsStr> = p
+/// What an error detail shows for a name that would identify the player: the account
+/// folder's (the Battle.net account number), a realm's or a character's.
+pub const HIDDEN_NAME: &str = "*";
+
+/// The names of `p` as an error detail may show them, lossy, with the account folder
+/// (the folder directly under `Account`, any case) shown as [`HIDDEN_NAME`], and, when
+/// the path goes on into a realm and a character folder, those two as well (AP-06). Both
+/// `\` and `/` separate names on every platform. The one place [`short_path`] and
+/// [`shown_path`] work out what to hide, always from the whole path they are given.
+fn shown_names(p: &Path) -> Vec<String> {
+    let names: Vec<String> = p
         .components()
         .filter_map(|c| match c {
-            std::path::Component::Normal(n) => Some(n),
+            std::path::Component::Normal(n) => Some(n.to_string_lossy().into_owned()),
             _ => None,
         })
+        .flat_map(|n| {
+            n.split(['/', '\\'])
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        })
         .collect();
-    names[names.len().saturating_sub(2)..]
-        .iter()
-        .collect::<PathBuf>()
-        .to_string_lossy()
-        .into_owned()
+    let mut hide = vec![false; names.len()];
+    for (i, name) in names.iter().enumerate() {
+        if !name.eq_ignore_ascii_case("account") || i + 1 >= names.len() {
+            continue;
+        }
+        hide[i + 1] = true;
+        let Some(next) = names.get(i + 2) else {
+            continue;
+        };
+        // The account's own settings folder (and Linkstone's names beside it) is not a
+        // realm. A last name with a dot is a file in the account folder
+        // (`bindings-cache.wtf`); realm names have no dot.
+        let settings = next.to_ascii_lowercase().starts_with("savedvariables");
+        let last = i + 2 == names.len() - 1;
+        if !settings && !(last && next.contains('.')) {
+            hide[i + 2] = true;
+            if i + 3 < names.len() {
+                hide[i + 3] = true;
+            }
+        }
+    }
+    names
+        .into_iter()
+        .zip(hide)
+        .map(|(n, h)| if h { HIDDEN_NAME.to_string() } else { n })
+        .collect()
+}
+
+/// A path as an error message may show it: its last two names only, lossy, with the
+/// account folder, realm and character hidden ([`shown_names`], worked out on the whole
+/// path before it is shortened). Error details reach the player's "Copy report", so they
+/// never carry a full path (a full path holds the Windows user name) or the account
+/// number. For a path inside the version folder, prefer [`shown_path`] of the path
+/// relative to it; this is for the rest. Never for anything that touches the disk, the
+/// journal or a restore point's records.
+pub fn short_path(p: &Path) -> String {
+    let names = shown_names(p);
+    names[names.len().saturating_sub(2)..].join(std::path::MAIN_SEPARATOR_STR)
+}
+
+/// A path relative to the version folder as an error message may show it: every name,
+/// with the account folder, realm and character hidden ([`shown_names`]):
+/// `WTF\Account\*\bindings-cache.wtf`. Only for error details; never for anything that
+/// touches the disk, the journal or a restore point's records.
+pub fn shown_path(p: &Path) -> String {
+    shown_names(p).join(std::path::MAIN_SEPARATOR_STR)
 }
 
 impl fmt::Debug for EncodedPath {
@@ -270,7 +326,7 @@ mod tests {
             .join("1#2");
         assert_eq!(
             short_path(&deep),
-            Path::new("Account").join("1#2").to_string_lossy()
+            Path::new("Account").join("*").to_string_lossy()
         );
         assert_eq!(short_path(Path::new("only")), "only");
         assert_eq!(short_path(Path::new("")), "");
@@ -302,11 +358,88 @@ mod tests {
             ))
             .to_string(),
         ];
+        // The displays quote the path (`{:?}`), so a Windows separator shows doubled.
+        let hidden = format!("{:?}", Path::new("Account").join("*").to_string_lossy());
+        let hidden = hidden.trim_matches('"');
         for s in shown {
             assert!(!s.contains("Some User"), "{s}");
             assert!(!s.contains(&full), "{s}");
-            assert!(s.contains("1#2"), "{s}");
+            assert!(!s.contains("1#2"), "{s}");
+            assert!(s.contains(hidden), "{s}");
         }
+    }
+
+    /// AP-06: the account folder, and a realm and character after it, are hidden in both
+    /// forms, with either separator; a path with no `Account` in it is unchanged.
+    #[test]
+    fn account_realm_and_character_names_are_hidden() {
+        let s = std::path::MAIN_SEPARATOR_STR;
+        let j = |names: &[&str]| names.join(s);
+        for sep in ["\\", "/"] {
+            let p = |text: &str| PathBuf::from(text.replace('|', sep));
+            assert_eq!(
+                shown_path(&p("WTF|Account|123456789#2|bindings-cache.wtf")),
+                j(&["WTF", "Account", "*", "bindings-cache.wtf"])
+            );
+            assert_eq!(
+                shown_path(&p("WTF|Account|123456789#2|SavedVariables")),
+                j(&["WTF", "Account", "*", "SavedVariables"])
+            );
+            assert_eq!(
+                shown_path(&p("WTF|Account|123456789#2|SavedVariables|Addon.lua")),
+                j(&["WTF", "Account", "*", "SavedVariables", "Addon.lua"])
+            );
+            assert_eq!(
+                shown_path(&p(
+                    "WTF|account|123456789#2|Silvermoon|Thunderhoof|macros-cache.txt"
+                )),
+                j(&["WTF", "account", "*", "*", "*", "macros-cache.txt"])
+            );
+            assert_eq!(
+                shown_path(&p(
+                    "WTF|ACCOUNT|123456789#2|Silvermoon|Thunderhoof|SavedVariables|A.lua"
+                )),
+                j(&["WTF", "ACCOUNT", "*", "*", "*", "SavedVariables", "A.lua"])
+            );
+            // A realm folder at the end of the path (no dot): hidden.
+            assert_eq!(
+                shown_path(&p("WTF|Account|123456789#2|Silvermoon")),
+                j(&["WTF", "Account", "*", "*"])
+            );
+            assert_eq!(
+                shown_path(&p("WTF|Account|123456789#2")),
+                j(&["WTF", "Account", "*"])
+            );
+            // The short form works out the account folder from the whole path.
+            assert_eq!(
+                short_path(&p("C:|Games|WTF|Account|123456789#2|bindings-cache.wtf")),
+                j(&["*", "bindings-cache.wtf"])
+            );
+            assert_eq!(
+                short_path(&p(
+                    "C:|Games|WTF|Account|123456789#2|Realm|Char|macros-cache.txt"
+                )),
+                j(&["*", "macros-cache.txt"])
+            );
+            assert_eq!(
+                short_path(&p("C:|Games|WTF|Account|123456789#2|SavedVariables")),
+                j(&["*", "SavedVariables"])
+            );
+            // No `Account`: unchanged.
+            assert_eq!(
+                shown_path(&p("Interface|AddOns|Thing|Thing.toc")),
+                j(&["Interface", "AddOns", "Thing", "Thing.toc"])
+            );
+            assert_eq!(
+                short_path(&p("C:|Users|Some User|Linkstone backups|Retail 2026")),
+                j(&["Linkstone backups", "Retail 2026"])
+            );
+        }
+        assert_eq!(shown_path(Path::new("")), "");
+        assert_eq!(
+            EncodedPath::new("WTF/Account/1#1/config-cache.wtf").display_shown(),
+            j(&["WTF", "Account", "*", "config-cache.wtf"])
+        );
     }
 
     #[test]

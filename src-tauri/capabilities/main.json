@@ -36,6 +36,7 @@
     "allow-set-update-notice",
     "allow-dismiss-question",
     "allow-dismiss-found-linked",
+    "allow-set-version-hidden",
     "allow-backups-overview",
     "allow-back-up-now",
     "allow-set-backup-settings",

@@ -83,19 +83,7 @@ export function SettingsPage({ autoOpen }: { /** Dev only: open a dialog on arri
           />
         </Row>
         )}
-        <Row>
-          <Switch
-            label={t.showHidden}
-            hint={t.showHiddenHint}
-            checked={settings.showHiddenVersions}
-            onChange={(on) =>
-              void save(async () => {
-                await setSettings({ ...settings, showHiddenVersions: on });
-                await refreshScan();
-              })
-            }
-          />
-        </Row>
+        {/* TODO(hidden drawer): "Show hidden versions" is gone from Settings (DECISIONS 2026-12-09, late). */}
         <Row>
           <Switch
             label={t.includeOld}

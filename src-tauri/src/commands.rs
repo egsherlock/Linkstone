@@ -167,6 +167,13 @@ pub async fn dismiss_found_linked(core: Core<'_>, version_id: String) -> Res<()>
     blocking(core, move |c| c.dismiss_found_linked(&version_id)).await
 }
 
+/// "Hide" or "Show" on a version in the list. Every build (only the app's own settings
+/// file is written). The interface scans again afterwards to redraw the list.
+#[tauri::command]
+pub async fn set_version_hidden(core: Core<'_>, version_id: String, hidden: bool) -> Res<()> {
+    blocking(core, move |c| c.set_version_hidden(&version_id, hidden)).await
+}
+
 // ---------------------------------------------------------------------------------------
 // Opening things (native dialog and the opener plugin, from Rust only)
 
@@ -186,10 +193,18 @@ pub async fn pick_folder(app: AppHandle, core: Core<'_>) -> Res<PickFolderResult
     .await
 }
 
+/// The opener's error carries the full path, so it goes to the log only; the detail names
+/// the folder by its last two names, with the account folder hidden (AP-06).
 fn open_folder(app: &AppHandle, path: &std::path::Path) -> Res<()> {
     app.opener()
         .open_path(path.to_string_lossy(), None::<&str>)
-        .map_err(|e| UiError::unknown(format!("could not open the folder: {e}")))
+        .map_err(|e| {
+            log::warn!("could not open a folder: {e}");
+            UiError::unknown(format!(
+                "could not open the folder {}",
+                linkstone_core::model::short_path(path)
+            ))
+        })
 }
 
 #[tauri::command]

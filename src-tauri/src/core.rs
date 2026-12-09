@@ -135,8 +135,24 @@ fn no_version(id: &str) -> UiError {
     UiError::unknown(format!("no version with id {id}"))
 }
 
-fn no_account(id: &str) -> UiError {
-    UiError::unknown(format!("no account with id {id}"))
+/// The hidden versions as they apply to the versions `found`: the stored set, except
+/// that when it holds every version found (the last shown one went away, say), none is
+/// hidden, so the list is never empty. The stored set is not changed by this.
+fn effective_hidden(
+    found: &std::collections::BTreeSet<String>,
+    stored: &std::collections::BTreeSet<String>,
+) -> std::collections::BTreeSet<String> {
+    if !found.is_empty() && found.is_subset(stored) {
+        stored.difference(found).cloned().collect()
+    } else {
+        stored.clone()
+    }
+}
+
+/// Names no account: an account's id is its folder name, the Battle.net account number,
+/// and details reach "Copy report" (AP-06).
+fn no_account(_id: &str) -> UiError {
+    UiError::unknown("no account with that id")
 }
 
 impl AppCore {
@@ -523,10 +539,11 @@ impl AppCore {
             self.current_scan()
         };
         let (prefs, app) = self.snapshot();
+        let hidden = Self::hidden_in(&scan, &app);
         let ctx = ViewContext {
             now: self.now(),
             prefs: &prefs,
-            show_hidden_versions: app.show_hidden_versions,
+            hidden_versions: &hidden,
         };
         let evaluate = |v: &Version| {
             let e = self.evaluate(v, &prefs, app.include_old_accounts);
@@ -547,14 +564,21 @@ impl AppCore {
         (!steps.is_empty()).then(|| steps.join(" "))
     }
 
+    /// The versions hidden in `scan`, as the list shows them ([`effective_hidden`]).
+    fn hidden_in(scan: &Scan, app: &AppPrefs) -> std::collections::BTreeSet<String> {
+        let found = scan.versions().map(|v| v.id.0.clone()).collect();
+        effective_hidden(&found, &app.hidden_versions)
+    }
+
     pub fn version_detail(&self, version_id: &str) -> Result<VersionDetail, UiError> {
         let (prefs, app) = self.snapshot();
+        let hidden = Self::hidden_in(&self.current_scan(), &app);
         self.with_version(version_id, |v| {
             let e = self.evaluate(v, &prefs, app.include_old_accounts);
             let ctx = ViewContext {
                 now: self.now(),
                 prefs: &prefs,
-                show_hidden_versions: app.show_hidden_versions,
+                hidden_versions: &hidden,
             };
             let mut d = view::version_detail(
                 v,
@@ -703,7 +727,6 @@ impl AppCore {
         let st = lock(&self.state);
         Settings {
             link: st.app.link,
-            show_hidden_versions: st.app.show_hidden_versions,
             include_old_accounts: st.app.include_old_accounts,
             tell_me_after_update: st.prefs.update_notice,
             update_notice_offered: st.prefs.update_notice_offered,
@@ -808,10 +831,40 @@ impl AppCore {
     pub fn set_settings(&self, settings: Settings) -> Settings {
         let _ = self.update_prefs(|_, app| {
             app.link = settings.link;
-            app.show_hidden_versions = settings.show_hidden_versions;
             app.include_old_accounts = settings.include_old_accounts;
         });
         self.get_settings()
+    }
+
+    /// "Hide" or "Show" on a version in the list. Writes only the app's own settings
+    /// file, so it works the same in the look-only build. Hiding only marks the version in
+    /// `scan` (`hidden`) and leaves it out of `back_up_now` with no list; recovery, the
+    /// game check, changes, Undo and History ignore it. Refused: an unknown version (as
+    /// every command refuses one), and hiding the last version still shown (`unknown`,
+    /// detail starting `lastVersionShown`).
+    pub fn set_version_hidden(&self, version_id: &str, hidden: bool) -> Result<(), UiError> {
+        // The same refusal as every command's for an id not found (detect once more).
+        let (scan, _) = self.version(version_id)?;
+        let found: std::collections::BTreeSet<String> =
+            scan.versions().map(|v| v.id.0.clone()).collect();
+        let mut st = lock(&self.state);
+        let st = &mut *st;
+        // What the person sees now: if every version found was hidden, all are shown.
+        st.app.hidden_versions = effective_hidden(&found, &st.app.hidden_versions);
+        if hidden {
+            let still_shown = found
+                .iter()
+                .filter(|id| *id != version_id && !st.app.hidden_versions.contains(*id))
+                .count();
+            if still_shown == 0 {
+                return Err(UiError::unknown(
+                    "lastVersionShown: the last version still shown cannot be hidden",
+                ));
+            }
+        }
+        app_prefs::set_hidden(&mut st.app, version_id, hidden, &found);
+        self.save_prefs(st);
+        Ok(())
     }
 
     /// `nickname`: `None` leaves it; blank clears it. `include`: `None` leaves it.

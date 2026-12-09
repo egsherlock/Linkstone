@@ -69,6 +69,7 @@ Conventions:
 | `set_update_notice` | `{ on: boolean }` | none | "Tell me if a game update breaks a link". Also sets `updateNoticeOffered`. |
 | `dismiss_question` | `{ versionId }` | none | "Not now" or "Leave it" on an account question. Saved in the preferences per account and question kind; from then on that question no longer drives the card, and the row turns calm (`conditions` lose `broken`, gain `notLinked`; `reason` is kept). For `outsideFolder` the account is also switched off (`include` false). |
 | `dismiss_found_linked` | `{ versionId }` | none | "Got it" on the one-time "Linkstone found your accounts already linked to WoW1" note. Also saves the main that was found from the links (any other change to the version saves it too), so it stops being an inference. |
+| `set_version_hidden` | `{ versionId, hidden: boolean }` | none | "Hide" or "Show" on a version in the list (DECISIONS 2026-12-09, late). Scan again afterwards to redraw the list. Stored per version in the app's own settings file, never in `Settings`, so a stale `set_settings` never hides or shows one. Works in both builds. Refused: an unknown version (`unknown`, as every command refuses one), and hiding the last version still shown (`unknown`, `detail` starting `lastVersionShown`). Hiding or showing twice is harmless. A hidden version is left out of `back_up_now` with no list; recovery, the game check, plans, runs, Undo and History ignore `hidden`. |
 
 `BuildPlanRequest`:
 
@@ -102,8 +103,7 @@ Conventions:
 
 | Field | Type | Notes |
 |---|---|---|
-| `versions` | `VersionSummary[]` | Visible versions only (old installs only when `showHiddenVersions`). |
-| `hiddenOldInstalls` | number | For "1 old install hidden". |
+| `versions` | `VersionSummary[]` | Every version found, old installs and hidden versions included, in the rail's order: old installs after the others. `hidden` and `oldInstall` say where each sits. (`hiddenOldInstalls` is gone: an old install is shown unless hidden.) |
 | `notFound` | boolean | No WoW on this PC. |
 
 ### VersionSummary
@@ -113,7 +113,8 @@ Conventions:
 | `id` | `VersionId` | |
 | `code` | `VersionCode` | `wow`, `wowt`, `wowxptr`, `wow_beta`, `wowdev` (Retail alpha), `wow_classic`, `wow_classic_ptr`, `wow_classic_era`, `wow_classic_era_ptr`, `wow_anniversary`, `wowf`, `wow_classic_beta` (Forever test client), `wow_classic_titan`. The interface maps code to name and icon. |
 | `expansion` | `ClassicExpansion` or null | `wow_classic` and `wow_classic_ptr` only, from the build: `classic`, `burningCrusade`, `wrath`, `cataclysm`, `mistsOfPandaria`, `warlordsOfDraenor`, `legion`. A key, never display text; null when unknown (the name falls back to "Classic"). |
-| `oldInstall` | boolean | Battle.net no longer manages it. |
+| `oldInstall` | boolean | Battle.net no longer manages it. Shown, after the others, unless hidden. |
+| `hidden` | boolean | The person hid it (`set_version_hidden`). Default false, old installs included. If every version found is stored as hidden (the last shown one went away), none is sent as hidden. |
 | `lastPlayed` | `Time` or null | Newest dated `lastPlayed` of any account. Picks the first-run version. |
 | `playedAccountCount` | number | Accounts with at least one character or a game-written file. |
 | `firstRunState` | `'needsPick' \| 'alreadyLinkedNothingToDecide' \| 'twoMains' \| 'linked' \| 'putOff'` | `linked` whenever there is a main: saved, named by Linkstone's history, or found from existing links (when no main is saved and every link between accounts of this version ends at one account, that account is the main and first run is skipped; the one-time note is `showFoundLinkedNote`). `twoMains`: links end at two or more accounts. `alreadyLinkedNothingToDecide` is no longer sent. |
@@ -285,7 +286,10 @@ additions below). A refused move is diagnosed: a program with files open is
 holder is `fileInUse` without `program`, no permission is `accessDenied`.
 `program?` (fileInUse, when known), `drive?`, `neededBytes?`, `freeBytes?` (notEnoughSpace),
 `detail?` (for the report only; never a full path: a path in it is relative to the game
-version's folder, or its last two names).
+version's folder, or its last two names; and never an account folder's name, the Battle.net
+account number, nor a realm's or character's: the folder directly under `Account` is shown
+as `*`, and when the path goes on into a realm and a character folder those two are `*` too,
+as in `WTF\Account\*\bindings-cache.wtf` or `*\SavedVariables`; FAILURE-MODES AP-06).
 
 ### History
 
@@ -316,7 +320,7 @@ version's folder, or its last two names).
 
 | Type | Fields |
 |---|---|
-| `Settings` | `link: LinkSet`, `showHiddenVersions`, `includeOldAccounts`, `tellMeAfterUpdate`, `updateNoticeOffered` (booleans). |
+| `Settings` | `link: LinkSet`, `includeOldAccounts`, `tellMeAfterUpdate`, `updateNoticeOffered` (booleans). `showHiddenVersions` is gone (2026-12-09, late): sent by an older interface it is ignored, and an older settings file holding it loads as before. Which versions are hidden is not in `Settings`: see `set_version_hidden`. |
 | `LinkSet` | One boolean per `LinkThing`: `addonSettings`, `keybinds`, `macros`, `hudLayout`, `camera`, `nameplates`, `chatOptions`, `gameplayOptions`. Defaults: the first four on, the four settings groups off. Saved `gameSettings` and `chatWindows` are dropped on load. |
 | `RecoveryReport` | `finished`, `rolledBack` (`{versionId, accountId}[]`), `waitingForGame` (`VersionId[]`), `needsAttention` (string[]: account names and the engine's plain steps), `safeMode` (`VersionId[]`), `attention?` (`Attention[]`, as on `ApplyResult`). |
 | `PickFolderResult` | `{ path?: string, result: 'root' \| 'notWow' \| 'cancelled' }`. |
@@ -448,7 +452,7 @@ and `cancel_backup` are unchanged apart from the optional fields below.
 | Command | Request | Response | Notes |
 |---|---|---|---|
 | `backups_overview` | none | `BackupsOverview` | The Backups page. Reads only (each listed backup's folder is looked at and its manifest read). |
-| `back_up_now` | `{ versionIds?: VersionId[], onProgress }` | `BackUpNowResult` | Every version on the rail when `versionIds` is absent (hidden old installs left out), into the backup folder, no picker, one `setId`. Progress as `backupProgress` with `versionId`. `cancel_backup` stops it between files; versions not reached have `notStarted`. Rejected as a whole with `busy`, `destinationNotUsable` (detail `notChosen`, `missing`, `isLink`, `insideAppData`, `notAPlainFolder`, `readOnly`, `unreadable`) or `destinationInsideGame`; a version that cannot be backed up (`gameRunning`, `nothingToBackUp`, `notEnoughSpace`) has its own `error` and the others still run. The default folder is made by the first backup that needs it. |
+| `back_up_now` | `{ versionIds?: VersionId[], onProgress }` | `BackUpNowResult` | Every version not hidden when `versionIds` is absent (an old install that is shown is included; hidden versions are left out); a list given is honoured as it is. Into the backup folder, no picker, one `setId`. Progress as `backupProgress` with `versionId`. `cancel_backup` stops it between files; versions not reached have `notStarted`. Rejected as a whole with `busy`, `destinationNotUsable` (detail `notChosen`, `missing`, `isLink`, `insideAppData`, `notAPlainFolder`, `readOnly`, `unreadable`) or `destinationInsideGame`; a version that cannot be backed up (`gameRunning`, `nothingToBackUp`, `notEnoughSpace`) has its own `error` and the others still run. The default folder is made by the first backup that needs it. |
 | `set_backup_settings` | `{ settings: BackupSettingsChange }` | `BackupsOverview` | Stores `beforeChange`, `scheduled`, `howOften`, `keep` (3, 5 or 10; anything else is rejected `unknown`). Nothing acts on them yet; lowering `keep` removes nothing. |
 | `change_backup_folder` | none | `BackupFolderChange` | The core opens the folder picker itself. Cancelled: `changed: false`. Refused with `destinationInsideGame` or `destinationNotUsable` (details as above). Backups already made are never moved or touched. |
 | `reveal_backup_folder` | none | none | "Show in File Explorer" for the backup folder; `destinationNotUsable` (`missing`, `notChosen`) when it is not there. One backup's folder: `open_restore_point` with its `backupId`. |

@@ -240,11 +240,13 @@ impl LinkSet {
     }
 }
 
+/// Written whole by `set_settings`. Which versions are hidden is not in here: it changes
+/// only through `set_version_hidden`, so a stale write of these can never hide or show
+/// one. (`showHiddenVersions` is gone; an older interface that still sends it is ignored.)
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
     pub link: LinkSet,
-    pub show_hidden_versions: bool,
     pub include_old_accounts: bool,
     pub tell_me_after_update: bool,
     /// The once-only offer on the finished screen has been shown.

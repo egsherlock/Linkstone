@@ -9,6 +9,7 @@
 //! UTC; the interface does the wording.
 
 use std::cmp::Ordering;
+use std::collections::BTreeSet;
 
 use jiff::Timestamp;
 use serde::Serialize;
@@ -572,7 +573,12 @@ pub struct VersionSummary {
     pub code: VersionCode,
     /// Classic and its test realm only, from the build; null when unknown.
     pub expansion: Option<Expansion>,
+    /// Battle.net no longer manages it. Shown (greyed) after the others, unless hidden.
     pub old_install: bool,
+    /// The person hid this version (`set_version_hidden`): it sits in the hidden drawer,
+    /// out of the list, "Link all versions" and "Back up now". It changes nothing else:
+    /// recovery, the game check, changes, Undo and History ignore it.
+    pub hidden: bool,
     #[ts(as = "Option<TimeTs>")]
     pub last_played: Option<String>,
     pub played_account_count: u32,
@@ -605,8 +611,9 @@ pub struct VersionDetail {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ScanResult {
+    /// Every version found, old installs and hidden ones included, in the rail's order:
+    /// old installs after the others.
     pub versions: Vec<VersionSummary>,
-    pub hidden_old_installs: u32,
     pub not_found: bool,
 }
 
@@ -642,8 +649,9 @@ pub struct MainProposalView {
 pub struct ViewContext<'a> {
     pub now: Timestamp,
     pub prefs: &'a Preferences,
-    /// Settings "Show hidden versions": old installs are listed too.
-    pub show_hidden_versions: bool,
+    /// The ids of the versions the person hid. Only marks them (`hidden`); every version
+    /// is still sent.
+    pub hidden_versions: &'a BTreeSet<String>,
 }
 
 fn time(t: Option<Timestamp>) -> Option<String> {
@@ -897,17 +905,19 @@ pub fn account_views(
 }
 
 /// One version's summary, from the scan and one evaluation ([`crate::status`]), with the
-/// live checks when the caller has them.
+/// live checks when the caller has them. `hidden`: the person hid it.
 pub fn version_summary(
     version: &Version,
     status: &VersionStatus,
     checks: Option<&Checks>,
+    hidden: bool,
 ) -> VersionSummary {
     VersionSummary {
         id: version.id.clone(),
         code: version.code,
         expansion: version.expansion,
         old_install: version.old_install,
+        hidden,
         last_played: time(version.last_played()),
         played_account_count: version.played_account_count() as u32,
         first_run_state: status.first_run_state,
@@ -951,7 +961,12 @@ pub fn version_detail(
     ctx: &ViewContext<'_>,
     found_linked_dismissed: bool,
 ) -> VersionDetail {
-    let summary = version_summary(version, status, checks);
+    let summary = version_summary(
+        version,
+        status,
+        checks,
+        ctx.hidden_versions.contains(&version.id.0),
+    );
     VersionDetail {
         main: status.main.clone(),
         accounts: account_views(version, status, ctx),
@@ -962,33 +977,26 @@ pub fn version_detail(
     }
 }
 
-/// Every visible version, in the left rail's order. Old installs are listed only when the
-/// user asked to see them; otherwise they are counted in `hiddenOldInstalls`.
-/// `evaluate` gives each version's evaluation and, optionally, its live checks.
+/// Every version found, in the left rail's order: old installs after the others. Hidden
+/// versions and old installs are sent like the rest, marked (`hidden`, `oldInstall`); the
+/// interface decides where they sit. `evaluate` gives each version's evaluation and,
+/// optionally, its live checks.
 pub fn scan_result(
     scan: &Scan,
     evaluate: &dyn Fn(&Version) -> (VersionStatus, Option<Checks>),
     ctx: &ViewContext<'_>,
 ) -> ScanResult {
-    let mut shown: Vec<&Version> = scan
-        .versions()
-        .filter(|v| ctx.show_hidden_versions || !v.old_install)
-        .collect();
-    shown.sort_by_key(|v| (v.old_install, v.code.rail_order()));
-    let hidden = if ctx.show_hidden_versions {
-        0
-    } else {
-        scan.hidden_old_installs() as u32
-    };
+    let mut all: Vec<&Version> = scan.versions().collect();
+    all.sort_by_key(|v| (v.old_install, v.code.rail_order()));
     ScanResult {
-        versions: shown
+        versions: all
             .into_iter()
             .map(|v| {
                 let (status, checks) = evaluate(v);
-                version_summary(v, &status, checks.as_ref())
+                let hidden = ctx.hidden_versions.contains(&v.id.0);
+                version_summary(v, &status, checks.as_ref(), hidden)
             })
             .collect(),
-        hidden_old_installs: hidden,
         not_found: scan.not_found(),
     }
 }

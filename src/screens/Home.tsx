@@ -63,24 +63,21 @@ export function Shell({
   onDismissBanner: (id: string) => void;
   children: ReactNode;
 }) {
-  const { scan, settings, setSettings, refreshScan } = useApp();
+  const { scan } = useApp();
   const showRail = scan.versions.length > 1;
-  // The rail's old installs: shown or hidden there and then, the same way Settings' switch does it.
-  const { save, error, setError } = useSavePreference();
-  const shownOld = settings.showHiddenVersions ? scan.versions.filter((v) => v.oldInstall).length : 0;
-  const setShowHidden = (on: boolean) =>
-    void save(async () => {
-      await setSettings({ ...settings, showHiddenVersions: on });
-      await refreshScan();
-    });
+  const { error, setError } = useSavePreference();
+  // TODO(hidden drawer): the scan now sends every version, each marked `hidden`, and old installs
+  // are shown (DECISIONS 2026-12-09, late). Until the drawer and "Hide" are built, hidden versions
+  // are simply left out of the rail and the old "N old installs hidden" line never shows.
+  const railVersions = scan.versions.filter((v) => !v.hidden);
   return (
     <div className="flex h-full bg-canvas">
       {showRail && (
         <Rail
-          versions={scan.versions}
-          hidden={settings.showHiddenVersions ? 0 : scan.hiddenOldInstalls}
-          shownOld={shownOld}
-          onShowHidden={setShowHidden}
+          versions={railVersions}
+          hidden={0}
+          shownOld={0}
+          onShowHidden={() => undefined}
           current={versionId}
           section={section}
           onSelect={onSelectVersion}

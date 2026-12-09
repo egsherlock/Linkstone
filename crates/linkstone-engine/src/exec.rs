@@ -497,7 +497,7 @@ fn check_expectations(ctx: &Ctx, spec: &UnitSpec) -> Result<(), EngineError> {
                 let found = idp.identity_no_follow(&ctx.abs(from)).ok();
                 if found != Some(*id) {
                     return Err(EngineError::Core(linkstone_core::CoreError::Unexpected {
-                        what: format!("{} changed since the plan", from.display_lossy()),
+                        what: format!("{} changed since the plan", from.display_shown()),
                     }));
                 }
                 // CP-08: locked since the plan, so never asked about (the move checks

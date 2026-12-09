@@ -1,5 +1,5 @@
 //! The app's own preferences that the detection crate's `preferences.json` has no field
-//! for: the link switches, "Show hidden versions", "Include old accounts", the
+//! for: the link switches, the hidden versions, "Include old accounts", the
 //! dismissed "already linked" note and the full backups' settings. Answered account questions moved to
 //! `preferences.json`; older files that still hold some are read once and moved. One small JSON file beside
 //! `preferences.json` in the app data folder, written atomically through [`ScopedFs`]
@@ -28,6 +28,31 @@ const MAX_BYTES: usize = 1024 * 1024;
 /// An older file over [`MAX_BYTES`] is still read when that is because of the backup
 /// records it holds, up to this size, so they can be moved out and nothing is lost.
 const MIGRATE_MAX_BYTES: usize = 64 * 1024 * 1024;
+/// At most this many hidden version ids are kept. Past it, ids of versions no longer
+/// found are dropped first; a version still found is never shown again on its own.
+pub const MAX_HIDDEN_VERSIONS: usize = 64;
+
+/// Hides or shows `id`. When the set is over [`MAX_HIDDEN_VERSIONS`], ids not in `found`
+/// (versions no longer found) are dropped, in id order, until it fits or none is left.
+pub fn set_hidden(app: &mut AppPrefs, id: &str, hidden: bool, found: &BTreeSet<String>) {
+    if hidden {
+        app.hidden_versions.insert(id.to_string());
+    } else {
+        app.hidden_versions.remove(id);
+    }
+    let stale: Vec<String> = app
+        .hidden_versions
+        .iter()
+        .filter(|h| !found.contains(*h))
+        .cloned()
+        .collect();
+    for s in stale {
+        if app.hidden_versions.len() <= MAX_HIDDEN_VERSIONS {
+            break;
+        }
+        app.hidden_versions.remove(&s);
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -73,8 +98,14 @@ impl From<AccountQuestion> for AccountQuestionKey {
 pub struct AppPrefs {
     pub schema: u32,
     pub link: LinkSet,
-    pub show_hidden_versions: bool,
+    // An older file's `showHiddenVersions` is read and dropped (unknown fields are
+    // ignored): old installs are shown by default now (DECISIONS 2026-12-09, late).
     pub include_old_accounts: bool,
+    /// The versions the person hid, by id (`set_version_hidden`). Kept out of the
+    /// `Settings` that `set_settings` writes whole, so a stale write of those can never
+    /// hide or show a version. Ids of versions no longer found are kept (they may come
+    /// back), up to [`MAX_HIDDEN_VERSIONS`] in all.
+    pub hidden_versions: BTreeSet<String>,
     /// Older files only: answered questions, moved into `preferences.json` at start
     /// ([`take_dismissed_questions`]) and never written again.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -153,8 +184,8 @@ impl Default for AppPrefs {
         AppPrefs {
             schema: SCHEMA,
             link: LinkSet::default(),
-            show_hidden_versions: false,
             include_old_accounts: false,
+            hidden_versions: BTreeSet::new(),
             dismissed_questions: BTreeMap::new(),
             found_linked_dismissed: BTreeSet::new(),
             backups: Vec::new(),

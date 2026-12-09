@@ -143,7 +143,7 @@ fn old_install_is_found_but_marked() {
     let scan = scan_root(&fake, &root);
     let v = only_version(&scan);
     assert!(v.old_install && !v.live);
-    assert_eq!(scan.hidden_old_installs(), 1);
+    assert_eq!(scan.old_installs(), 1);
 }
 
 #[test]

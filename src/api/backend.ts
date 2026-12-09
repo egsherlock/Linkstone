@@ -79,13 +79,18 @@ export interface Backend {
   /** "Got it" on the one-time "found your accounts already linked" note. */
   dismissFoundLinked(req: { versionId: VersionId }): Promise<void>;
   /**
+   * "Hide" or "Show" on a version in the list; scan again afterwards to redraw it. Hiding the last
+   * version still shown is refused: `unknown`, `detail` starting `lastVersionShown`.
+   */
+  setVersionHidden(req: { versionId: VersionId; hidden: boolean }): Promise<void>;
+  /**
    * The window event `linkstone://close-held` (CONTRACT "Events"): a close was held because a
    * change is running; the app closes by itself when it ends. Returns the unsubscribe.
    */
   onCloseHeld(listener: (payload: { closesWhenDone: boolean }) => void): () => void;
   /** The Backups page: settings, the backup folder, the sets made. */
   backupsOverview(): Promise<BackupsOverview>;
-  /** Backs up these versions (absent: every version on the rail) into the backup folder, no picker. Progress as `backupProgress` with `versionId`; `cancelBackup` stops it. */
+  /** Backs up these versions (absent: every version not hidden, old installs included) into the backup folder, no picker. Progress as `backupProgress` with `versionId`; `cancelBackup` stops it. */
   backUpNow(req: { versionIds?: VersionId[] }, onProgress: OnProgress): Promise<BackUpNowResult>;
   /** Stores the four values and returns the page. */
   setBackupSettings(settings: BackupSettingsChange): Promise<BackupsOverview>;

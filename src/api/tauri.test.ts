@@ -43,7 +43,7 @@ describe('TauriBackend', () => {
     await b.backupEverything({ versionId: 'v' }, progress);
     await b.cancelBackup();
     await b.getSettings();
-    await b.setSettings({ link, showHiddenVersions: false, includeOldAccounts: false, tellMeAfterUpdate: false, updateNoticeOffered: false });
+    await b.setSettings({ link, includeOldAccounts: false, tellMeAfterUpdate: false, updateNoticeOffered: false });
     await b.setAccountPrefs({ versionId: 'v', accountId: 'a', include: true });
     await b.pickFolder();
     await b.openRestorePoint({ historyId: 'h' });
@@ -54,6 +54,7 @@ describe('TauriBackend', () => {
     await b.setUpdateNotice({ on: true });
     await b.dismissQuestion({ versionId: 'v' });
     await b.dismissFoundLinked({ versionId: 'v' });
+    await b.setVersionHidden({ versionId: 'v', hidden: true });
     await b.backupsOverview();
     await b.backUpNow({ versionIds: ['v'] }, progress);
     await b.setBackupSettings({ beforeChange: true, scheduled: false, howOften: 'weekly', keep: 5 });
@@ -68,6 +69,7 @@ describe('TauriBackend', () => {
     expect(args.build_plan).toEqual({ req });
     expect(args.set_settings).toHaveProperty('settings.link', link);
     expect(args.set_account_prefs).toEqual({ versionId: 'v', accountId: 'a', include: true });
+    expect(args.set_version_hidden).toEqual({ versionId: 'v', hidden: true });
     expect(args.undo).toMatchObject({ historyId: 'h', acceptPartial: { have: 3, total: 5 } });
     for (const cmd of ['apply_plan', 'undo', 'backup_everything', 'back_up_now']) {
       expect(args[cmd]).toHaveProperty('onProgress');

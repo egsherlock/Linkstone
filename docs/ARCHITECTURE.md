@@ -419,7 +419,7 @@ The full list, request and response shapes are `src/api/CONTRACT.md`; the names 
 | Group | Commands |
 |---|---|
 | Start and look | `app_info`, `recover_pending`, `scan`, `version_detail`, `list_characters`, `propose_main`, `blockers`, `history`, `copy_report` |
-| Choices that write only preferences | `set_main`, `put_off_first_run`, `get_settings`, `set_settings`, `set_account_prefs`, `dismiss_question`, `dismiss_found_linked` |
+| Choices that write only preferences | `set_main`, `put_off_first_run`, `get_settings`, `set_settings`, `set_account_prefs`, `dismiss_question`, `dismiss_found_linked`, `set_version_hidden` |
 | Changing game files (6.9) | `build_plan` (link, repair, update, change main, unlink all, unlink chosen accounts), `apply_plan`, `cancel_waiting`, `preview_undo` and `undo` (optionally for chosen accounts); `recover_pending` acts only in the `changes` build |
 | Backup, in every build (6.13) | `backup_everything`, `cancel_backup` |
 | Not built | `set_update_notice` (answers `notAvailableYet` in every build) |
@@ -428,9 +428,21 @@ The full list, request and response shapes are `src/api/CONTRACT.md`; the names 
 Errors are a `UiError` with a code the interface maps to words in `en.ts`; detail is shown
 only inside "Copy report". A detail from an engine, core or platform error never holds a
 full path (it would carry the Windows user name): a path in its message is relative to
-the version folder where that is known, otherwise its last two names
-(`linkstone_core::model::short_path`); the error's fields, the journal and restore point
-records keep the full paths. The core never sends display text except names. Status is not
+the version folder where that is known (`linkstone_core::model::shown_path`), otherwise its
+last two names (`short_path`). Both go through one function that also hides the account
+folder (the folder under `Account`, the Battle.net account number) and, when the path goes
+on into a realm and a character folder, those two, as `*`: `WTF\Account\*\bindings-cache.wtf`
+(FAILURE-MODES AP-06). The error's fields, the journal and restore point records keep the
+full paths.
+
+`scan` sends every version found, old installs and hidden versions included, each marked
+(`oldInstall`, `hidden`), old installs after the others; where each sits is the interface's.
+Which versions are hidden is stored per version in `app-settings.json` (`hiddenVersions`,
+set only by `set_version_hidden`, never by `set_settings`; ids of versions no longer found
+are kept, up to 64 in all; past that, ids of versions no longer found are dropped first,
+in id order). Hiding leaves a
+version out of `back_up_now` with no list and nothing else in Rust: start-up recovery, the
+game check, plans, runs, Undo and History ignore it (DECISIONS 2026-12-09, late). The core never sends display text except names. Status is not
 sent: the interface works it out from the account and card data, so card, rail and rows
 cannot disagree (`CONTRACT.md` "Status rules").
 
@@ -521,7 +533,8 @@ Decided 2026-12-09 (FAILURE-MODES A-05), built:
   restore points with it; History says so. Whether Battle.net's "Scan and Repair" leaves
   the folder alone is unverified.
 - **App data** (Tauri's app local data folder, named after the identifier): preferences
-  (`preferences.json`, `app-settings.json`, which also holds the full backups' settings),
+  (`preferences.json`, `app-settings.json`, which also holds the full backups' settings and
+  the hidden versions; an older one's `showHiddenVersions` is read and dropped),
   the record of full backups (`backups.json`), one ledger per backup
   (`backup-ledgers/<backup id>.json`), and logs. Losing it loses nothing that matters to the
   game (AP-02); the backups themselves stay where they were saved. The record used to sit in

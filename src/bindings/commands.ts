@@ -31,6 +31,7 @@ export const COMMANDS = [
   'set_update_notice',
   'dismiss_question',
   'dismiss_found_linked',
+  'set_version_hidden',
   'backups_overview',
   'back_up_now',
   'set_backup_settings',

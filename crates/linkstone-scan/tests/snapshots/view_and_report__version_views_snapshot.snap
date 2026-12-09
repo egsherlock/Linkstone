@@ -9,6 +9,7 @@ expression: result
       "code": "wow",
       "expansion": null,
       "oldInstall": false,
+      "hidden": false,
       "lastPlayed": "2026-12-08T12:00:00Z",
       "playedAccountCount": 3,
       "firstRunState": "linked",
@@ -30,6 +31,7 @@ expression: result
       "code": "wowf",
       "expansion": null,
       "oldInstall": false,
+      "hidden": false,
       "lastPlayed": "2026-12-06T12:00:00Z",
       "playedAccountCount": 1,
       "firstRunState": "needsPick",
@@ -43,6 +45,5 @@ expression: result
       "battleNetBusy": false
     }
   ],
-  "hiddenOldInstalls": 0,
   "notFound": false
 }

@@ -73,7 +73,9 @@ pub enum EngineError {
     /// H-1: the caller's main is not the main the install's journal records. Re-read the
     /// main (`current_main`) and ask again. `main` is the journal's main, when it is one
     /// of the accounts given.
-    #[error("the main has changed: the install says {main:?}")]
+    /// The display names no account: an account's id is its folder name, the Battle.net
+    /// account number (AP-06).
+    #[error("the main has changed: the install records another one")]
     MainChanged {
         main: Option<AccountId>,
         folder: Option<String>,

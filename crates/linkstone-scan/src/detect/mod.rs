@@ -104,7 +104,8 @@ impl Scan {
         self.versions().next().is_none()
     }
 
-    pub fn hidden_old_installs(&self) -> usize {
+    /// How many versions are old installs (shown, greyed, unless the person hides them).
+    pub fn old_installs(&self) -> usize {
         self.versions().filter(|v| v.old_install).count()
     }
 }
@@ -177,7 +178,8 @@ pub struct Version {
     pub exe_paths: Vec<PathBuf>,
     /// Installed and managed by Battle.net (listed in `product.db` or `Active=1`).
     pub live: bool,
-    /// Present but no longer managed: hidden by default.
+    /// Present but no longer managed: shown greyed after the others (DECISIONS
+    /// 2026-12-09, late); hidden only if the person hides it.
     pub old_install: bool,
     pub settings: SettingsTree,
     /// Licence names from every `SET accountList` in the `Config*.wtf` files, in order.

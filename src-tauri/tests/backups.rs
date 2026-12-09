@@ -95,12 +95,22 @@ struct Fx {
 impl Fx {
     /// Retail (WoW1 with characters, WoW2) and, with `classic`, Classic too.
     fn new(classic: bool) -> Fx {
+        Self::with(classic, true)
+    }
+
+    /// As [`Fx::new`]; with `classic_live` false, Classic is an old install (Battle.net's
+    /// build file lists it as not active).
+    fn with(classic: bool, classic_live: bool) -> Fx {
         let install = FakeInstall::new();
         let mut build = String::from(
             "Branch!STRING:0|Active!DEC:1|Build Key!HEX:16|CDN Key!HEX:16|Version!STRING:0|Product!STRING:0\neu|1|0123|4567|12.1.7.71319|wow\n",
         );
         if classic {
-            build.push_str("eu|1|0123|4567|5.5.1.1|wow_classic\n");
+            build.push_str(if classic_live {
+                "eu|1|0123|4567|5.5.1.1|wow_classic\n"
+            } else {
+                "eu|0|0123|4567|5.5.1.1|wow_classic\n"
+            });
         }
         std::fs::write(install.root().join(".build.info"), build).unwrap();
         let retail = install.version("_retail_", "wow", "Wow.exe");
@@ -273,7 +283,6 @@ fn old_settings_file(fx: &Fx, n: usize) -> AppPrefs {
             macros: false,
             ..LinkSet::default()
         },
-        show_hidden_versions: true,
         include_old_accounts: true,
         backups: (0..n)
             .map(|i| old_record(i, "retail-id", i % 3 != 0))
@@ -292,7 +301,7 @@ fn old_settings_file(fx: &Fx, n: usize) -> AppPrefs {
 fn assert_settings_kept(core: &AppCore) {
     let s = core.get_settings();
     assert!(s.link.camera && !s.link.macros, "{s:?}");
-    assert!(s.show_hidden_versions && s.include_old_accounts, "{s:?}");
+    assert!(s.include_old_accounts, "{s:?}");
 }
 
 #[test]
@@ -664,6 +673,54 @@ fn back_up_now_one_version_then_all_with_one_set_id_ledgers_and_records() {
     // "Show in File Explorer" for one backup resolves by its id.
     assert_eq!(core.restore_point_folder(&one_id).unwrap(), path);
     assert_eq!(core.backup_root_folder().unwrap(), fx.default_folder());
+    fx.assert_game_untouched();
+}
+
+/// DECISIONS 2026-12-09, late: "Back up now" with no list leaves hidden versions out and
+/// takes an old install that is shown; a list given is honoured as it is.
+#[test]
+fn back_up_now_leaves_hidden_versions_out_and_takes_a_shown_old_install() {
+    let fx = Fx::with(true, false);
+    let core = fx.start();
+    let scan = core.scan(false);
+    assert_eq!(scan.versions.len(), 2);
+    let old = scan.versions[1].clone();
+    assert!(old.old_install && !old.hidden, "{old:?}");
+    let old = old.id.0;
+    let retail = fx.retail_id(&core);
+    let backed_up = |r: &linkstone_app::wire::BackUpNowResult| -> Vec<String> {
+        r.versions
+            .iter()
+            .filter(|v| v.result.is_some())
+            .map(|v| v.version_id.clone())
+            .collect()
+    };
+
+    // The old install is shown, so it is backed up with the rest.
+    let all = core.back_up_now(None, &no_progress()).unwrap();
+    assert_eq!(backed_up(&all), [retail.clone(), old.clone()], "{all:?}");
+
+    // Hidden: left out of "Back up now" with no list.
+    core.set_version_hidden(&old, true).unwrap();
+    let shown = core.back_up_now(None, &no_progress()).unwrap();
+    assert_eq!(shown.versions.len(), 1, "{shown:?}");
+    assert_eq!(
+        backed_up(&shown),
+        std::slice::from_ref(&retail),
+        "{shown:?}"
+    );
+
+    // A list given is honoured as it is, hidden or not.
+    let named = core
+        .back_up_now(Some(vec![old.clone()]), &no_progress())
+        .unwrap();
+    assert_eq!(backed_up(&named), std::slice::from_ref(&old), "{named:?}");
+
+    // Retail hidden instead: only the old install.
+    core.set_version_hidden(&old, false).unwrap();
+    core.set_version_hidden(&retail, true).unwrap();
+    let rest = core.back_up_now(None, &no_progress()).unwrap();
+    assert_eq!(backed_up(&rest), [old], "{rest:?}");
     fx.assert_game_untouched();
 }
 

@@ -210,6 +210,7 @@ pub fn run() {
             commands::set_update_notice,
             commands::dismiss_question,
             commands::dismiss_found_linked,
+            commands::set_version_hidden,
             commands::backups_overview,
             commands::back_up_now,
             commands::set_backup_settings,
