@@ -1,4 +1,6 @@
-//! The look-only guarantee of phase 1, enforced in code rather than by convention.
+//! The read-only guarantee, enforced in code rather than by convention. Every read of a
+//! game folder goes through these wrappers in every build; only the `changes` build also
+//! holds a writable platform, and only the engine uses it.
 //!
 //! - [`ReadOnlyFs`] and [`ReadOnlyLinks`] wrap the real platform for everything that reads
 //!   game folders: every write, move, removal, link change and lock is refused before it
@@ -48,6 +50,10 @@ impl Fs for ReadOnlyFs {
     fn read_file(&self, path: &Path) -> Result<Vec<u8>, PlatformError> {
         self.0.read_file(path)
     }
+    /// A read that refuses a link at the name (N3-8).
+    fn read_own_file(&self, path: &Path) -> Result<Vec<u8>, PlatformError> {
+        self.0.read_own_file(path)
+    }
     fn read_dir(&self, path: &Path) -> Result<Vec<DirEntry>, PlatformError> {
         self.0.read_dir(path)
     }
@@ -70,9 +76,9 @@ impl Fs for ReadOnlyFs {
     ) -> Result<(), PlatformError> {
         Err(refused("remove_own_empty_dir", path))
     }
-    /// Refused too: on a missing lock file the real call would create one. The cost is that
-    /// "another Linkstone window holds this version" is never reported in phase 1, when no
-    /// Linkstone takes locks anyway; the single-instance plugin covers a second window.
+    /// Refused too: on a missing lock file the real call would create one. Reads ask
+    /// [`Fs::lock_held`] instead (below); the `changes` build takes its locks through the
+    /// engine's writable platform, never through this wrapper.
     fn try_lock(&self, path: &Path) -> Result<FileLock, PlatformError> {
         Err(refused("try_lock", path))
     }
@@ -193,6 +199,10 @@ impl Fs for ScopedFs {
     }
     fn read_file(&self, path: &Path) -> Result<Vec<u8>, PlatformError> {
         self.inner.read_file(path)
+    }
+    /// A read that refuses a link at the name (N3-8).
+    fn read_own_file(&self, path: &Path) -> Result<Vec<u8>, PlatformError> {
+        self.inner.read_own_file(path)
     }
     fn read_dir(&self, path: &Path) -> Result<Vec<DirEntry>, PlatformError> {
         self.inner.read_dir(path)
@@ -360,6 +370,10 @@ impl Fs for BackupFs {
     }
     fn read_file(&self, path: &Path) -> Result<Vec<u8>, PlatformError> {
         self.inner.read_file(path)
+    }
+    /// A read that refuses a link at the name (N3-8).
+    fn read_own_file(&self, path: &Path) -> Result<Vec<u8>, PlatformError> {
+        self.inner.read_own_file(path)
     }
     fn read_dir(&self, path: &Path) -> Result<Vec<DirEntry>, PlatformError> {
         self.inner.read_dir(path)

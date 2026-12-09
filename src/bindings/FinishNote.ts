@@ -2,4 +2,4 @@
 import type { AccountId } from "./AccountId";
 import type { LinkThing } from "./LinkThing";
 
-export type FinishNote = { "kind": "mainHasNoMacros" } | { "kind": "mainFileEmpty", thing: LinkThing, } | { "kind": "characterKeybinds", count: number, } | { "kind": "keybindsBroughtBack", accountId: AccountId, };
+export type FinishNote = { "kind": "mainHasNoMacros" } | { "kind": "mainFileEmpty", thing: LinkThing, } | { "kind": "characterKeybinds", count: number, } | { "kind": "keybindsBroughtBack", accountId: AccountId, } | { "kind": "linkNotRecreated", accountId: AccountId, };

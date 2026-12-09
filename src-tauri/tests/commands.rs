@@ -905,14 +905,17 @@ fn write_commands_answer_not_available_yet() {
         skip_read_only: None,
         take_over: None,
         copy_reset_main: None,
+        replace_shared: None,
     };
     let quiet = |_: linkstone_app::wire::ProgressEvent| {};
     let errors = [
         core.build_plan(req).unwrap_err(),
         core.apply_plan("p", &quiet).unwrap_err(),
         core.cancel_waiting("p").unwrap_err(),
-        core.preview_undo("h", None).unwrap_err(),
-        core.undo("h", false, None, &quiet).unwrap_err(),
+        core.preview_undo("h", None, Default::default())
+            .unwrap_err(),
+        core.undo("h", Default::default(), None, &quiet)
+            .unwrap_err(),
         block_on(c::set_update_notice(true)).unwrap_err(),
     ];
     for e in &errors {
@@ -968,4 +971,94 @@ fn backup_works_in_every_build_and_touches_no_game_file() {
     let h = to_json(&core.history(Some(&id)).unwrap());
     assert_eq!(h["entries"][0]["kind"], json!("backup"), "{h}");
     f.assert_game_untouched();
+}
+
+// ---------------------------------------------------------------------------------------
+// N3-8: Linkstone's own files are never read or written through a link
+
+/// A file symbolic link at `link` to `target`; false where this PC does not allow one
+/// (Windows without Developer Mode or the privilege), so the case is skipped there.
+fn file_link(target: &std::path::Path, link: &std::path::Path) -> bool {
+    #[cfg(windows)]
+    {
+        std::os::windows::fs::symlink_file(target, link).is_ok()
+    }
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(target, link).is_ok()
+    }
+}
+
+fn core_at(f: &Fixture, app_dir: PathBuf) -> AppCore {
+    AppCore::new(CoreConfig {
+        app_dir,
+        product_dbs: Vec::new(),
+        platform: Platform::native(f.processes.clone()),
+        session: Arc::new(FixedSession(Session::normal())),
+        sync_roots: Vec::new(),
+        user_profile: None,
+        app_version: "t".into(),
+        webview_version: None,
+        run_from_zip: false,
+        game_wait: std::time::Duration::from_millis(5),
+    })
+}
+
+#[test]
+fn preferences_that_are_a_link_are_not_read_or_written() {
+    for name in ["preferences.json", "app-settings.json"] {
+        let f = Fixture::retail();
+        let dir = f.app_dir();
+        std::fs::create_dir_all(&dir).unwrap();
+        // Somewhere else, a file the link points at; it must never change.
+        let elsewhere = f.app_dir.path().join("elsewhere.json");
+        let content = br#"{"schema":1,"link":{"keybinds":false}}"#;
+        std::fs::write(&elsewhere, content).unwrap();
+        if !file_link(&elsewhere, &dir.join(name)) {
+            eprintln!("file symbolic links are not allowed here; {name} case not run");
+            continue;
+        }
+        let core = core_at(&f, dir.clone());
+        assert!(core.app_info().preferences_read_only, "{name}");
+        // Defaults, not what the link points at.
+        assert!(core.get_settings().link.keybinds, "{name}");
+        let _ = core.add_picked_folder(f.install.root());
+        let mut s = core.get_settings();
+        s.link.camera = true;
+        core.set_settings(s);
+        let id = f.retail_id(&core);
+        core.put_off_first_run(&id).unwrap();
+        assert_eq!(std::fs::read(&elsewhere).unwrap(), content, "{name}");
+        assert!(
+            std::fs::symlink_metadata(dir.join(name))
+                .unwrap()
+                .file_type()
+                .is_symlink(),
+            "the link is left as it is"
+        );
+        assert!(
+            core.copy_report()
+                .contains("Preferences could not be saved")
+        );
+        f.assert_game_untouched();
+    }
+}
+
+#[test]
+fn a_preferences_folder_that_is_a_link_is_refused() {
+    let f = Fixture::retail();
+    let real = f.install.test_dir().join("real preferences");
+    linkstone_testkit::tree::mkdir(f.install.guard(), &real);
+    let linked = f.install.test_dir().join("linked preferences");
+    linkstone_testkit::tree::junction(f.install.guard(), &linked, &real);
+    let core = core_at(&f, linked.clone());
+    assert!(core.app_info().preferences_read_only);
+    let mut s = core.get_settings();
+    s.show_hidden_versions = true;
+    core.set_settings(s);
+    assert_eq!(
+        std::fs::read_dir(&real).unwrap().count(),
+        0,
+        "nothing was written through the link"
+    );
 }

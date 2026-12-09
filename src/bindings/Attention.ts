@@ -5,7 +5,11 @@ import type { AttentionKind } from "./AttentionKind";
 /**
  * One place that needs a person to look. Nothing in these states was deleted.
  */
-export type Attention = { kind: AttentionKind, 
+export type Attention = { 
+/**
+ * For `reveal_attention` ("Show in File Explorer"): stable while the app runs.
+ */
+id: string, kind: AttentionKind, 
 /**
  * The account concerned, if any.
  */

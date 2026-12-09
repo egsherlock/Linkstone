@@ -125,7 +125,8 @@ pub fn take_dismissed_questions(app: &mut AppPrefs, prefs: &mut Preferences) -> 
 
 /// Reads `<dir>/app-settings.json`. Never fails: the worst case is defaults.
 pub fn load(fs: &dyn Fs, dir: &Path) -> AppPrefs {
-    match fs.read_file(&dir.join(FILE_NAME)) {
+    // Never through a link at the name (N3-8): a link reads as unreadable (defaults).
+    match fs.read_own_file(&dir.join(FILE_NAME)) {
         Ok(bytes) if bytes.len() <= MAX_BYTES => match serde_json::from_slice(&bytes) {
             Ok(p) => p,
             Err(e) => {
@@ -150,6 +151,7 @@ pub fn load(fs: &dyn Fs, dir: &Path) -> AppPrefs {
 /// [`ScopedFs`]: crate::guard::ScopedFs
 pub fn save(fs: &dyn Fs, dir: &Path, prefs: &AppPrefs) -> Result<(), PlatformError> {
     create_dirs(fs, dir)?;
+    linkstone_scan::settings::check_own_place(fs, dir, FILE_NAME)?;
     let bytes = serde_json::to_vec_pretty(prefs).map_err(|_| {
         PlatformError::new("encode", Some(dir), PlatformErrorKind::InvalidName, None)
     })?;

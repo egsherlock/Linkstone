@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-reveal-attention"
+description = "Enables the reveal_attention command without any pre-configured scope."
+commands.allow = ["reveal_attention"]
+
+[[permission]]
+identifier = "deny-reveal-attention"
+description = "Denies the reveal_attention command without any pre-configured scope."
+commands.deny = ["reveal_attention"]

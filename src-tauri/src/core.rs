@@ -10,6 +10,8 @@
 mod backup;
 mod changes;
 
+pub use changes::BringBackAnswers;
+
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -96,6 +98,8 @@ pub struct AppCore {
     /// Per version: what recovery or the last run could not match, with the step a
     /// person can take; shown on the look-only card.
     attention: Mutex<HashMap<String, Vec<crate::wire::Attention>>>,
+    /// The preferences are a link: never read or written (N3-8).
+    prefs_locked: bool,
     /// Closing while files are being changed waits (CR-08, N3-11).
     close_guard: Arc<crate::close_guard::CloseGuard>,
     /// The real disk, used only by "Back up everything now" through
@@ -149,7 +153,23 @@ impl AppCore {
         let moved = app_prefs::take_dismissed_questions(&mut app, &mut prefs);
         // The data folder must be usable; if it cannot even be created, say so in the
         // interface (AP-02) and carry on with defaults.
-        let prefs_read_only = app_prefs::create_dirs(&prefs_fs, &config.app_dir).is_err();
+        // N3-8: Linkstone's own preferences are never read or written through a link. A
+        // link at either file or at the folder: start with defaults, change nothing, and
+        // say the preferences cannot be saved.
+        let prefs_locked =
+            settings::own_place_is_link(&prefs_fs, &config.app_dir, settings::FILE_NAME)
+                || settings::own_place_is_link(&prefs_fs, &config.app_dir, app_prefs::FILE_NAME);
+        if prefs_locked {
+            log::warn!("the preferences are a link: not read, not written");
+            app = AppPrefs::default();
+        }
+        let prefs = if prefs_locked {
+            Preferences::default()
+        } else {
+            prefs
+        };
+        let prefs_read_only =
+            prefs_locked || app_prefs::create_dirs(&prefs_fs, &config.app_dir).is_err();
         if moved && !prefs_read_only {
             let saved = settings::save(&prefs_fs, &config.app_dir, &prefs)
                 .map_err(|e| e.to_string())
@@ -187,6 +207,7 @@ impl AppCore {
             attention: Mutex::new(HashMap::new()),
             real_fs: real_fs_for_backup,
             close_guard: Arc::new(crate::close_guard::CloseGuard::default()),
+            prefs_locked,
             backing_up: Mutex::new(()),
             backup_cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             game_wait: config.game_wait,
@@ -196,6 +217,41 @@ impl AppCore {
     /// The platform the core reads game folders through (read-only).
     pub fn platform(&self) -> &Platform {
         &self.platform
+    }
+
+    /// The folder an attention item points at, for "Show in File Explorer": the item's
+    /// own folder, or the folder holding it when it is a file. Only items the app itself
+    /// reported, by id; never a path from the interface.
+    pub fn attention_folder(
+        &self,
+        version_id: &str,
+        attention_id: &str,
+    ) -> Result<PathBuf, UiError> {
+        let rel = lock(&self.attention)
+            .get(version_id)
+            .and_then(|l| l.iter().find(|a| a.id == attention_id))
+            .map(|a| PathBuf::from(&a.path))
+            .ok_or_else(|| UiError::unknown(format!("no attention item {attention_id}")))?;
+        if rel.as_os_str().is_empty()
+            || !rel
+                .components()
+                .all(|c| matches!(c, std::path::Component::Normal(_)))
+        {
+            return Err(UiError::unknown(
+                "the attention item's place is not inside the version",
+            ));
+        }
+        let full = self.version_folder(version_id)?.join(rel);
+        let is_dir = self
+            .platform
+            .fs
+            .file_info(&full)
+            .is_ok_and(|i| i.is_dir && !i.is_link);
+        Ok(if is_dir {
+            full
+        } else {
+            full.parent().map(Path::to_path_buf).unwrap_or(full)
+        })
     }
 
     /// The close guard (the window asks it before closing).
@@ -359,6 +415,10 @@ impl AppCore {
     // Preferences
 
     fn save_prefs(&self, st: &mut State) {
+        if self.prefs_locked {
+            st.prefs_read_only = true;
+            return;
+        }
         let result = settings::save(&self.prefs_fs, &self.app_dir, &st.prefs)
             .map_err(|e| e.to_string())
             .and_then(|()| {
@@ -712,7 +772,7 @@ impl AppCore {
     // Commands that write Linkstone's own preferences only
 
     /// Saves the settings and returns what was saved. "Tell me after a game update"
-    /// changes only through `set_update_notice`, which phase 1 does not offer.
+    /// changes only through `set_update_notice`, which is not offered yet.
     pub fn set_settings(&self, settings: Settings) -> Settings {
         let _ = self.update_prefs(|_, app| {
             app.link = settings.link;

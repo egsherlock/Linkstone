@@ -180,7 +180,8 @@ fn read(fs: &dyn Fs, path: &Path) -> Read {
         Ok(i) if i.len > MAX_BYTES => return Read::TooLarge,
         Ok(_) => {}
     }
-    match fs.read_file(path) {
+    // Never through a link at the name (N3-8), even one that appears after the check.
+    match fs.read_own_file(path) {
         Ok(b) if b.len() as u64 > MAX_BYTES => Read::TooLarge,
         Ok(b) => Read::Bytes(b),
         Err(_) => Read::Unreadable,
@@ -277,6 +278,7 @@ pub fn save_at(
     now: jiff::Timestamp,
 ) -> Result<(), SettingsError> {
     create_dirs(fs, dir)?;
+    check_own_place(fs, dir, FILE_NAME)?;
     keep_damaged_aside(fs, dir, now)?;
     let bytes =
         serde_json::to_vec_pretty(prefs).map_err(|e| SettingsError::Encoding(e.to_string()))?;
@@ -290,6 +292,42 @@ pub fn save_at(
         return Err(e.into());
     }
     Ok(())
+}
+
+/// Linkstone's own files are never written through a link (N3-8): the folder must be a
+/// plain folder, and the file's name must be absent or a plain file. The temp file is
+/// created exclusively (a link already at its name makes that fail), and the final step
+/// renames it over the name itself, never writing through what is there.
+pub fn check_own_place(fs: &dyn Fs, dir: &Path, name: &str) -> Result<(), PlatformError> {
+    let refuse = |path: &Path| {
+        PlatformError::new(
+            "check_own_place",
+            Some(path),
+            PlatformErrorKind::ComponentIsLink {
+                at: path.to_path_buf(),
+            },
+            None,
+        )
+    };
+    match fs.file_info(dir) {
+        Ok(i) if i.is_dir && !i.is_link => {}
+        Ok(_) => return Err(refuse(dir)),
+        Err(e) => return Err(e),
+    }
+    let file = dir.join(name);
+    match fs.file_info(&file) {
+        Ok(i) if i.is_link || i.is_dir => Err(refuse(&file)),
+        Ok(_) => Ok(()),
+        Err(e) if e.is_not_found() => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+/// Whether `<dir>/<name>` (or `dir` itself) is a link: such preferences are treated as
+/// unreadable and never written (N3-8).
+pub fn own_place_is_link(fs: &dyn Fs, dir: &Path, name: &str) -> bool {
+    fs.file_info(dir).is_ok_and(|i| i.is_link)
+        || fs.file_info(&dir.join(name)).is_ok_and(|i| i.is_link)
 }
 
 /// Create `dir` and any missing parents, one folder at a time.
@@ -323,7 +361,7 @@ fn create_dirs(fs: &dyn Fs, dir: &Path) -> Result<(), PlatformError> {
 fn keep_damaged_aside(fs: &dyn Fs, dir: &Path, now: jiff::Timestamp) -> Result<(), PlatformError> {
     let bytes = match read(fs, &dir.join(FILE_NAME)) {
         Read::Bytes(b) if from_bytes(&b).1 == LoadState::Damaged => b,
-        Read::TooLarge => match fs.read_file(&dir.join(FILE_NAME)) {
+        Read::TooLarge => match fs.read_own_file(&dir.join(FILE_NAME)) {
             Ok(b) => b,
             Err(_) => return Ok(()),
         },

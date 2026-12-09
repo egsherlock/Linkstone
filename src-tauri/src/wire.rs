@@ -2,8 +2,9 @@
 //! view (those are in `linkstone_scan::view`). Shapes and names are `src/api/CONTRACT.md`'s;
 //! the TypeScript in `src/bindings/` is generated from these (see `bindings`).
 //!
-//! The plan, progress, history and undo types are declared here in phase 1 so the command
-//! signatures are final; the engine fills them in phase 2.
+//! The plan, progress, history and undo types are filled from `linkstone-engine` (see
+//! `engine_map`); in the look-only build the commands that would return them answer
+//! `notAvailableYet`.
 
 pub use linkstone_scan::view::LinkThing;
 use linkstone_scan::view::{AccountIdTs, StatusReasonView, TimeTs, VersionIdTs};
@@ -25,8 +26,8 @@ pub struct PlanIdTs(pub String);
 // ---------------------------------------------------------------------------------------
 // Errors
 
-/// The contract's `ErrorCode`, plus `notAvailableYet`: the look-only build cannot do this
-/// yet (phase 1 of the app, before the engine is wired in).
+/// The contract's `ErrorCode`, plus `notAvailableYet`: the look-only build (no `changes`
+/// feature) does not do this, or the command is not offered at all (`set_update_notice`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub enum ErrorCode {
@@ -40,7 +41,8 @@ pub enum ErrorCode {
     Busy,
     Unknown,
     NotAvailableYet,
-    /// `backup_everything`: not built yet, in any build. Hide or label the button.
+    /// No longer sent by any command: `backup_everything` works in every build. Kept so
+    /// interface code that still names it type-checks.
     NotBuiltYet,
     /// Bring back of something done before a later change of main: refused. "Change the
     /// main back first."
@@ -56,6 +58,34 @@ pub enum ErrorCode {
     /// `backup_everything`: the version has no settings folder to back up, or it is a
     /// link Linkstone does not follow; `detail` says which.
     NothingToBackUp,
+    /// `apply_plan` / `undo`: the plan still has a question that must be answered first
+    /// (`unanswered` names their kinds). Nothing was changed; build the plan (or the
+    /// bring back) again with the answers.
+    QuestionsUnanswered,
+    /// The main cannot be used for this: none is chosen, its folder is missing or broken,
+    /// or its settings folder is itself a link. `detail` says which.
+    MainNotUsable,
+    /// changeMain: the account chosen as the new main needs fixing first.
+    NewMainNeedsFixing,
+    /// undo: nothing of this entry's restore point is left to bring back.
+    BackupMissing,
+    /// undo: this entry cannot be brought back from here.
+    NotUndoable,
+    /// The version is look-only until its interrupted run or damaged history is sorted
+    /// out (the card says how); `detail` names the reason.
+    LookOnly,
+}
+
+/// The kind of a `PlanQuestion`, as `UiError.unanswered` names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum QuestionKind {
+    WhichSettingsWin,
+    ReplaceReadOnly,
+    MainLooksReset,
+    OthersUseAnotherMain,
+    ChangedLinks,
+    BackupPartial,
 }
 
 /// A rejected command. `detail` is for "Copy report" only.
@@ -81,6 +111,12 @@ pub struct UiError {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub detail: Option<String>,
+    /// questionsUnanswered: the kinds still to answer, each once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    /// (Boxed to keep `UiError` small: it is every command's error type.)
+    #[ts(as = "Option<Vec<QuestionKind>>")]
+    pub unanswered: Option<Box<Vec<QuestionKind>>>,
 }
 
 impl UiError {
@@ -92,6 +128,7 @@ impl UiError {
             needed_bytes: None,
             free_bytes: None,
             detail: Some(detail.into()),
+            unanswered: None,
         }
     }
     pub fn unknown(detail: impl Into<String>) -> Self {
@@ -254,6 +291,8 @@ pub enum AttentionKind {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct Attention {
+    /// For `reveal_attention` ("Show in File Explorer"): stable while the app runs.
+    pub id: String,
     pub kind: AttentionKind,
     /// The account concerned, if any.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -446,6 +485,23 @@ pub struct UndoPreview {
     pub comes_back: Vec<String>,
     pub per_account_now: Vec<AccountNowEntry>,
     pub also_undoes_newer: bool,
+    /// What must or may be answered before this bring back runs, given the answers the
+    /// preview was asked with (`backupPartial`, `changedLinks` are blocking: `undo` with
+    /// them unanswered is refused with `questionsUnanswered`).
+    pub questions: Vec<PlanQuestion>,
+    /// Accounts of the entry that will not come back, with why (`backupHoldsLinks`,
+    /// `backupDamaged`, `backupMissing`...). Omitted when none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub not_brought_back: Option<Vec<NotBroughtBack>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct NotBroughtBack {
+    #[ts(as = "AccountIdTs")]
+    pub account_id: String,
+    pub notes: Vec<PlanNote>,
 }
 
 // ---------------------------------------------------------------------------------------
@@ -505,10 +561,20 @@ pub struct BuildPlanRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub copy_reset_main: Option<Vec<LinkThing>>,
+    /// Answer to `othersUseAnotherMain` (link, repair): make the chosen main the shared
+    /// settings anyway; the account the links led to keeps its folder in a restore point.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub replace_shared: Option<bool>,
 }
 
+// `rename_all_fields`: every field is camelCase (`accountId`, `osError`, `onMain`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
-#[serde(tag = "kind", rename_all = "camelCase")]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub enum PlanNote {
     DifferentLogin,
     /// A file where the addon settings folder belongs (EX-14).
@@ -602,17 +668,67 @@ pub enum PlanNote {
     LinksInsideKept {
         count: u32,
     },
+    /// A link that comes back points at something that is no longer a folder (`target`,
+    /// as recorded); it comes back as recorded.
+    LinkTargetNotAFolder {
+        target: String,
+    },
+    /// An old link inside the settings folder had no destination text, so it could not be
+    /// put back; its name is left free.
+    LinkNotRecreated,
     /// The settings file (`config-cache.wtf`) on the main (`onMain`) or on this account
     /// is too large or not a plain file: chosen settings are not copied for it.
     SettingsFileRefused {
         on_main: bool,
-        /// `tooLarge` or `notAPlainFile`.
+        /// `tooLarge`, `notAPlainFile` or `composedCheckFailed` (the merged file failed
+        /// its check; the account's file is left exactly as it was).
         reason: String,
+    },
+    /// Bring back: this account's restore point holds a link it should not; it is not
+    /// brought back (nothing is changed for it).
+    BackupHoldsLinks {
+        #[ts(as = "AccountIdTs")]
+        account_id: String,
+    },
+    /// Bring back: this account's restore point is damaged or was written by a newer
+    /// Linkstone; it is not brought back.
+    BackupDamaged {
+        #[ts(as = "AccountIdTs")]
+        account_id: String,
+    },
+    /// Two accounts given are the same folder on disk; this one is left alone.
+    SameFolderAsAnother,
+    /// The reset guard held `thing` back for this account: it keeps its own until the
+    /// matching `mainLooksReset` question is answered in `copyResetMain`.
+    HeldBack {
+        thing: LinkThing,
+        reason: HeldBackReason,
     },
     /// A note a newer engine adds, by its name.
     Other {
         name: String,
     },
+}
+
+/// Why the reset guard held a thing back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum HeldBackReason {
+    /// The main's lost most of what the accounts hold from the last copy.
+    MainLooksReset,
+    /// First copy: the main holds far less than this account's own.
+    MainHasFarLess,
+}
+
+/// Why a bring back asks `changedLinks`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum ChangedLinksReason {
+    /// The record of links taken out of the account's backup is missing, damaged or
+    /// differs from the history (answered: the history's own record is used).
+    RecordDamaged,
+    /// An old link that would come back now leads into the game folder.
+    LeadsIntoGame,
 }
 
 /// What copying one chosen settings group does to an account's file.
@@ -642,6 +758,11 @@ pub struct AccountPlan {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub setting_changes: Option<Vec<SettingChange>>,
+    /// Things left out for this account because the main has far less of them (the
+    /// first-copy guard: "Keybinds not copied: your main has far fewer"). Omitted when none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub main_has_far_less: Option<Vec<LinkThing>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
@@ -669,7 +790,49 @@ pub enum PlanQuestion {
         before: u64,
         #[ts(type = "number")]
         now: u64,
+        /// The first-copy guard: the account the main has far less than.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[ts(optional, as = "Option<AccountIdTs>")]
+        compared_with: Option<String>,
     },
+    /// Blocking. With no history naming a main, existing links lead to `accountId`'s
+    /// addon settings (`count` accounts use them), not the chosen main's. Answered by
+    /// `replaceShared: true`: the chosen main's become the shared ones and `accountId`'s
+    /// folder is kept in a restore point. Raised by link and repair plans.
+    OthersUseAnotherMain {
+        #[ts(as = "AccountIdTs")]
+        account_id: String,
+        count: u32,
+    },
+    /// Blocking. Bring back: the links taken out of `accountId`'s backup cannot be put
+    /// back exactly as recorded (`reason`). Answered by `acceptChangedLinks: true` on
+    /// `preview_undo` / `undo`. Each account and reason at most once.
+    ChangedLinks {
+        #[ts(as = "AccountIdTs")]
+        account_id: String,
+        reason: ChangedLinksReason,
+    },
+    /// Blocking. Bring back: only `have` of the restore point's `total` items are left.
+    /// Answered by `acceptPartial: true` on `undo` (what is there comes back).
+    BackupPartial {
+        #[ts(type = "number")]
+        have: u64,
+        #[ts(type = "number")]
+        total: u64,
+    },
+}
+
+impl PlanQuestion {
+    pub fn kind(&self) -> QuestionKind {
+        match self {
+            PlanQuestion::WhichSettingsWin { .. } => QuestionKind::WhichSettingsWin,
+            PlanQuestion::ReplaceReadOnly { .. } => QuestionKind::ReplaceReadOnly,
+            PlanQuestion::MainLooksReset { .. } => QuestionKind::MainLooksReset,
+            PlanQuestion::OthersUseAnotherMain { .. } => QuestionKind::OthersUseAnotherMain,
+            PlanQuestion::ChangedLinks { .. } => QuestionKind::ChangedLinks,
+            PlanQuestion::BackupPartial { .. } => QuestionKind::BackupPartial,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
@@ -772,6 +935,12 @@ pub enum FinishNote {
         count: u32,
     },
     KeybindsBroughtBack {
+        #[ts(as = "AccountIdTs")]
+        account_id: String,
+    },
+    /// An old link inside this account's settings folder had no destination text, so it
+    /// could not be put back; its name is left free.
+    LinkNotRecreated {
         #[ts(as = "AccountIdTs")]
         account_id: String,
     },

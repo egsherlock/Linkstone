@@ -4,7 +4,9 @@
 //!
 //! The commands that change game files are real only in the `changes` build; the
 //! look-only build answers `notAvailableYet` from them, and `recover_pending` reports
-//! nothing to do. `backup_everything` and `set_update_notice` are not in this phase.
+//! nothing to do. `backup_everything` and `cancel_backup` work in every build (a backup
+//! never writes under a game folder). `set_update_notice` is not offered yet: it answers
+//! `notAvailableYet` in every build.
 
 use std::sync::Arc;
 
@@ -16,7 +18,7 @@ use tauri::{AppHandle, State};
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
 
-use crate::core::AppCore;
+use crate::core::{AppCore, BringBackAnswers};
 use crate::wire::{
     AppInfo, ApplyResult, BackupResult, BuildPlanRequest, HistoryResult, PickFolderResult,
     PickOutcome, Plan, ProgressEvent, RecoveryReport, Settings, SystemPage, UiError, UndoPreview,
@@ -179,6 +181,21 @@ pub async fn reveal_version_folder(app: AppHandle, core: Core<'_>, version_id: S
     .await
 }
 
+/// "Show in File Explorer" on an attention item (by its id, never a path).
+#[tauri::command]
+pub async fn reveal_attention(
+    app: AppHandle,
+    core: Core<'_>,
+    version_id: String,
+    attention_id: String,
+) -> Res<()> {
+    blocking(core, move |c| {
+        let path = c.attention_folder(&version_id, &attention_id)?;
+        open_folder(&app, &path)
+    })
+    .await
+}
+
 #[tauri::command]
 pub async fn open_restore_point(app: AppHandle, core: Core<'_>, history_id: String) -> Res<()> {
     blocking(core, move |c| {
@@ -237,30 +254,45 @@ pub async fn cancel_waiting(core: Core<'_>, plan_id: String) -> Res<()> {
 
 #[tauri::command]
 /// `accounts`: only these accounts (absent: every account the entry changed).
+/// `acceptPartial`, `acceptChangedLinks` (absent: false): the answers given so far; the
+/// preview's `questions` are those still open with them.
 pub async fn preview_undo(
     core: Core<'_>,
     history_id: String,
     accounts: Option<Vec<String>>,
+    accept_partial: Option<bool>,
+    accept_changed_links: Option<bool>,
 ) -> Res<UndoPreview> {
+    let answers = BringBackAnswers {
+        accept_partial: accept_partial.unwrap_or(false),
+        accept_changed_links: accept_changed_links.unwrap_or(false),
+    };
     blocking(core, move |c| {
-        c.preview_undo(&history_id, accounts.as_deref())
+        c.preview_undo(&history_id, accounts.as_deref(), answers)
     })
     .await
 }
 
 #[tauri::command]
 /// `accounts`: only these accounts (absent: every account the entry changed).
+/// `acceptChangedLinks` (absent: false) answers `changedLinks`, `acceptPartial`
+/// `backupPartial`; unanswered, the bring back is refused with `questionsUnanswered`.
 pub async fn undo(
     core: Core<'_>,
     history_id: String,
     accept_partial: bool,
+    accept_changed_links: Option<bool>,
     accounts: Option<Vec<String>>,
     on_progress: Channel<ProgressEvent>,
 ) -> Res<ApplyResult> {
+    let answers = BringBackAnswers {
+        accept_partial,
+        accept_changed_links: accept_changed_links.unwrap_or(false),
+    };
     blocking(core, move |c| {
         c.undo(
             &history_id,
-            accept_partial,
+            answers,
             accounts.as_deref(),
             &forward(on_progress),
         )
@@ -299,7 +331,7 @@ pub async fn cancel_backup(core: Core<'_>) -> Res<()> {
     .await
 }
 
-/// Not in this phase: the sign-in check of ARCHITECTURE 6.8.
+/// Not offered yet, in any build: it needs the sign-in check of ARCHITECTURE 6.8.
 #[tauri::command]
 pub async fn set_update_notice(on: bool) -> Res<()> {
     let _ = on;

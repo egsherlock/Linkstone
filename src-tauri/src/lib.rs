@@ -1,6 +1,7 @@
 //! Linkstone's app crate: the window, the commands and their state. Thin by design: the
-//! work is in `linkstone-scan` (detection, statuses, preferences, report) and, from
-//! phase 2, `linkstone-engine` (changes, recovery, history).
+//! work is in `linkstone-scan` (detection, statuses, preferences, report),
+//! `linkstone-engine` (changes, recovery, history; changes only in the `changes` build)
+//! and `linkstone-backup` ("Back up everything now", in every build).
 //!
 //! Built without the `changes` feature (the default) the app only reads game folders:
 //! see [`guard`] and [`CHANGES`].
@@ -201,6 +202,7 @@ pub fn run() {
             commands::pick_folder,
             commands::open_restore_point,
             commands::reveal_version_folder,
+            commands::reveal_attention,
             commands::open_system_settings,
             commands::copy_report,
             commands::set_update_notice,

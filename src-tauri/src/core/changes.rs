@@ -27,9 +27,19 @@ use linkstone_scan::view::{self, BlockerView, VersionCardView};
 use super::{AppCore, lock};
 use crate::engine_map as map;
 use crate::wire::{
-    AccountNow, AccountNowEntry, ApplyResult, BuildPlanRequest, ErrorCode, FailedAccount, Plan,
-    PlanKind, ProgressEvent, RecoveryItem, RecoveryReport, UiError, UndoPreview, Winner,
+    AccountNow, AccountNowEntry, ApplyResult, BuildPlanRequest, ErrorCode, FailedAccount,
+    NotBroughtBack, Plan, PlanKind, ProgressEvent, RecoveryItem, RecoveryReport, UiError,
+    UndoPreview, Winner,
 };
+
+/// The answers a bring back can carry (`undo`, `preview_undo`).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct BringBackAnswers {
+    /// `backupPartial`: bring back what is there.
+    pub accept_partial: bool,
+    /// `changedLinks`: bring back with the history's own record of links.
+    pub accept_changed_links: bool,
+}
 
 /// The interface's progress callback.
 pub type OnProgress<'a> = &'a (dyn Fn(ProgressEvent) + Send + Sync);
@@ -315,7 +325,8 @@ impl AppCore {
         if lock(&self.recovery).ready.contains(&v.id.0) {
             Ok(())
         } else {
-            Err(UiError::unknown(
+            Err(UiError::new(
+                ErrorCode::LookOnly,
                 "this version is look-only until its history is sorted out",
             ))
         }
@@ -404,6 +415,7 @@ impl AppCore {
                 Winner::Current => engine::Winner::Current,
                 Winner::NewMainsOwn => engine::Winner::NewMainsOwn,
             }),
+            replace_shared: req.replace_shared.unwrap_or(false),
             ..Answers::default()
         };
         let game = self.game_for(&v, None);
@@ -485,6 +497,16 @@ impl AppCore {
                 .map(|p| map::account_plan(p, true, None, take_over.contains(&p.account), false))
                 .collect()
         };
+        // Left out for an account because the main has far less (first-copy guard).
+        let mut accounts = accounts;
+        for (account, thing) in map::far_less(&shown.questions) {
+            if let Some(line) = accounts.iter_mut().find(|l| l.account_id == account.0) {
+                let list = line.main_has_far_less.get_or_insert_with(Vec::new);
+                if !list.contains(&thing) {
+                    list.push(thing);
+                }
+            }
+        }
         let mut blockers = map::blockers(&shown.blockers, &drive)?;
         for b in view::blockers(&e.checks) {
             if !blockers.contains(&b) && !matches!(b, BlockerView::NotEnoughSpace { .. }) {
@@ -542,6 +564,10 @@ impl AppCore {
             on(ProgressEvent::Finished { done: 0, failed: 0 });
             return Ok(empty_result());
         };
+        // A question that must be answered first: refused by name, nothing touched.
+        if let Some(e) = map::unanswered_error(&plan.questions) {
+            return Ok(refused(e));
+        }
         let outcome = self.exec(platform, &v, &cached.input, &plan, plan_id, on);
         let report = match outcome {
             Exec::Done(r) => r,
@@ -653,10 +679,26 @@ impl AppCore {
                 }
             })
             .collect();
-        failed.extend(report.needs_attention.iter().map(|a| FailedAccount {
-            account_id: a.0.clone(),
-            error: UiError::unknown("left for start-up recovery"),
-        }));
+        // An account whose only trouble is a Linkstone temp folder left in place (not
+        // empty, so not removed) is not a failure: it is shown as an attention item with
+        // the folder and "Show in File Explorer".
+        let temp_left: Vec<&str> = report
+            .attention
+            .iter()
+            .filter(|a| matches!(a.kind, engine::AttentionKind::UnexpectedTempItem))
+            .filter_map(|a| a.account.as_ref().map(|p| p.as_os_str()))
+            .filter_map(|p| p.to_str())
+            .collect();
+        failed.extend(
+            report
+                .needs_attention
+                .iter()
+                .filter(|a| !temp_left.contains(&a.0.as_str()))
+                .map(|a| FailedAccount {
+                    account_id: a.0.clone(),
+                    error: UiError::unknown("left for start-up recovery"),
+                }),
+        );
         let touched = !report.done.is_empty() || !failed.is_empty();
         let attention: Vec<_> = report.attention.iter().map(map::attention).collect();
         ApplyResult {
@@ -768,11 +810,12 @@ impl AppCore {
         v: &Version,
         input: &VersionInput,
         op: OpId,
-        accept_partial: bool,
+        answers: BringBackAnswers,
         accounts: Option<&[String]>,
     ) -> Result<engine::Plan, UiError> {
         let mut req = Request::new(RequestKind::BringBack { from: op }).with_answers(Answers {
-            accept_partial,
+            accept_partial: answers.accept_partial,
+            accept_changed_links: answers.accept_changed_links,
             ..Answers::default()
         });
         if let Some(only) = accounts {
@@ -787,17 +830,18 @@ impl AppCore {
         engine::plan(&self.platform, input, &req, &game).map_err(|e| map::engine_error(&e))
     }
 
-    /// What "Bring back" would do. Changes nothing.
+    /// What "Bring back" would do, and what it asks given `answers`. Changes nothing.
     pub fn preview_undo(
         &self,
         history_id: &str,
         accounts: Option<&[String]>,
+        answers: BringBackAnswers,
     ) -> Result<UndoPreview, UiError> {
         if !crate::CHANGES {
             return Err(UiError::not_available_yet("preview_undo"));
         }
         let (v, input, op, entries) = self.find_entry(history_id)?;
-        let plan = self.bring_back_plan(&v, &input, op, true, accounts)?;
+        let plan = self.bring_back_plan(&v, &input, op, answers, accounts)?;
         let drive = String::new();
         let _ = map::blockers(
             &plan
@@ -843,18 +887,30 @@ impl AppCore {
                 && e.kind != Some(engine::OpKind::Sweep)
                 && e.accounts.iter().any(|a| comes_back.contains(a))
         });
+        let not_brought_back: Vec<NotBroughtBack> = plan
+            .accounts
+            .iter()
+            .filter(|a| matches!(a.change, engine::Change::NotIncluded { .. }))
+            .map(|a| NotBroughtBack {
+                account_id: a.account.0.clone(),
+                notes: map::plan_notes(&a.account.0, &a.notes, false, false),
+            })
+            .collect();
         Ok(UndoPreview {
             comes_back: comes_back.into_iter().map(|a| a.0).collect(),
             per_account_now,
             also_undoes_newer,
+            questions: map::questions(&plan.questions, false),
+            not_brought_back: (!not_brought_back.is_empty()).then_some(not_brought_back),
         })
     }
 
-    /// "Bring back": a forward operation that saves the present state first.
+    /// "Bring back": a forward operation that saves the present state first. Refused with
+    /// `questionsUnanswered` while a blocking question is not answered in `answers`.
     pub fn undo(
         &self,
         history_id: &str,
-        accept_partial: bool,
+        answers: BringBackAnswers,
         accounts: Option<&[String]>,
         on: OnProgress<'_>,
     ) -> Result<ApplyResult, UiError> {
@@ -867,7 +923,7 @@ impl AppCore {
         if let Err(e) = self.ensure_ready(platform, &v) {
             return Ok(refused(e));
         }
-        let plan = match self.bring_back_plan(&v, &input, op, accept_partial, accounts) {
+        let plan = match self.bring_back_plan(&v, &input, op, answers, accounts) {
             Ok(p) => p,
             Err(e) => return Ok(refused(e)),
         };
@@ -881,6 +937,9 @@ impl AppCore {
             .cloned()
             .collect();
         if let Err(e) = map::blockers(&others, &drive) {
+            return Ok(refused(e));
+        }
+        if let Some(e) = map::unanswered_error(&plan.questions) {
             return Ok(refused(e));
         }
         let plan_id = format!("undo-{history_id}");
@@ -915,6 +974,7 @@ impl AppCore {
                 skip_read_only: None,
                 take_over: None,
                 copy_reset_main: None,
+                replace_shared: None,
             },
             include: Vec::new(),
             drive: drive.clone(),

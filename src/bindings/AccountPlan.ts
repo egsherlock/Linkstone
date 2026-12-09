@@ -21,4 +21,9 @@ leftOutReason: StatusReason | null,
 /**
  * Per chosen settings group: how many named settings change, are added, are removed.
  */
-settingChanges?: Array<SettingChange>, };
+settingChanges?: Array<SettingChange>, 
+/**
+ * Things left out for this account because the main has far less of them (the
+ * first-copy guard: "Keybinds not copied: your main has far fewer"). Omitted when none.
+ */
+mainHasFarLess?: Array<LinkThing>, };

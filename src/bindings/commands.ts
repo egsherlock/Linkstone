@@ -25,6 +25,7 @@ export const COMMANDS = [
   'pick_folder',
   'open_restore_point',
   'reveal_version_folder',
+  'reveal_attention',
   'open_system_settings',
   'copy_report',
   'set_update_notice',

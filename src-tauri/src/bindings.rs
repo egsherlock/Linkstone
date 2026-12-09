@@ -114,6 +114,79 @@ mod tests {
             .join("bindings")
     }
 
+    /// The field names of a generated declaration (comments and string literals left out).
+    fn field_names(ts: &str) -> Vec<String> {
+        let mut text = String::new();
+        let mut rest = ts;
+        while let Some(i) = rest.find("/*") {
+            text.push_str(&rest[..i]);
+            rest = rest[i..].find("*/").map_or("", |j| &rest[i + j + 2..]);
+        }
+        text.push_str(rest);
+        let code: String = text
+            .lines()
+            .filter(|l| !l.trim_start().starts_with("//") && !l.starts_with("import"))
+            .collect::<Vec<_>>()
+            .join(
+                "
+",
+            );
+        let mut names = Vec::new();
+        let mut word = String::new();
+        let mut in_string = false;
+        let chars: Vec<char> = code.chars().collect();
+        for (i, c) in chars.iter().enumerate() {
+            if *c == '"' {
+                in_string = !in_string;
+                word.clear();
+                continue;
+            }
+            if in_string {
+                continue;
+            }
+            if c.is_alphanumeric() || *c == '_' {
+                word.push(*c);
+                continue;
+            }
+            let colon = *c == ':' || (*c == '?' && chars.get(i + 1) == Some(&':'));
+            if colon && !word.is_empty() {
+                names.push(word.clone());
+            }
+            word.clear();
+        }
+        names
+    }
+
+    /// Every field of every type that crosses to the interface is camelCase: no key with an
+    /// underscore, in any wire or view type (ts-rs reads the same serde renames the JSON
+    /// uses, so this covers what goes out).
+    #[test]
+    fn no_field_goes_out_in_snake_case() {
+        let dir = tempfile::tempdir().expect("temp folder");
+        export_all(dir.path()).expect("export bindings");
+        let mut snake = Vec::new();
+        for (name, text) in read_dir_ts(dir.path()) {
+            for f in field_names(&text) {
+                if f.contains('_') {
+                    snake.push(format!("{name}: {f}"));
+                }
+            }
+        }
+        assert!(
+            snake.is_empty(),
+            "snake_case fields:
+  {}",
+            snake.join(
+                "
+  "
+            )
+        );
+        assert_eq!(
+            field_names("export type X = { \"kind\": \"a_b\", onMain: boolean, b_c?: number, };"),
+            ["onMain", "b_c"]
+        );
+    }
+
     #[test]
     fn bindings_are_fresh() {
         let fresh = tempfile::tempdir().expect("temp folder");

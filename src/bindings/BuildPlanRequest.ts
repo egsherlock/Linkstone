@@ -34,4 +34,9 @@ takeOver?: Array<AccountId>,
  * Things whose main looks wiped that the user chose to copy anyway (answers to
  * `mainLooksReset`). Unanswered, such a thing is left out and the rest proceeds.
  */
-copyResetMain?: Array<LinkThing>, };
+copyResetMain?: Array<LinkThing>, 
+/**
+ * Answer to `othersUseAnotherMain` (link, repair): make the chosen main the shared
+ * settings anyway; the account the links led to keeps its folder in a restore point.
+ */
+replaceShared?: boolean, };
