@@ -114,6 +114,9 @@ export class MockBackend implements Backend {
         backup: seed.backup ?? { kind: 'ok' },
         restorePointBytes: seed.bytes,
         savedTo: seed.kind === 'backup' ? 'D:\\WoW backups' : undefined,
+        adopted: seed.adopted,
+        movedBack:
+          seed.movedBackDaysAgo === undefined ? undefined : [{ by: 'h-earlier', when: new Date(Date.now() - seed.movedBackDaysAgo * 86_400_000).toISOString(), files: 12 }],
         snapshot: seed.kind === 'backup' ? null : this.guessSnapshot(v, seed.kind, seed.accountIds),
       });
     }
@@ -236,9 +239,14 @@ export class MockBackend implements Backend {
   private card(v: MockVersion): VersionCard {
     if (v.accounts.length === 0) return { kind: 'neverPlayed' };
     if (v.lookOnly) {
-      const card: VersionCard = { kind: 'lookOnly', reason: v.lookOnly, accountIds: v.lookOnlyAccounts, cloudService: v.cloudService, linkstoneVersion: v.newerLinkstone };
-      // The engine's own recovery step, when it has one (not in the contract's type yet; see src/logic/card.ts).
-      return v.recoveryStep ? ({ ...card, recoveryStep: v.recoveryStep } as unknown as VersionCard) : card;
+      return {
+        kind: 'lookOnly',
+        reason: v.lookOnly,
+        accountIds: v.lookOnlyAccounts,
+        cloudService: v.cloudService,
+        linkstoneVersion: v.newerLinkstone,
+        recoveryStep: v.recoveryStep,
+      };
     }
     if (v.accounts.filter((a) => this.played(a)).length < 2) return { kind: 'onlyOneAccount' };
     if (v.settingsReset) return { kind: 'settingsReset' };
@@ -356,7 +364,14 @@ export class MockBackend implements Backend {
       waiting.forEach((id) => this.startClock(id));
       return { finished: [], rolledBack: [], waitingForGame: waiting, needsAttention: [], safeMode: [] };
     }
-    return { finished: r.finished ?? [], rolledBack: r.rolledBack ?? [], waitingForGame: [], needsAttention: r.needsAttention ?? [], safeMode: r.safeMode ?? [] };
+    return {
+      finished: r.finished ?? [],
+      rolledBack: r.rolledBack ?? [],
+      waitingForGame: [],
+      needsAttention: r.needsAttention ?? [],
+      safeMode: r.safeMode ?? [],
+      attention: r.attention,
+    };
   }
 
   async scan(): Promise<ScanResult> {
@@ -525,6 +540,18 @@ export class MockBackend implements Backend {
       await this.delay(650);
       onProgress({ kind: 'accountStep', accountId: id, step: 'linking' });
       await this.delay(700);
+      if (this.w.mainFolderChangesAt === id) {
+        // Like the core: the main's settings folder changed mid-run. This account is put
+        // back, the rest are not started, and the result says so.
+        this.w.mainFolderChangesAt = undefined;
+        onProgress({ kind: 'accountStep', accountId: id, step: 'bringingBack' });
+        await this.delay(400);
+        const error: UiError = { code: 'unknown', detail: "the main's addon settings folder changed during the run" };
+        failed.push({ accountId: id, error });
+        onProgress({ kind: 'accountFailed', accountId: id, error: { code: error.code }, rolledBack: true });
+        onProgress({ kind: 'finished', done: doneIds.length, failed: failed.length });
+        return { historyId: null, done: doneIds.length, failed, notes: [], nextVersion: null, mainFolderChanged: true };
+      }
       const fail = this.w.failOnce[id];
       if (fail) {
         delete this.w.failOnce[id];
@@ -595,7 +622,8 @@ export class MockBackend implements Backend {
       this.finishNotesShown = true;
     }
     onProgress({ kind: 'finished', done: doneIds.length, failed: failed.length });
-    return { historyId, done: doneIds.length, failed, notes, nextVersion: plan.kind === 'link' ? this.nextVersion(v.id) : null };
+    const attention = this.w.runAttention?.length ? this.w.runAttention : undefined;
+    return { historyId, done: doneIds.length, failed, notes, nextVersion: plan.kind === 'link' ? this.nextVersion(v.id) : null, attention };
   }
 
   private applyTo(v: MockVersion, id: AccountId, req: BuildPlanRequest) {
@@ -657,12 +685,18 @@ export class MockBackend implements Backend {
         void _snap;
         return clone(rest);
       });
-    return { entries, olderBackups: this.w.olderBackups };
+    return { entries, olderBackups: this.w.olderBackups, storedBytes: this.w.storedBytes };
+  }
+
+  /** Like the core: bringing back something done before a later change of main is refused. */
+  private mainChangedSince(h: MockHistory): boolean {
+    return this.historyList.some((x) => x.versionId === h.versionId && x.kind === 'changeMain' && x.when > h.when && !x.undoneBy);
   }
 
   async previewUndo({ historyId }: { historyId: string }): Promise<UndoPreview> {
     const h = this.historyList.find((x) => x.id === historyId);
     if (!h) throw { code: 'unknown' } satisfies UiError;
+    if (this.mainChangedSince(h)) throw { code: 'mainChangedSince', detail: 'Change the main back first' } satisfies UiError;
     const v = this.version(h.versionId);
     const newer = this.historyList.filter((x) => x.versionId === h.versionId && x.when > h.when && x.kind !== 'backup' && x.accountIds.some((id) => h.accountIds.includes(id)));
     return {
@@ -679,6 +713,8 @@ export class MockBackend implements Backend {
   async undo({ historyId }: { historyId: string; acceptPartial: boolean }, onProgress: OnProgress): Promise<ApplyResult> {
     const h = this.historyList.find((x) => x.id === historyId);
     if (!h || !h.snapshot) throw { code: 'unknown' } satisfies UiError;
+    if (this.mainChangedSince(h))
+      return { historyId: null, done: 0, failed: [], refused: { code: 'mainChangedSince', detail: 'Change the main back first' }, notes: [], nextVersion: null };
     const v = this.version(h.versionId);
     const before = this.snapshot(v);
     onProgress({ kind: 'started', totalAccounts: h.accountIds.length });
@@ -711,6 +747,8 @@ export class MockBackend implements Backend {
   }
 
   async backupEverything({ versionId }: { versionId: string }) {
+    // Like the core for now: not built in any build. The code below is kept for when it is.
+    if (!this.w.backupBuilt) throw { code: 'notBuiltYet', detail: 'backup_everything' } satisfies UiError;
     await this.delay(1600);
     const bytes = Math.round(1.3 * 1024 ** 3);
     this.historyList.unshift({

@@ -22,9 +22,9 @@ export function thingsText(things: LinkThing[]): string {
 }
 
 /** The review screen's summary for the current toggles (FLOW 6.5). */
-export function summaryLine(n: number, main: string, set: LinkSet): string {
+export function summaryLine(n: number, main: string, set: LinkSet, preview = false): string {
   if (n === 0) return t.reviewSummaryNone;
-  return t.reviewSummary(n, main, thingsText(enabledThings(set)));
+  return (preview ? t.reviewSummaryPreview : t.reviewSummary)(n, main, thingsText(enabledThings(set)));
 }
 
 /** What a row loses: only what it holds of its own AND what is linked. */

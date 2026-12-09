@@ -18,10 +18,13 @@ import type { Job } from './jobs';
 export function HistoryPage({
   version,
   onUndo,
+  onChangeMain,
   autoConfirm,
 }: {
   version: VersionSummary;
   onUndo: (job: Job) => void;
+  /** "Change main", from a line that can be undone only after changing the main back. */
+  onChangeMain: () => void;
   /** Dev only: open the first undo confirmation. */
   autoConfirm?: boolean;
 }) {
@@ -36,6 +39,8 @@ export function HistoryPage({
   const [fresh, setFresh] = useState<Set<string>>(new Set());
   const [readError, setReadError] = useState<UiError | null>(null);
   const [actionError, setActionError] = useState<UiError | null>(null);
+  // Lines the core said can be undone only after changing the main back (`mainChangedSince`).
+  const [afterMainChange, setAfterMainChange] = useState<Set<string>>(new Set());
 
   const load = useCallback(
     () =>
@@ -79,7 +84,7 @@ export function HistoryPage({
     );
   if (!result || !detail) return <div className="h-[200px]" />;
   const nameOf = (id: string) => names.get(id) ?? id;
-  const stored = result.entries.reduce((sum, e) => sum + (e.backup.kind === 'missing' ? 0 : e.restorePointBytes), 0);
+  const stored = result.storedBytes ?? result.entries.reduce((sum, e) => sum + (e.backup.kind === 'missing' ? 0 : e.restorePointBytes), 0);
   const label = labelOf(version);
 
   return (
@@ -92,25 +97,27 @@ export function HistoryPage({
             {label}
           </p>
         </div>
+        {BACKUP_BUILT && (
         <Button
-          busy={backingUp}
-          icon={<Archive size={16} />}
-          onClick={async () => {
-            setBackingUp(true);
-            setActionError(null);
-            try {
-              const r = await backend.backupEverything({ versionId }, () => {});
-              setBackedUp(r);
-              await loadOrSay();
-            } catch (e) {
-              setActionError(toUiError(e));
-            } finally {
-              setBackingUp(false);
-            }
-          }}
-        >
-          {backingUp ? t.backingUp : t.backUpEverything}
-        </Button>
+            busy={backingUp}
+            icon={<Archive size={16} />}
+            onClick={async () => {
+              setBackingUp(true);
+              setActionError(null);
+              try {
+                const r = await backend.backupEverything({ versionId }, () => {});
+                setBackedUp(r);
+                await loadOrSay();
+              } catch (e) {
+                setActionError(toUiError(e));
+              } finally {
+                setBackingUp(false);
+              }
+            }}
+          >
+            {backingUp ? t.backingUp : t.backUpEverything}
+          </Button>
+        )}
       </div>
 
       {actionError && <ActionNotice className="mt-4" error={actionError} version={label} onDismiss={() => setActionError(null)} />}
@@ -132,6 +139,9 @@ export function HistoryPage({
                 nameOf={nameOf}
                 now={now()}
                 lookOnly={lookOnly}
+                afterMainChange={afterMainChange.has(e.id)}
+                onChangeMain={onChangeMain}
+                movedBackWhen={e.movedBack?.length ? dayAndTime(e.movedBack[e.movedBack.length - 1].when, now()) : undefined}
                 undidWhen={(() => {
                   const target = e.undid ? result.entries.find((x) => x.id === e.undid) : undefined;
                   return target ? dayAndTime(target.when, now()) : undefined;
@@ -150,7 +160,7 @@ export function HistoryPage({
         <HardDrive size={15} className="mt-px shrink-0 text-ink-3" aria-hidden="true" />
         <p>
           <span className="text-ink">{t.storage(formatBytes(stored), detail.drive)}</span>
-          <span className="block">{t.storageHow}</span>
+          <span className="block">{BACKUP_BUILT ? t.storageHow : t.storageHowNoBackup}</span>
         </p>
       </div>
 
@@ -188,12 +198,28 @@ export function HistoryPage({
             </>
           )}
         >
-          <UndoConfirmBody historyId={confirming.id} versionId={versionId} backup={confirming.backup} entry={confirming} />
+          <UndoConfirmBody
+            historyId={confirming.id}
+            versionId={versionId}
+            backup={confirming.backup}
+            entry={confirming}
+            onMainChangedSince={() => {
+              // Not an error: the line itself says what to do.
+              setAfterMainChange((s) => new Set(s).add(confirming.id));
+              setConfirming(null);
+            }}
+          />
         </Modal>
       )}
     </div>
   );
 }
+
+/**
+ * "Back up everything now" waits for the core (`backup_everything` answers
+ * `notBuiltYet` in every build). The code path stays; flip this when it is built.
+ */
+const BACKUP_BUILT = false;
 
 /** What the build with changes could undo; in the look-only build `undoable` is always false. */
 const wouldUndo = (e: HistoryEntry) => !e.undoneBy && e.backup.kind !== 'missing' && e.kind !== 'backup' && e.kind !== 'bringBack' && e.kind !== 'changeMain';
@@ -207,7 +233,14 @@ function HistoryLine({
   onShow,
   lookOnly,
   undidWhen,
+  afterMainChange,
+  onChangeMain,
+  movedBackWhen,
 }: {
+  afterMainChange: boolean;
+  onChangeMain: () => void;
+  /** Its files were moved back into place by a later undo, on this date: not missing. */
+  movedBackWhen?: string;
   lookOnly: boolean;
   /** A bring-back: when the change it undid was made. */
   undidWhen?: string;
@@ -218,7 +251,9 @@ function HistoryLine({
   onAsk: () => void;
   onShow: () => void;
 }) {
-  const missing = entry.backup.kind === 'missing';
+  // Files a later undo moved back are not missing: that line says so instead.
+  const missing = entry.backup.kind === 'missing' && !movedBackWhen;
+  const adopted = entry.adopted?.length ? entry.adopted : null;
   const accounts = entry.kind === 'changeMain' || entry.kind === 'backup' ? '' : joinList(entry.accountIds.map(nameOf));
   const things = entry.kind === 'backup' || entry.kind === 'changeMain' ? '' : thingsText(entry.things);
   const meta = [undidWhen ? t.undidLine(undidWhen) : '', accounts, things].filter(Boolean);
@@ -246,11 +281,18 @@ function HistoryLine({
           )}
         </p>
         {missing && <p className="mt-1 text-[13px] leading-snug text-ink-3">{t.backupMissing}</p>}
+        {movedBackWhen && <p className="mt-1 text-[13px] leading-snug text-ink-3">{t.movedBackLine(movedBackWhen)}</p>}
+        {adopted && <p className="mt-1 text-[13px] leading-snug text-ink-3">{t.adoptedLine(joinList(adopted.map(nameOf)), adopted.length > 1)}</p>}
+        {afterMainChange && <p className="mt-1 text-[13px] leading-snug text-ink-2">{t.mainChangedSince}</p>}
         {/* A change of main is undone by changing the main back, not from here (CONTRACT): say so instead of a dead button. */}
         {entry.kind === 'changeMain' && !entry.undoneBy && <p className="mt-1 text-[13px] leading-snug text-ink-3">{t.changeMainNoUndo}</p>}
       </div>
       {entry.undoneBy ? (
         <span className="shrink-0 text-[13px] text-ink-3">{t.undone}</span>
+      ) : afterMainChange ? (
+        <Button size="sm" onClick={onChangeMain}>
+          {t.changeMain}
+        </Button>
       ) : entry.undoable || (lookOnly && wouldUndo(entry)) ? (
         <Button size="sm" disabled={missing} onClick={onAsk}>
           {t.undo}

@@ -2,6 +2,7 @@
 // folder numbers are invented; none of them belong to anyone.
 import type {
   AccountCondition,
+  Attention,
   AccountNote,
   AccountQuestion,
   BackupState,
@@ -84,6 +85,8 @@ export interface MockHistorySeed {
   bytes: number;
   backup?: BackupState;
   newMain?: string;
+  adopted?: string[];
+  movedBackDaysAgo?: number;
 }
 
 export interface ScenarioData {
@@ -111,6 +114,14 @@ export interface ScenarioData {
   fail?: MockFailure[];
   /** `AppInfo.lookOnly`: the build that cannot change game files. */
   lookOnlyBuild: boolean;
+  /** `backup_everything` works (false like the core today: it answers `notBuiltYet`). */
+  backupBuilt?: boolean;
+  /** The main's settings folder changes while this account is being changed. */
+  mainFolderChangesAt?: string;
+  /** What a run met that matched nothing (`ApplyResult.attention`). */
+  runAttention?: Attention[];
+  /** `HistoryResult.storedBytes`. */
+  storedBytes?: number;
 }
 
 const MB = 1024 ** 2;
@@ -675,6 +686,62 @@ export const scenarios = {
       versions: [retail([main(R1), linked(R2), broken(R3, 'gameUpdateUnlinked'), linked(R4)]), forever()],
       refuseOnce: { code: 'unknown', detail: 'recovery has not run yet' },
     }),
+  mainFolderChanged: () =>
+    base({ history: [], versions: [retailNew([fresh(R1), fresh(R2), fresh(R3), fresh(R4), fresh(R5)])], mainFolderChangesAt: id(R3) }),
+  runAttention: () =>
+    base({
+      history: [],
+      versions: firstRunVersions(),
+      runAttention: [
+        {
+          kind: { kind: 'copiedFile', file: 'bindings-cache.wtf' },
+          accountId: id(R3),
+          path: '_retail_/WTF/Account/314159265#3/bindings-cache.wtf',
+          other: '_retail_/Linkstone/backups/1/314159265#3',
+          nothingLost: true,
+          help: "Open WoW3's folder and delete the extra copy of its keybinds file. The one in the backup stays.",
+        },
+      ],
+    }),
+  recoveryAttention: () =>
+    base({
+      versions: [retail(retail5()), forever()],
+      recovery: {
+        attention: [
+          {
+            kind: { kind: 'settingsInTwoPlaces' },
+            accountId: id(R2),
+            path: '_retail_/WTF/Account/314159265#2/SavedVariables',
+            other: '_retail_/Linkstone/backups/3/314159265#2',
+            nothingLost: true,
+            help: "Keep the copy of WoW2's addon settings you want, then press Check again. Linkstone left both where they are.",
+          },
+        ],
+      },
+    }),
+  reviewMoreNotes: () =>
+    base({
+      history: [],
+      versions: [
+        retailNew([
+          fresh(R1),
+          fresh(R2, { planNotes: [{ kind: 'usedByOthers', count: 2 }] }),
+          fresh(R3, { planNotes: [{ kind: 'resetByGameUpdate' }, { kind: 'linksInsideKept', count: 2 }] }),
+          fresh(R5, { planNotes: [{ kind: 'other', name: 'somethingNewer' }] }),
+          off(R8, 'unsupportedFolderSetting', { planNotes: [{ kind: 'caseSensitiveFolder' }] }),
+        ]),
+      ],
+    }),
+  undoAcrossMain: () =>
+    base({
+      versions: [retail(retail5()), forever()],
+      history: [
+        { versionId: 'wow', daysAgo: 3, kind: 'changeMain', accountIds: [id(R1)], newMain: id(R1), bytes: 40 * MB },
+        { versionId: 'wow', daysAgo: 20, kind: 'link', accountIds: [id(R2), id(R3)], bytes: 300 * MB, adopted: [id(R3)] },
+        { versionId: 'wow', daysAgo: 45, kind: 'repair', accountIds: [id(R4)], bytes: 90 * MB, backup: { kind: 'missing' }, movedBackDaysAgo: 30 },
+      ],
+      storedBytes: Math.round(1.9 * 1024 ** 3),
+    }),
   heldFolder: () =>
     base({
       versions: [retail([main(R1), linked(R2, { conditions: ['changed'] }), linked(R3, { conditions: ['changed'] }), linked(R4)], { changedThings: ['keybinds'] })],
@@ -733,7 +800,10 @@ export const scenarios = {
   macPreview: () => base({ platform: 'macos', versions: [retail(retail5()), forever()] }),
 
   // ---- Look only, one per reason
-  safeMode: lookOnly('safeMode'),
+  safeMode: lookOnly('safeMode', {
+    recoveryStep:
+      "WoW3's addon settings are both in its own folder and in Linkstone's backup from yesterday. Keep the copy you want in WoW3's folder, then press Check again.",
+  }),
   otherWindowsUser: lookOnly('otherWindowsUser'),
   movedByAnotherTool: lookOnly('movedByAnotherTool'),
   restorePointsMoved: lookOnly('restorePointsMoved'),
@@ -774,10 +844,10 @@ export const scenarioGroups: { title: string; names: ScenarioName[] }[] = [
     title: 'Waiting and failures',
     names: [
       'gameRunning', 'battleNetUpdating', 'oneFails', 'fileInUseKnown', 'heldFolder', 'accessDenied', 'ransomware', 'notEnoughSpace', 'unlinkNoSpace',
-      'manyAccountsRun', 'planChanged', 'busyRefused', 'refusedUnknown',
+      'manyAccountsRun', 'planChanged', 'busyRefused', 'refusedUnknown', 'mainFolderChanged', 'runAttention', 'recoveryAttention', 'reviewMoreNotes',
     ],
   },
-  { title: 'Change main and History', names: ['changeMain', 'changeMainMissing', 'backupMissing'] },
+  { title: 'Change main and History', names: ['changeMain', 'changeMainMissing', 'backupMissing', 'undoAcrossMain'] },
   { title: 'App notices', names: ['interrupted', 'interruptedFirstRun', 'interruptedGameOpen', 'preferencesReadOnly', 'runFromZip', 'macPreview'] },
   {
     title: 'Look only',

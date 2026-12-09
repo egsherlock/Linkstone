@@ -131,6 +131,11 @@ const shots = [
   ['92-refused-unknown', 'scenario=refusedUnknown&screen=working', 2000],
   ['92-held-folder', 'scenario=heldFolder&screen=working', 8000],
   ['92-recovery-step', 'scenario=mainFolderStep', 1500],
+  ['93-main-folder-changed', 'scenario=mainFolderChanged&screen=working', 6000],
+  ['93-run-attention', 'scenario=runAttention&screen=working', 9500],
+  ['93-recovery-attention', 'scenario=recoveryAttention', 1500],
+  ['93-review-more-notes', 'scenario=reviewMoreNotes&screen=review', 2400],
+  ['93-history-adopted', 'scenario=undoAcrossMain&screen=history', 1500],
   ...[
     'safeMode', 'otherWindowsUser', 'movedByAnotherTool', 'restorePointsMoved', 'otherWindow', 'historyDamaged', 'newerHistory',
     'programFiles', 'mainKeptOutside', 'mainFolderMissing', 'twoMains', 'unsupportedDrive', 'cloudFolder', 'waitingToTidy',

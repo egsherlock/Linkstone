@@ -11,6 +11,7 @@ import { LinkMark } from '../components/AppMark';
 import { RowGlyph } from '../components/RowGlyph';
 import { CopyReportButton } from '../components/CopyReport';
 import { AccountCard } from '../components/Account';
+import { AttentionNotice } from '../components/AttentionNotice';
 import { losesLine } from '../logic/loses';
 import { initialProgress, nothingStarted, progressReducer } from '../logic/progress';
 import { present, type Phase } from '../logic/presenter';
@@ -69,7 +70,10 @@ export function Working({
   onPreviewOnly,
   onPlanChanged,
   onHistory,
+  onCheckAgain,
 }: {
+  /** After a run that stopped because the main's folder changed: look again and show where things stand. */
+  onCheckAgain: () => void;
   /** Something on disk changed since the plan was built: nothing was done; back to the review (or Home) with a calm line. */
   onPlanChanged: () => void;
   /** The look-only build cannot run this: back to the button's screen, with a quiet note. */
@@ -213,16 +217,24 @@ export function Working({
   const code = detail?.version.code;
   const version = detail ? labelOf(detail.version) : '';
   const total = ids.length;
-  const finished = presented.finished && !!result;
+  // The main's settings folder changed mid-run: the core put back the account in progress
+  // and did not start the rest, so the screen finishes once the started rows have settled.
+  const stoppedEarly = !!result?.mainFolderChanged;
+  const settledStarted = progress.order.every((id) => {
+    const ph = presented.rows[id]?.phase;
+    return ph === 'done' || ph === 'failed' || (ph === 'waiting' && progress.rows[id].step === 'waiting');
+  });
+  const finished = !!result && (presented.finished || (stoppedEarly && settledStarted));
   const failedRows = progress.order.filter((id) => presented.rows[id]?.phase === 'failed');
-  const anyFailed = finished && failedRows.length > 0;
+  const anyFailed = finished && failedRows.length > 0 && !stoppedEarly;
+  const putBackName = stoppedEarly ? (failedRows[0] ? nameOf(failedRows[0]) : null) : null;
   const activeId = progress.order.find((id) => {
     const p = presented.rows[id]?.phase;
     return p === 'backup' || p === 'linking' || p === 'checking';
   });
   const waiting = !finished && !refused && progress.blocked !== null;
   const canCancel = waiting && nothingStarted(progress);
-  const celebrate = finished && !anyFailed && job.kind !== 'undo' && job.kind !== 'unlinkAll';
+  const celebrate = finished && !anyFailed && !stoppedEarly && job.kind !== 'undo' && job.kind !== 'unlinkAll';
 
   // Keep the active row in view, unless the user scrolled in the last 3 s.
   useEffect(() => {
@@ -248,7 +260,8 @@ export function Working({
 
   let headline = runTitle;
   if (finished) {
-    if (anyFailed) headline = job.kind === 'repair' ? t.partFixed(doneCount, total) : job.kind === 'update' ? t.partUpdated(doneCount, total) : t.partLinked(doneCount, total);
+    if (stoppedEarly) headline = t.mainFolderChangedTitle;
+    else if (anyFailed) headline = job.kind === 'repair' ? t.partFixed(doneCount, total) : job.kind === 'update' ? t.partUpdated(doneCount, total) : t.partLinked(doneCount, total);
     else if (job.kind === 'link') headline = t.linkedTitle(doneCount, mainName);
     else if (job.kind === 'repair') headline = t.fixedTitle(doneCount);
     else if (job.kind === 'update') headline = t.updatedTitle(doneCount);
@@ -334,6 +347,19 @@ export function Working({
               {t.tryAgain}
             </Button>
           )
+        }
+      />
+    );
+  } else if (finished && stoppedEarly) {
+    footer = (
+      <Footer
+        onEscape={onDone}
+        left={undefined}
+        companion={<Button onClick={onDone}>{t.done}</Button>}
+        main={
+          <Button variant="primary" main autoFocus onClick={onCheckAgain}>
+            {t.checkAgain}
+          </Button>
         }
       />
     );
@@ -430,6 +456,12 @@ export function Working({
               </h1>
             </div>
             {nowTrue && <p className="rise-in mt-2 text-[15px] text-ink-2">{nowTrue}</p>}
+            {finished && stoppedEarly && (
+              <p className="rise-in mt-2 max-w-[62ch] text-[15px] leading-relaxed text-ink-2">{t.mainFolderChangedBody(mainName || t.yourMain, putBackName)}</p>
+            )}
+            {finished && result?.attention && result.attention.length > 0 && (
+              <AttentionNotice afterRun className="mt-4" items={result.attention} nameOf={(id) => names.get(id) ?? ''} />
+            )}
 
             {(waiting || resumed !== null) && !finished && (
               <div role="status" className="rise-in mt-4 flex items-start gap-3 rounded-[var(--radius-card)] border border-warn/35 bg-warn/[0.07] px-4 py-3 text-[14px] text-ink">
@@ -472,7 +504,16 @@ export function Working({
                 // The progress event carries only the code; the program, drive and sizes come with the result.
                 const error = result?.failed.find((f) => f.accountId === id)?.error ?? progress.rows[id]?.error;
                 const puttingBack = progress.rows[id]?.step === 'bringingBack' && row.phase !== 'failed' && row.phase !== 'done' && row.phase !== 'waiting';
-                const word = dropped ? '' : puttingBack ? t.step.puttingBack : stepWord(row.phase, job.kind);
+                // Stopped early: the account in progress was put back; the others never started.
+                const word = dropped
+                  ? ''
+                  : stoppedEarly && finished && row.phase === 'failed'
+                    ? t.putBackStep
+                    : stoppedEarly && finished && row.phase === 'waiting'
+                      ? t.notStarted
+                      : puttingBack
+                        ? t.step.puttingBack
+                        : stepWord(row.phase, job.kind);
                 const plan = job.kind !== 'undo' ? job.plan.accounts.find((x) => x.accountId === id) : undefined;
                 // The review's line under each row, kept for a moment so the row does not change shape at once.
                 const carried = continued && job.kind !== 'undo' ? (dropped ? reasonText.turnedOff : plan ? losesLine(plan.loses, job.req.link) : null) : null;
@@ -510,7 +551,7 @@ export function Working({
                       <span className="block h-[42px] text-[15px] font-semibold text-ink-2">{nameOf(id)}</span>
                     )}
                     {row.slow && <p className="fade-in pt-1 text-[12px] text-ink-3">{t.largeBackup}</p>}
-                    {row.phase === 'failed' && error && (
+                    {row.phase === 'failed' && error && !stoppedEarly && (
                       <div className="rise-in pt-3">
                         <Notice tone="bad">
                           <span className="block">{errorText(error, nameOf(id), verb)}</span>
@@ -536,7 +577,7 @@ export function Working({
               })}
             </ul>
 
-            {finished && !anyFailed && tips.length > 0 && (
+            {finished && !anyFailed && !stoppedEarly && tips.length > 0 && (
               <ul className="mt-5 flex flex-col gap-1.5 text-[13px] leading-5 text-ink-2">
                 {tips.map((tip, i) => (
                   <li key={i} className="rise-in flex gap-3" style={{ animationDelay: `calc(var(--tips-at) + ${i} * var(--stagger-tips))` }}>
@@ -557,7 +598,7 @@ export function Working({
                 </ul>
               </Expander>
             )}
-            {finished && !anyFailed && offer !== 'hidden' && doneCount > 0 && (
+            {finished && !anyFailed && !stoppedEarly && offer !== 'hidden' && doneCount > 0 && (
               <div className="rise-in mt-5 flex items-center gap-3 border-t border-line pt-4" style={{ animationDelay: 'calc(var(--tips-at) + 3 * var(--stagger-tips))' }}>
                 <BellRing size={16} className="shrink-0 text-ink-3" aria-hidden="true" />
                 <p className="min-w-0 flex-1 text-[13px] leading-5 text-ink-2">

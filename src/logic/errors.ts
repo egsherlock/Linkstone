@@ -23,6 +23,10 @@ export function errorText(error: UiError, name: string, verb: 'link' | 'update' 
       return t.otherWindowRefused;
     case 'notAvailableYet':
       return t.previewOnly;
+    case 'notBuiltYet':
+      return t.notBuiltYet;
+    case 'mainChangedSince':
+      return t.mainChangedSince;
     default:
       return t.unknownError(name, verb);
   }

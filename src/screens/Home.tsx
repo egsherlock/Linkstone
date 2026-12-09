@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { motion } from 'motion/react';
 import { Check, ChevronRight, CircleAlert, CircleDashed, History as HistoryIcon, Info, OctagonAlert, Settings as SettingsIcon } from 'lucide-react';
-import type { AccountView, UiError, VersionDetail, VersionSummary } from '../api/types';
+import type { AccountView, Attention, UiError, VersionDetail, VersionSummary } from '../api/types';
+import { AttentionNotice } from '../components/AttentionNotice';
 import { ActionNotice, ReadFailed } from '../components/Failure';
 import { toUiError } from '../logic/failure';
 import { useApp } from '../state/app';
@@ -235,7 +236,12 @@ export function VersionPage({
   versionId,
   onAction,
   openAccount,
+  attention = [],
+  onDismissAttention,
 }: {
+  /** What start-up recovery found that matched nothing. */
+  attention?: Attention[];
+  onDismissAttention?: () => void;
   versionId: string;
   onAction: (action: CardAction, detail: VersionDetail, accountId?: string) => Promise<void> | void;
   /** Dev only: open this account's Details on arrival. */
@@ -373,6 +379,10 @@ export function VersionPage({
             {t.gotIt}
           </Button>
         </div>
+      )}
+
+      {attention.length > 0 && (
+        <AttentionNotice className="mt-5" items={attention} nameOf={(id) => names.get(id) ?? ''} onDismiss={onDismissAttention} />
       )}
 
       <section aria-labelledby="version-title" className={`mt-5 rounded-[var(--radius-card)] border bg-surface ${toneBorder[card.tone]}`}>

@@ -17,7 +17,7 @@ describe('the look-only review', () => {
     expect(p.accounts.find((a) => a.accountId === '314159265#2')!.loses).toEqual(['addonSettings', 'macros']);
   });
   it('reads the engine\'s recovery step when the card carries one, and nothing otherwise', () => {
-    expect(recoveryStep({ kind: 'lookOnly', reason: 'safeMode', recoveryStep: ' Close it. ' } as never)).toBe('Close it.');
+    expect(recoveryStep({ kind: 'lookOnly', reason: 'safeMode', recoveryStep: ' Close it. ' })).toBe('Close it.');
     expect(recoveryStep({ kind: 'lookOnly', reason: 'safeMode' })).toBeUndefined();
   });
 });

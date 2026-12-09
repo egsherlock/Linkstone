@@ -192,6 +192,8 @@ export const t = {
   reviewTitle: "Here's what will change",
   reviewSummary: (n: number, main: string, things: string) =>
     `${n === 1 ? '1 account will' : `${n} accounts will`} be linked to ${main}. ${n === 1 ? "It'll" : "They'll"} use its ${things}.`,
+  reviewSummaryPreview: (n: number, main: string, things: string) =>
+    `${n === 1 ? '1 account would' : `${n} accounts would`} be linked to ${main}. ${n === 1 ? 'It would' : 'They would'} use its ${things}.`, // new wording, owner has not reviewed
   reviewSummaryNone: 'No accounts will be linked yet.', // new wording, owner has not reviewed
   change: 'Change',
   linkToggle: 'Link',
@@ -330,6 +332,52 @@ export const t = {
   gameRunningRefused: (version: string) => `World of Warcraft (${version}) is open. Close it, then press Try again.`,
   otherWindowRefused: 'Linkstone is already working in another window. Finish there, then press Try again.',
   notSaved: "Linkstone couldn't save that. Try again, or copy the report.",
+
+  // ---- round 3 (new wording, owner has not reviewed)
+  notBuiltYet: "This isn't in Linkstone yet. Nothing was changed.",
+  mainChangedSince: 'This was done before you changed your main, so it can be undone only after you change the main back.',
+  // A run stopped because the main's settings folder changed under it.
+  mainFolderChangedTitle: "Stopped: your main's settings changed",
+  mainFolderChangedBody: (main: string, puttingBack: string | null) =>
+    `${main}'s addon settings folder changed while Linkstone was working, so it stopped. ${
+      puttingBack ? `${puttingBack} was put back as it was, and ` : ''
+    }the other accounts weren't touched. Check again to see where things stand.`,
+  notStarted: 'Not started',
+  yourMain: 'Your main',
+  putBackStep: 'Put back',
+  // Attention: something recovery or a run found that matched nothing. One headline per kind.
+  attentionTitle: (kind: string, name: string, file?: string): string => {
+    const whose = name ? `${name}'s` : 'Some';
+    switch (kind) {
+      case 'settingsInTwoPlaces':
+        return `${whose} settings are in two places`;
+      case 'copiedFile':
+        // The game's file names are never shown; the file is named by what it holds.
+        return file ? `A copy of ${name ? `${name}'s ` : 'a '}${file} file was left behind` : 'A copied file was left behind';
+      case 'unexpectedTempItem':
+        return 'Linkstone found something left from an unfinished change';
+      case 'oldLinkGone':
+        return name ? `${name}'s old link has gone` : 'An old link has gone';
+      case 'changed':
+        return name ? `${name}'s settings changed while Linkstone was working` : 'Something changed while Linkstone was working';
+      default:
+        return 'Linkstone found something it did not expect';
+    }
+  },
+  nothingLost: 'Nothing was lost.',
+  attentionIntro: 'Linkstone only looks at this version until this is sorted out.',
+  // Plan notes on the review.
+  usedByOthers: (n: number, name: string) =>
+    `${n === 1 ? '1 other account uses' : `${n} other accounts use`} ${name}'s settings now, as if it were a main. ${n === 1 ? 'It' : 'They'} will use your main's instead.`,
+  caseSensitiveFolder: "Left out: its folder treats capital letters as different, which Linkstone can't link safely.",
+  resetByGameUpdate: "A game update emptied this account's settings. Linking it again.",
+  linksInsideKept: (n: number) => (n === 1 ? 'A link inside its settings folder is kept as it is.' : `${n} links inside its settings folder are kept as they are.`),
+  // History.
+  adoptedLine: (names: string, many: boolean) =>
+    `${names} ${many ? 'were' : 'was'} already linked by another tool. Unlinking gives ${many ? 'each' : 'it'} its own copy back.`,
+  movedBackLine: (when: string) => `Moved back into place by the undo of ${when}.`,
+  storageHowNoBackup: 'They stay until you delete them. Uninstalling WoW deletes them too.',
+  reviewTitlePreview: "Here's what would change",
 
   // ---------------------------------------------------------------- home
   history: 'History',

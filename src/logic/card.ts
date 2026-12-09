@@ -93,14 +93,10 @@ function lookOnlyButtons(reason: LookOnlyReason, version: string): Pick<CardView
   }
 }
 
-/**
- * The engine's recovery step for a look-only version. The contract's type has no field
- * for it yet; this reads `recoveryStep` when the core sends it, so it shows as soon as
- * the type catches up, and nothing breaks before.
- */
+/** The engine's own step for a look-only version (which folder, what to do), when it has one. */
 export function recoveryStep(card: VersionCard): string | undefined {
-  const step = (card as { recoveryStep?: unknown }).recoveryStep;
-  return typeof step === 'string' && step.trim() ? step.trim() : undefined;
+  const step = card.kind === 'lookOnly' ? card.recoveryStep : undefined;
+  return step?.trim() || undefined;
 }
 
 /** The version card: one sentence, at most one main button, and a quieter one (FLOW 7.2). */

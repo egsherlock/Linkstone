@@ -17,7 +17,10 @@ export function UndoConfirmBody({
   versionId,
   backup = { kind: 'ok' },
   entry,
+  onMainChangedSince,
 }: {
+  /** The core refused: this was done before a later change of main. The caller says so calmly. */
+  onMainChangedSince?: () => void;
   historyId: string;
   versionId: string;
   backup?: BackupState;
@@ -37,11 +40,18 @@ export function UndoConfirmBody({
         setPreview(p);
         setDetail(d);
       },
-      (e) => live && setError(toUiError(e)),
+      (e) => {
+        if (!live) return;
+        const err = toUiError(e);
+        if (err.code === 'mainChangedSince' && onMainChangedSince) onMainChangedSince();
+        else setError(err);
+      },
     );
     return () => {
       live = false;
     };
+    // The callback is read once per attempt; a new one from the caller does not ask again.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [backend, historyId, versionId, attempt]);
 
   if (error)

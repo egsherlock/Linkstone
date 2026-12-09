@@ -124,7 +124,7 @@ describe('a rejected command', () => {
     await screen.findByRole('heading', { name: 'Which account is your main?' }, { timeout: 4000 });
   });
 
-  it('treats the look-only build\'s "not yet" as a quiet note on the review, never an error', async () => {
+  it(`treats the look-only build's "not yet" as a quiet note on the review, never an error`, async () => {
     const user = userEvent.setup();
     await start('firstRun', [{ command: 'applyPlan', code: 'notAvailableYet' }]);
     await user.click(await screen.findByRole('radio', { name: /WoW2/ }));
@@ -202,16 +202,17 @@ describe('the look-only build (AppInfo.lookOnly)', () => {
     await screen.findByRole('heading', { name: 'Which account is your main?' });
     expect(screen.getByText(PREVIEW)).toBeTruthy();
     await user.click(screen.getByRole('button', { name: 'Continue' }));
-    await screen.findByRole('heading', { name: "Here's what will change" });
-    expect(screen.getByText(/3 accounts will be linked to WoW1/)).toBeTruthy();
+    // An honest title: the preview can only say what would change.
+    await screen.findByRole('heading', { name: "Here's what would change" });
+    expect(screen.getByText(/3 accounts would be linked to WoW1/)).toBeTruthy();
     expect(screen.getAllByText(PREVIEW).length).toBe(1);
     await user.click(screen.getByRole('button', { name: 'Link now' }));
-    expect(screen.getByRole('heading', { name: "Here's what will change" })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: "Here's what would change" })).toBeTruthy();
     expect(screen.queryByRole('heading', { name: /^Linking/ })).toBeNull();
     expect(screen.getByText(PREVIEW)).toBeTruthy();
   });
 
-  it('answers a card\'s button with the note, never opening the run', async () => {
+  it("answers a card's button with the note, never opening the run", async () => {
     const user = userEvent.setup();
     const { backend } = await start('patchUnlinked', [], { lookOnly: true });
     const apply = vi.spyOn(backend, 'applyPlan');
@@ -297,7 +298,7 @@ describe('what the core answers', () => {
     expect(build.mock.calls.at(-1)![0].skipReadOnly).toBeUndefined();
   });
 
-  it('shows the engine\'s own recovery step on a look-only card', async () => {
+  it("shows the engine's own recovery step on a look-only card", async () => {
     await start('mainFolderStep');
     await screen.findByText(/Connect drive D:, then press Check again, or pick another main/);
   });
@@ -315,5 +316,83 @@ describe('History', () => {
     await user.click(await screen.findByRole('button', { name: 'Done' }, { timeout: 10000 }));
     await user.click(await screen.findByRole('button', { name: 'History' }));
     await screen.findByText(/Undid the change of/);
+  });
+});
+
+describe('round three: what the final contract adds', () => {
+  it('hides "Back up everything now" while the core has not built it', async () => {
+    const user = userEvent.setup();
+    await start('linked');
+    await user.click(await screen.findByRole('button', { name: 'History' }));
+    await screen.findByRole('heading', { name: 'History' });
+    expect(screen.queryByRole('button', { name: 'Back up everything now' })).toBeNull();
+    expect(screen.queryByText(/use Back up everything now/)).toBeNull();
+  });
+
+  it('says an undo from before a change of main waits for the main to change back, and offers Change main', async () => {
+    const user = userEvent.setup();
+    await start('undoAcrossMain');
+    await user.click(await screen.findByRole('button', { name: 'History' }));
+    await user.click((await screen.findAllByRole('button', { name: 'Undo' }))[0]);
+    await screen.findByText(/can be undone only after you change the main back/);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'Change main' }));
+    await screen.findByRole('heading', { name: 'Pick a new main' });
+  });
+
+  it('says which accounts another tool had linked, what a later undo moved back, and the stored size', async () => {
+    const user = userEvent.setup();
+    await start('undoAcrossMain');
+    await user.click(await screen.findByRole('button', { name: 'History' }));
+    await screen.findByText('WoW3 was already linked by another tool. Unlinking gives it its own copy back.');
+    expect(screen.getByText(/Moved back into place by the undo of/)).toBeTruthy();
+    expect(screen.queryByText(/This backup is missing/)).toBeNull();
+    expect(screen.getByText(/Backups use 1.9 GB/)).toBeTruthy();
+  });
+
+  it("shows the engine's recovery step on a look-only card", async () => {
+    await start('safeMode');
+    await screen.findByText(/Keep the copy you want in WoW3's folder, then press Check again/);
+  });
+
+  it('shows what start-up recovery found, calmly, with the help as the next step', async () => {
+    await start('recoveryAttention');
+    await screen.findByText("WoW2's settings are in two places");
+    expect(screen.getByText('Nothing was lost.')).toBeTruthy();
+    expect(screen.getByText(/Linkstone left both where they are/)).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(BANNED);
+  });
+
+  it('shows what a run found on the finished screen', async () => {
+    const user = userEvent.setup();
+    await start('runAttention');
+    await user.click(await screen.findByRole('button', { name: 'Continue' }));
+    await user.click(await screen.findByRole('button', { name: 'Link now' }));
+    await screen.findByText("A copy of WoW3's keybinds file was left behind", undefined, { timeout: 10000 });
+    expect(document.body.textContent).not.toMatch(BANNED);
+  });
+
+  it("stops calmly when the main's folder changes mid-run, and offers Check again", async () => {
+    const user = userEvent.setup();
+    await start('mainFolderChanged');
+    await user.click(await screen.findByRole('button', { name: 'Continue' }));
+    await user.click(await screen.findByRole('button', { name: 'Link now' }));
+    await screen.findByRole('heading', { name: "Stopped: your main's settings changed" }, { timeout: 10000 });
+    expect(screen.getByText(/WoW3 was put back as it was, and the other accounts weren't touched/)).toBeTruthy();
+    expect(screen.getAllByText('Not started').length).toBeGreaterThan(0);
+    expect(screen.queryByText('Nothing was changed.')).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'Check again' }));
+    await screen.findByRole('heading', { name: "Here's what will change" });
+  });
+
+  it('puts each plan note on one short line, amber only for a second main, and never a raw name', async () => {
+    const user = userEvent.setup();
+    await start('reviewMoreNotes');
+    await user.click(await screen.findByRole('button', { name: 'Continue' }));
+    await screen.findByText("2 other accounts use WoW2's settings now, as if it were a main. They will use your main's instead.");
+    expect(screen.getByText("A game update emptied this account's settings. Linking it again.")).toBeTruthy();
+    expect(screen.getByText('2 links inside its settings folder are kept as they are.')).toBeTruthy();
+    expect(screen.getByText(/Left out: its folder treats capital letters as different/)).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/somethingNewer/);
   });
 });

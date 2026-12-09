@@ -537,9 +537,10 @@ function Review({
         />
       </StepFooter>
       <VersionEyebrow code={detail.version.code} label={version} />
-      <ScreenTitle>{t.reviewTitle}</ScreenTitle>
+      {/* The look-only preview says what would change: it cannot change anything. */}
+      <ScreenTitle>{lookOnly ? t.reviewTitlePreview : t.reviewTitle}</ScreenTitle>
       <p className="mt-2 max-w-[62ch] text-[15px] leading-relaxed text-ink-2">
-        <span className="text-ink">{summaryLine(on.length, nameOf(mainId), link)}</span>{' '}
+        <span className="text-ink">{summaryLine(on.length, nameOf(mainId), link, lookOnly)}</span>{' '}
         <TextButton aria-expanded={showChange} onClick={() => setShowChange((s) => !s)}>
           {t.change}
         </TextButton>
@@ -624,11 +625,17 @@ function ReviewRow({
       if (n.kind === 'changedMoreRecently') lines.push(<Warn key={`cm${n.thing}`}>{t.changedMoreRecently(name, thingName[n.thing])}</Warn>);
       if (n.kind === 'differentLogin') lines.push(<Warn key="dl">{t.differentLoginRow}</Warn>);
       if (n.kind === 'takesOverOtherTool') lines.push(<p key="to" className="text-ink-2">{t.takesOverOtherTool}</p>);
+      // A second account was acting as a main: the one line here where the user should stop and think.
+      if (n.kind === 'usedByOthers') lines.push(<Warn key="ubo">{t.usedByOthers(n.count, name)}</Warn>);
+      if (n.kind === 'resetByGameUpdate') lines.push(<p key="rgu" className="text-ink-2">{t.resetByGameUpdate}</p>);
+      if (n.kind === 'linksInsideKept') lines.push(<p key="lik" className="text-ink-3">{t.linksInsideKept(n.count)}</p>);
+      // Other engine notes, and kinds a newer engine adds (`other`), are not shown: never a raw name.
     }
   } else {
+    const caseSensitive = notes.some((n) => n.kind === 'caseSensitiveFolder');
     lines.push(
       <p key="why" className="text-ink-3">
-        {reasonText[plan?.leftOutReason ?? 'turnedOff']}
+        {caseSensitive ? t.caseSensitiveFolder : reasonText[plan?.leftOutReason ?? 'turnedOff']}
       </p>,
     );
   }

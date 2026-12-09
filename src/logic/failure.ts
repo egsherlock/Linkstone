@@ -13,6 +13,9 @@ const CODES: ErrorCode[] = [
   'busy',
   'unknown',
   'notAvailableYet',
+  'notBuiltYet',
+  'mainChangedSince',
+  'planChanged',
 ];
 
 /** Whatever was thrown, as a UiError. Anything that is not one keeps its message for the report. */

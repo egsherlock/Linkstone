@@ -2,7 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } fro
 import { MotionConfig } from 'motion/react';
 import { FolderSearch, RefreshCw } from 'lucide-react';
 import type { Backend } from './api/backend';
-import type { AccountView, AppInfo, RecoveryReport, ScanResult, Settings, UiError, VersionDetail } from './api/types';
+import type { AccountView, AppInfo, Attention, RecoveryReport, ScanResult, Settings, UiError, VersionDetail } from './api/types';
 import { AppContext, BackendContext, useApp, type AppCtx } from './state/app';
 import { ActionNotice, ReadFailed } from './components/Failure';
 import { toUiError } from './logic/failure';
@@ -76,6 +76,8 @@ export function App({ backend, now = () => new Date() }: { backend: Backend; now
   const [scan, setScan] = useState<ScanResult | null>(null);
   const [view, setView] = useState<View>(() => (devParams().screen === 'icons' ? { name: 'icons' } : { name: 'loading' }));
   const [banners, setBanners] = useState<Banner[]>([]);
+  // What start-up recovery found that matched nothing: shown on Home until dismissed.
+  const [attention, setAttention] = useState<Attention[]>([]);
   const [mainMissing, setMainMissing] = useState(false);
   const booted = useRef(false);
   const lastFocusCheck = useRef(0);
@@ -248,6 +250,7 @@ export function App({ backend, now = () => new Date() }: { backend: Backend; now
       setInfo(i);
       if (i.runFromZip) return setView({ name: 'runFromZip' });
       const report = await backend.recoverPending();
+      setAttention(report.attention ?? []);
       const st = await backend.getSettings();
       setSettingsState(st);
       const s = await backend.scan({ force: false });
@@ -407,6 +410,15 @@ export function App({ backend, now = () => new Date() }: { backend: Backend; now
                   .then(() => setView(back));
               }
             }}
+            onCheckAgain={() => {
+              const back = view.back;
+              const job = view.job;
+              void refreshScan()
+                .catch(() => undefined)
+                .then(() =>
+                  setView(back.name === 'firstRun' ? { ...back, step: 'review', main: job.kind !== 'undo' ? (job.req.main ?? undefined) : undefined } : back),
+                );
+            }}
             onHistory={() => setView({ name: 'shell', versionId: view.job.versionId, section: 'history' })}
             onDone={async () => {
               const r = await refreshScan();
@@ -444,8 +456,23 @@ export function App({ backend, now = () => new Date() }: { backend: Backend; now
             onSection={(section) => setView({ name: 'shell', versionId: current.id, section })}
           >
             <div key={`${view.section}-${current.id}`} className="section-in">
-              {view.section === 'version' && <VersionPage versionId={current.id} onAction={onCardAction} openAccount={view.openAccount} />}
-              {view.section === 'history' && <HistoryPage version={current} onUndo={(job) => start(job, { name: 'shell', versionId: current.id, section: 'history' })} autoConfirm={view.autoConfirm} />}
+              {view.section === 'version' && (
+                <VersionPage
+                  versionId={current.id}
+                  onAction={onCardAction}
+                  openAccount={view.openAccount}
+                  attention={attention}
+                  onDismissAttention={() => setAttention([])}
+                />
+              )}
+              {view.section === 'history' && (
+                <HistoryPage
+                  version={current}
+                  onUndo={(job) => start(job, { name: 'shell', versionId: current.id, section: 'history' })}
+                  onChangeMain={() => setView({ name: 'changeMain', versionId: current.id })}
+                  autoConfirm={view.autoConfirm}
+                />
+              )}
               {view.section === 'settings' && (
                 <SettingsPage
                   version={current}
