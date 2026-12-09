@@ -61,7 +61,7 @@ jobs:
 
   linux:
     # The Unix platform code (symlinks, statfs) in the core, the test kit, detection and
-    # the engine.
+    # the engine and the backup.
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -73,7 +73,7 @@ jobs:
       - run: cargo fmt --all --check
       # The app crate needs WebKitGTK on Linux, which is not a target: it is left out here.
       - run: cargo clippy --workspace --exclude linkstone-app --all-targets -- -D warnings
-      - run: cargo test --no-fail-fast -p linkstone-core -p linkstone-testkit -p linkstone-scan -p linkstone-engine
+      - run: cargo test --no-fail-fast -p linkstone-core -p linkstone-testkit -p linkstone-scan -p linkstone-engine -p linkstone-backup
 
   deny:
     runs-on: ubuntu-latest
@@ -100,8 +100,8 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo clippy --workspace --exclude linkstone-app --all-targets -- -D warnings
       - name: Rust tests (fake installs in temp folders only; real symlinks on APFS)
-        run: cargo test --no-fail-fast -p linkstone-core -p linkstone-testkit -p linkstone-scan -p linkstone-engine
-      - name: The app crate compiles on macOS (look-only and with changes)
+        run: cargo test --no-fail-fast -p linkstone-core -p linkstone-testkit -p linkstone-scan -p linkstone-engine -p linkstone-backup
+      - name: The app crate on macOS, look-only and with changes (end to end on fake installs)
         run: |
-          cargo check -p linkstone-app --all-targets
-          cargo check -p linkstone-app --all-targets --features changes
+          cargo test --no-fail-fast -p linkstone-app
+          cargo test --no-fail-fast -p linkstone-app --features changes
