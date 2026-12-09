@@ -1,0 +1,53 @@
+[workspace]
+members = ["crates/*"]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+publish = false
+
+# Versions from ARCHITECTURE section 5 (crates.io, 2026-12-09). Every crate in the
+# workspace inherits them with `workspace = true`.
+[workspace.dependencies]
+linkstone-core = { path = "crates/linkstone-core" }
+linkstone-testkit = { path = "crates/linkstone-testkit" }
+
+windows-sys = "0.101.0"
+libc = "0.2.191"
+sysinfo = { version = "0.40.5", default-features = false, features = ["system"] }
+prost = "0.14.6"
+dunce = "1.0.5"
+tempfile = "3.27.0"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+uuid = { version = "1.29.3", features = ["v4", "v7", "serde"] }
+jiff = { version = "1.1.0", features = ["serde"] }
+zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
+sha2 = "0.11.3"
+thiserror = "2.0.21"
+log = "0.4.35"
+ts-rs = "12.0.1"
+proptest = "1.12.0"
+insta = { version = "1.49.0", features = ["json"] }
+rstest = "0.29.1"
+
+# Applied to every crate that has `[lints] workspace = true` (all of them must).
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+# The engine and scan crates use the versions above that the base crates do not.
+[workspace.lints.cargo]
+unused_workspace_dependencies = "allow"
+
+[workspace.lints.clippy]
+disallowed_methods = "deny"
+disallowed_types = "deny"
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+panic = "abort"
+strip = true

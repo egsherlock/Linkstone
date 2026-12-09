@@ -1,0 +1,24 @@
+[package]
+name = "linkstone-testkit"
+description = "Test kit for Linkstone: fake WoW install trees in temp folders, a fault-injecting Fs, fake clock and process probe, tree snapshots."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+linkstone-core.workspace = true
+tempfile.workspace = true
+sha2.workspace = true
+jiff.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+] }

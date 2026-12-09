@@ -1,0 +1,381 @@
+//! Fault injection over the real [`Fs`] and [`LinkOps`] (ARCHITECTURE 7.2).
+//!
+//! Every call through a [`FaultyPlatform`] is counted (1-based) and logged. A rule can
+//! make the Nth call, or the Nth call of a named operation, fail with a chosen error, or
+//! "crash": stop dead by unwinding with a [`SimulatedCrash`] payload, leaving the disk
+//! exactly as it is, with no cleanup run (records already flushed stay, later ones never
+//! happen). A test runs once with no rules to count the calls, then for every k in
+//! 1..=N runs again on a fresh tree with a crash at k.
+//!
+//! ```no_run
+//! use std::sync::Arc;
+//! use linkstone_testkit::{FaultyPlatform, Fault, catch_crash};
+//! let faulty = Arc::new(FaultyPlatform::native());
+//! faulty.inject_at(3, Fault::Crash);
+//! let platform = faulty.platform();
+//! let outcome = catch_crash(|| { /* run the engine with `platform` */ });
+//! assert!(outcome.is_err());
+//! ```
+
+use std::collections::HashMap;
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, Once};
+
+use linkstone_core::platform::{
+    CreatedLink, DirEntry, FileIdentity, FileInfo, FileLock, Fs, LinkOps, Native, Node, Platform,
+    PlatformError, PlatformErrorKind, RemovedLink,
+};
+
+use crate::fakes::{FakeClock, FakeProcesses};
+
+/// Operation names, as logged and as used by [`FaultyPlatform::inject_named`]. They equal
+/// the trait method names.
+pub mod ops {
+    pub const MOVE_EXCLUSIVE: &str = "move_exclusive";
+    pub const REPLACE_FILE: &str = "replace_file";
+    pub const WRITE_NEW_FILE: &str = "write_new_file";
+    pub const APPEND_SYNC: &str = "append_sync";
+    pub const CREATE_DIR: &str = "create_dir";
+    pub const READ_FILE: &str = "read_file";
+    pub const READ_DIR: &str = "read_dir";
+    pub const FILE_INFO: &str = "file_info";
+    pub const SYNC_DIR: &str = "sync_dir";
+    pub const CLEAR_READ_ONLY: &str = "clear_read_only";
+    pub const REMOVE_OWN_FILE: &str = "remove_own_file";
+    pub const REMOVE_OWN_EMPTY_DIR: &str = "remove_own_empty_dir";
+    pub const TRY_LOCK: &str = "try_lock";
+    pub const CREATE_DIR_LINK: &str = "create_dir_link";
+    pub const INSPECT: &str = "inspect";
+    pub const REMOVE_DIR_LINK: &str = "remove_dir_link";
+
+    /// Operations that change the disk. Crash enumeration usually needs only these.
+    pub const MUTATING: &[&str] = &[
+        MOVE_EXCLUSIVE,
+        REPLACE_FILE,
+        WRITE_NEW_FILE,
+        APPEND_SYNC,
+        CREATE_DIR,
+        SYNC_DIR,
+        CLEAR_READ_ONLY,
+        REMOVE_OWN_FILE,
+        REMOVE_OWN_EMPTY_DIR,
+        CREATE_DIR_LINK,
+        REMOVE_DIR_LINK,
+    ];
+}
+
+/// What happens at a matching call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Fault {
+    /// Return this error without doing anything.
+    Fail(PlatformErrorKind, Option<i32>),
+    /// Stop dead before the call does anything.
+    Crash,
+    /// Do the call, then stop dead before its result is returned.
+    CrashAfter,
+}
+
+impl Fault {
+    /// Disk full, with the platform's own code (FS-13).
+    pub fn disk_full() -> Self {
+        #[cfg(windows)]
+        let code = Some(112);
+        #[cfg(not(windows))]
+        let code = None;
+        Fault::Fail(PlatformErrorKind::DiskFull, code)
+    }
+    /// Access denied, with the platform's own code (PM-01).
+    pub fn access_denied() -> Self {
+        #[cfg(windows)]
+        let code = Some(5);
+        #[cfg(not(windows))]
+        let code = None;
+        Fault::Fail(PlatformErrorKind::AccessDenied, code)
+    }
+}
+
+/// Which call a rule applies to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Trigger {
+    /// The Nth call of any operation (1-based), counting only the operations selected by
+    /// [`FaultyPlatform::count_only`] if set.
+    Call(usize),
+    /// The Nth call (1-based) of the named operation.
+    Named { op: &'static str, nth: usize },
+}
+
+/// The unwind payload of a simulated crash.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SimulatedCrash {
+    pub call: usize,
+    pub op: &'static str,
+    pub path: Option<PathBuf>,
+    /// The call itself was carried out before the crash ([`Fault::CrashAfter`]).
+    pub after: bool,
+}
+
+/// One logged call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Call {
+    /// 1-based position among counted calls; 0 when not counted.
+    pub n: usize,
+    pub op: &'static str,
+    pub path: PathBuf,
+}
+
+#[derive(Default)]
+struct State {
+    counted: usize,
+    named: HashMap<&'static str, usize>,
+    log: Vec<Call>,
+    rules: Vec<(Trigger, Fault)>,
+    count_only: Option<Vec<&'static str>>,
+}
+
+/// Wraps an [`Fs`] and a [`LinkOps`] with counting and fault injection.
+pub struct FaultyPlatform {
+    fs: Arc<dyn Fs>,
+    links: Arc<dyn LinkOps>,
+    state: Mutex<State>,
+}
+
+enum Action {
+    Run,
+    Fail(PlatformError),
+    Crash(SimulatedCrash),
+    CrashAfter(SimulatedCrash),
+}
+
+impl FaultyPlatform {
+    pub fn new(fs: Arc<dyn Fs>, links: Arc<dyn LinkOps>) -> Self {
+        Self {
+            fs,
+            links,
+            state: Mutex::new(State::default()),
+        }
+    }
+
+    /// Over the real platform of this OS.
+    pub fn native() -> Self {
+        let n = Arc::new(Native::default());
+        Self::new(n.clone(), n)
+    }
+
+    /// A [`Platform`] whose `fs` and `links` go through this wrapper, with the real
+    /// identity and volume probes, a [`FakeClock`] and an empty [`FakeProcesses`].
+    pub fn platform(self: &Arc<Self>) -> Platform {
+        let n = Arc::new(Native::default());
+        Platform {
+            fs: self.clone(),
+            links: self.clone(),
+            identity: n.clone(),
+            volumes: n,
+            processes: Arc::new(FakeProcesses::new()),
+            clock: Arc::new(FakeClock::default()),
+            locations: Default::default(),
+        }
+    }
+
+    /// Count (and number) only these operations, e.g. [`ops::MUTATING`]. Others are
+    /// still logged with `n = 0` and never fault by [`Trigger::Call`].
+    pub fn count_only(&self, ops: &[&'static str]) {
+        self.lock().count_only = Some(ops.to_vec());
+    }
+
+    pub fn inject(&self, trigger: Trigger, fault: Fault) {
+        self.lock().rules.push((trigger, fault));
+    }
+
+    /// Shorthand for `inject(Trigger::Call(n), fault)`.
+    pub fn inject_at(&self, n: usize, fault: Fault) {
+        self.inject(Trigger::Call(n), fault);
+    }
+
+    /// Shorthand for `inject(Trigger::Named { op, nth }, fault)`.
+    pub fn inject_named(&self, op: &'static str, nth: usize, fault: Fault) {
+        self.inject(Trigger::Named { op, nth }, fault);
+    }
+
+    /// Drop all rules and reset the counters and log.
+    pub fn reset(&self) {
+        let mut s = self.lock();
+        let count_only = s.count_only.take();
+        *s = State::default();
+        s.count_only = count_only;
+    }
+
+    /// Calls counted so far.
+    pub fn calls(&self) -> usize {
+        self.lock().counted
+    }
+
+    pub fn log(&self) -> Vec<Call> {
+        self.lock().log.clone()
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn before(&self, op: &'static str, path: &Path) -> Action {
+        let mut s = self.lock();
+        let counted = s.count_only.as_ref().is_none_or(|only| only.contains(&op));
+        let n = if counted {
+            s.counted += 1;
+            s.counted
+        } else {
+            0
+        };
+        let nth = {
+            let e = s.named.entry(op).or_insert(0);
+            *e += 1;
+            *e
+        };
+        s.log.push(Call {
+            n,
+            op,
+            path: path.to_path_buf(),
+        });
+        let rule = s.rules.iter().find(|(t, _)| match t {
+            Trigger::Call(k) => counted && *k == n,
+            Trigger::Named { op: o, nth: k } => *o == op && *k == nth,
+        });
+        let crash = |after| SimulatedCrash {
+            call: n,
+            op,
+            path: Some(path.to_path_buf()),
+            after,
+        };
+        match rule.map(|(_, f)| f.clone()) {
+            None => Action::Run,
+            Some(Fault::Fail(kind, code)) => {
+                Action::Fail(PlatformError::new(op, Some(path), kind, code))
+            }
+            Some(Fault::Crash) => Action::Crash(crash(false)),
+            Some(Fault::CrashAfter) => Action::CrashAfter(crash(true)),
+        }
+    }
+
+    fn run<T>(
+        &self,
+        op: &'static str,
+        path: &Path,
+        f: impl FnOnce() -> Result<T, PlatformError>,
+    ) -> Result<T, PlatformError> {
+        match self.before(op, path) {
+            Action::Run => f(),
+            Action::Fail(e) => Err(e),
+            Action::Crash(c) => crash(c),
+            Action::CrashAfter(c) => {
+                let _ = f();
+                crash(c)
+            }
+        }
+    }
+}
+
+fn crash(c: SimulatedCrash) -> ! {
+    install_quiet_hook();
+    std::panic::panic_any(c)
+}
+
+static HOOK: Once = Once::new();
+
+/// Keep simulated crashes out of the test output; every other panic prints as usual.
+fn install_quiet_hook() {
+    HOOK.call_once(|| {
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            if info.payload().downcast_ref::<SimulatedCrash>().is_none() {
+                previous(info);
+            }
+        }));
+    });
+}
+
+/// Run `f`; a [`SimulatedCrash`] comes back as `Err`, any other panic carries on.
+pub fn catch_crash<T>(f: impl FnOnce() -> T) -> Result<T, SimulatedCrash> {
+    install_quiet_hook();
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+        Ok(v) => Ok(v),
+        Err(payload) => match payload.downcast::<SimulatedCrash>() {
+            Ok(c) => Err(*c),
+            Err(other) => std::panic::resume_unwind(other),
+        },
+    }
+}
+
+impl Fs for FaultyPlatform {
+    fn move_exclusive(&self, from: &Path, to: &Path) -> Result<(), PlatformError> {
+        self.run(ops::MOVE_EXCLUSIVE, from, || {
+            self.fs.move_exclusive(from, to)
+        })
+    }
+    fn replace_file(&self, temp: &Path, target: &Path) -> Result<(), PlatformError> {
+        self.run(ops::REPLACE_FILE, temp, || {
+            self.fs.replace_file(temp, target)
+        })
+    }
+    fn write_new_file(&self, path: &Path, bytes: &[u8]) -> Result<FileIdentity, PlatformError> {
+        self.run(ops::WRITE_NEW_FILE, path, || {
+            self.fs.write_new_file(path, bytes)
+        })
+    }
+    fn append_sync(&self, path: &Path, bytes: &[u8]) -> Result<(), PlatformError> {
+        self.run(ops::APPEND_SYNC, path, || self.fs.append_sync(path, bytes))
+    }
+    fn create_dir(&self, path: &Path) -> Result<FileIdentity, PlatformError> {
+        self.run(ops::CREATE_DIR, path, || self.fs.create_dir(path))
+    }
+    fn read_file(&self, path: &Path) -> Result<Vec<u8>, PlatformError> {
+        self.run(ops::READ_FILE, path, || self.fs.read_file(path))
+    }
+    fn read_dir(&self, path: &Path) -> Result<Vec<DirEntry>, PlatformError> {
+        self.run(ops::READ_DIR, path, || self.fs.read_dir(path))
+    }
+    fn file_info(&self, path: &Path) -> Result<FileInfo, PlatformError> {
+        self.run(ops::FILE_INFO, path, || self.fs.file_info(path))
+    }
+    fn sync_dir(&self, dir: &Path) -> Result<(), PlatformError> {
+        self.run(ops::SYNC_DIR, dir, || self.fs.sync_dir(dir))
+    }
+    fn clear_read_only(&self, path: &Path, expected: FileIdentity) -> Result<bool, PlatformError> {
+        self.run(ops::CLEAR_READ_ONLY, path, || {
+            self.fs.clear_read_only(path, expected)
+        })
+    }
+    fn remove_own_file(&self, path: &Path, expected: FileIdentity) -> Result<(), PlatformError> {
+        self.run(ops::REMOVE_OWN_FILE, path, || {
+            self.fs.remove_own_file(path, expected)
+        })
+    }
+    fn remove_own_empty_dir(
+        &self,
+        path: &Path,
+        expected: FileIdentity,
+    ) -> Result<(), PlatformError> {
+        self.run(ops::REMOVE_OWN_EMPTY_DIR, path, || {
+            self.fs.remove_own_empty_dir(path, expected)
+        })
+    }
+    fn try_lock(&self, path: &Path) -> Result<FileLock, PlatformError> {
+        self.run(ops::TRY_LOCK, path, || self.fs.try_lock(path))
+    }
+}
+
+impl LinkOps for FaultyPlatform {
+    fn create_dir_link(&self, temp: &Path, target: &Path) -> Result<CreatedLink, PlatformError> {
+        self.run(ops::CREATE_DIR_LINK, temp, || {
+            self.links.create_dir_link(temp, target)
+        })
+    }
+    fn inspect(&self, path: &Path) -> Result<Node, PlatformError> {
+        self.run(ops::INSPECT, path, || self.links.inspect(path))
+    }
+    fn remove_dir_link(&self, link: &Path, expected: &OsStr) -> Result<RemovedLink, PlatformError> {
+        self.run(ops::REMOVE_DIR_LINK, link, || {
+            self.links.remove_dir_link(link, expected)
+        })
+    }
+}

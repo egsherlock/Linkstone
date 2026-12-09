@@ -1,0 +1,570 @@
+//! Everything that differs between Windows and macOS, or that tests must fake
+//! (ARCHITECTURE 6.3). Code outside this module never calls `windows-sys`, `junction` or
+//! `libc`, and never moves, writes or removes anything except through [`Fs`] and
+//! [`LinkOps`], so the test kit can fail or "crash" any call.
+//!
+//! Every path given to these traits must be absolute and built from names as enumerated
+//! (I-10): no `.` or `..` components. The Windows implementation adds the `\\?\` prefix
+//! itself.
+
+use std::ffi::OsString;
+use std::fmt;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+#[cfg(unix)]
+pub mod unix;
+#[cfg(windows)]
+pub mod windows;
+
+/// Same folder or file, by handle (I-1): volume serial and file ID on Windows
+/// (`FILE_ID_INFO`, 128-bit IDs so ReFS works too), `(st_dev, st_ino)` on Unix.
+/// Serialised as one string `"<volume hex>:<file hex>"`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct FileIdentity {
+    pub volume: u64,
+    pub file: u128,
+}
+
+impl fmt::Display for FileIdentity {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:016x}:{:032x}", self.volume, self.file)
+    }
+}
+
+impl Serialize for FileIdentity {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.collect_str(self)
+    }
+}
+
+impl<'de> Deserialize<'de> for FileIdentity {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(d)?;
+        let (v, f) = text
+            .split_once(':')
+            .ok_or_else(|| serde::de::Error::custom("identity must be \"volume:file\""))?;
+        Ok(Self {
+            volume: u64::from_str_radix(v, 16).map_err(serde::de::Error::custom)?,
+            file: u128::from_str_radix(f, 16).map_err(serde::de::Error::custom)?,
+        })
+    }
+}
+
+/// File attributes that matter to Linkstone (PM-03, CP-08).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Attributes {
+    pub read_only: bool,
+    pub hidden: bool,
+    pub system: bool,
+    /// The raw platform value (Windows attributes, Unix mode bits), for reports.
+    pub raw: u32,
+}
+
+/// What kind of directory link this is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LinkKind {
+    /// NTFS junction, tag `0xA0000003`.
+    Junction,
+    /// Windows symbolic link (tag `0xA000000C`) or a Unix symlink. `relative` is the
+    /// Windows `SYMLINK_FLAG_RELATIVE` flag, or a Unix target not starting with `/`.
+    Symlink { relative: bool },
+}
+
+/// A link as read from its own handle, never by following it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinkInfo {
+    pub kind: LinkKind,
+    /// Reparse tag (Windows); 0 on Unix.
+    pub tag: u32,
+    /// The target exactly as stored: the substitute name on Windows (`\??\C:\...`), the
+    /// `readlink` text on Unix. This is what the journal records and what removal checks.
+    pub stored_target: OsString,
+    /// The print name (Windows), if any. Informational; may be empty (EX-01).
+    pub print_name: Option<OsString>,
+    /// The first hop as an openable absolute path (relative targets resolved against the
+    /// link's own folder), or `None` when the stored target cannot be turned into one
+    /// (for example a relative junction, TESTED E5).
+    pub target_path: Option<PathBuf>,
+    /// The result of opening the path and following every link: the identity it lands
+    /// on, or the OS error code (2, 3, 1921, 123, 267 mean broken, section 2 K6).
+    pub resolves_to: Result<FileIdentity, i32>,
+    /// Whether the followed target is a directory, when it could be opened.
+    pub target_is_dir: Option<bool>,
+    /// A junction whose target is a volume root (`\??\Volume{...}\` or `\??\C:\`):
+    /// a mount point, never touched (K8).
+    pub volume_root_target: bool,
+    /// Attributes of the link object itself.
+    pub attributes: Attributes,
+    /// Identity of the link object itself (not followed).
+    pub identity: FileIdentity,
+}
+
+/// What is at a path, read without following the last component (FAILURE-MODES 2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Node {
+    /// Nothing there (error 2 or 3).
+    Absent,
+    /// A plain directory with no reparse attribute.
+    Directory {
+        identity: FileIdentity,
+        attributes: Attributes,
+    },
+    /// A plain file with no reparse attribute.
+    File {
+        identity: FileIdentity,
+        len: u64,
+        link_count: u32,
+        attributes: Attributes,
+    },
+    /// A directory link: a junction, a directory symbolic link, or (Unix) a symlink whose
+    /// target is a directory or cannot be reached.
+    DirLink(LinkInfo),
+    /// A symbolic link to a file (K7).
+    FileLink(LinkInfo),
+    /// Any other reparse point (cloud placeholder, dedup, unknown): never touched (K8).
+    OtherReparse { tag: u32, directory: bool },
+    /// The read itself was refused (access denied, sharing violation): K9.
+    Unreadable { code: i32 },
+}
+
+/// One entry of a directory listing, read without following links.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DirEntry {
+    /// The name exactly as enumerated (I-10, FS-09): never trimmed or normalised.
+    pub name: OsString,
+    pub kind: EntryKind,
+    pub len: u64,
+    pub attributes: Attributes,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EntryKind {
+    Directory,
+    File,
+    /// A reparse point or symlink of any kind. Never descended into.
+    Link,
+}
+
+/// Facts about one file or folder, read without following it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileInfo {
+    pub identity: FileIdentity,
+    pub is_dir: bool,
+    pub is_link: bool,
+    pub len: u64,
+    /// Last write time, for CP-03 and CP-05 only; never to decide "changed" (CP-14).
+    pub modified: Option<jiff::Timestamp>,
+    /// More than 1 means hard links exist (CP-10).
+    pub link_count: u32,
+    pub attributes: Attributes,
+}
+
+/// A held per-install lock (I-6). Dropping it releases the lock.
+pub struct FileLock {
+    _file: Option<std::fs::File>,
+}
+
+impl FileLock {
+    pub(crate) fn from_file(file: std::fs::File) -> Self {
+        Self { _file: Some(file) }
+    }
+    /// A lock that holds nothing, for fakes.
+    pub fn detached() -> Self {
+        Self { _file: None }
+    }
+}
+
+impl fmt::Debug for FileLock {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("FileLock")
+    }
+}
+
+/// What a link creation produced.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CreatedLink {
+    /// The target as stored, to be journalled and later passed to removal.
+    pub stored_target: OsString,
+    /// Identity of the new link object (I-11 temp item).
+    pub link_identity: FileIdentity,
+    /// Identity the new link resolves to (equals the target's).
+    pub resolves_to: FileIdentity,
+}
+
+/// What a link removal did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemovedLink {
+    /// The read-only attribute was set on the link object and cleared first (PM-03).
+    pub cleared_read_only: bool,
+}
+
+/// Facts about the volume a path is on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VolumeInfo {
+    /// Volume serial as `GetVolumeInformationByHandleW` reports it (32-bit) on Windows,
+    /// `st_dev` on Unix. Not the same number as [`FileIdentity::volume`] on Windows.
+    pub serial: u64,
+    /// "NTFS", "ReFS", "exFAT", "apfs"...
+    pub fs_name: String,
+    /// The volume reports reparse point (Windows) or symlink support (FS-01).
+    pub supports_links: bool,
+    /// A network drive or share (FS-03).
+    pub is_remote: bool,
+    /// Removable media (FS-04).
+    pub is_removable: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CloudProvider {
+    OneDrive,
+    Dropbox,
+    GoogleDrive,
+    ICloud,
+    /// Cloud placeholder attributes found, provider not known (FS-14).
+    Unknown,
+}
+
+/// A running process, as the detection crate's real probe will report it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunningProcess {
+    /// The image name, such as `Wow.exe`.
+    pub name: OsString,
+    /// The full image path, or `None` when it could not be read (treated as running,
+    /// LK-03).
+    pub exe: Option<PathBuf>,
+}
+
+/// Directory links: create at a temporary name, inspect, remove a verified one.
+pub trait LinkOps: Send + Sync {
+    /// Create a directory link at `temp` pointing at `target` (Windows: a junction to the
+    /// final path of `target`, FS-06; Unix: a relative symlink, MAC.md 3). `temp` must not
+    /// exist: "already exists" is an error, never "carry on" (A-04, I-5). The new link is
+    /// verified to resolve to `target`'s identity before this returns.
+    fn create_dir_link(&self, temp: &Path, target: &Path) -> Result<CreatedLink, PlatformError>;
+
+    /// Read what is at `path` without following it (FAILURE-MODES section 2 raw facts).
+    /// Turning this into K0-K9 needs context and is done by [`crate::classify`].
+    fn inspect(&self, path: &Path) -> Result<Node, PlatformError>;
+
+    /// Remove a directory link through its own handle, only if it is a junction or a
+    /// directory symbolic link, not a volume root, and its stored target equals
+    /// `expected_stored_target` exactly. Clears read-only on the link object first if set
+    /// (I-7, PM-03). Never touches the target.
+    fn remove_dir_link(
+        &self,
+        link: &Path,
+        expected_stored_target: &std::ffi::OsStr,
+    ) -> Result<RemovedLink, PlatformError>;
+}
+
+/// Identity by handle and the I-2 component walk.
+pub trait Identity: Send + Sync {
+    /// Identity following every link (I-1).
+    fn identity(&self, path: &Path) -> Result<FileIdentity, PlatformError>;
+    /// Identity of the object at `path` itself, not following a final link.
+    fn identity_no_follow(&self, path: &Path) -> Result<FileIdentity, PlatformError>;
+    /// Check `from` and every component of `path` below it, without following links:
+    /// each must be a plain directory (I-2). `path` must start with `from`. Fails with
+    /// [`PlatformErrorKind::ComponentIsLink`] or [`PlatformErrorKind::ComponentNotDirectory`]
+    /// naming the first bad component.
+    fn require_real_components(&self, path: &Path, from: &Path) -> Result<(), PlatformError>;
+    /// The final path of an existing folder or file after following every link
+    /// (`GetFinalPathNameByHandleW`, DOS form, with `\\?\`; `realpath` on Unix) (FS-06).
+    fn final_path(&self, path: &Path) -> Result<PathBuf, PlatformError>;
+}
+
+/// Volume and drive facts (FS-01 to FS-05, FS-13, FS-14).
+pub trait VolumeProbe: Send + Sync {
+    fn volume(&self, path: &Path) -> Result<VolumeInfo, PlatformError>;
+    /// Bytes free for the current user on the volume holding `path`.
+    fn free_space(&self, path: &Path) -> Result<u64, PlatformError>;
+    /// Cloud placeholder attributes on `path` or any of its ancestors. The real
+    /// implementations look at attributes only; known sync roots are the scan crate's.
+    fn cloud_sync(&self, path: &Path) -> Option<CloudProvider>;
+}
+
+/// Running processes. The real implementation belongs to the scan crate; the test kit
+/// has a fake.
+pub trait ProcessProbe: Send + Sync {
+    fn running_processes(&self) -> Result<Vec<RunningProcess>, PlatformError>;
+}
+
+pub trait Clock: Send + Sync {
+    fn now(&self) -> jiff::Timestamp;
+}
+
+/// The real clock.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct SystemClock;
+
+impl Clock for SystemClock {
+    fn now(&self) -> jiff::Timestamp {
+        jiff::Timestamp::now()
+    }
+}
+
+/// Every move, copy, write, sync, read and removal the core will ever do. One call is
+/// one injection point for the test kit's fault injection (ARCHITECTURE 7.2).
+pub trait Fs: Send + Sync {
+    /// Same-volume move of a file or folder that fails if `to` exists. Never replaces,
+    /// never copies (MOVEFILE without REPLACE_EXISTING or COPY_ALLOWED; Linux
+    /// RENAME_NOREPLACE; macOS RENAME_EXCL). Write-through. Cross-volume fails
+    /// ([`PlatformErrorKind::NotSameDevice`]) and is never retried as copy (MC-07, FS-05).
+    fn move_exclusive(&self, from: &Path, to: &Path) -> Result<(), PlatformError>;
+    /// The one deliberate replace: rename a verified temp file over `target`, with
+    /// write-through (CP rules, I-5). Files only.
+    fn replace_file(&self, temp: &Path, target: &Path) -> Result<(), PlatformError>;
+    /// Create a new file (fails if the name exists), write `bytes`, flush to disk. Normal
+    /// attributes (CP-09). Returns the new file's identity.
+    fn write_new_file(&self, path: &Path, bytes: &[u8]) -> Result<FileIdentity, PlatformError>;
+    /// Append `bytes` to a file (created if absent) and flush to disk before returning
+    /// (I-4).
+    fn append_sync(&self, path: &Path, bytes: &[u8]) -> Result<(), PlatformError>;
+    /// Create one folder; fails if the name exists. Not recursive.
+    fn create_dir(&self, path: &Path) -> Result<FileIdentity, PlatformError>;
+    fn read_file(&self, path: &Path) -> Result<Vec<u8>, PlatformError>;
+    /// List a folder without following links in it. Names as enumerated.
+    fn read_dir(&self, path: &Path) -> Result<Vec<DirEntry>, PlatformError>;
+    /// Facts about `path` itself, not following a final link.
+    fn file_info(&self, path: &Path) -> Result<FileInfo, PlatformError>;
+    /// Make a rename in `dir` durable (Unix `fsync` on the folder; a no-op on Windows,
+    /// where moves are write-through).
+    fn sync_dir(&self, dir: &Path) -> Result<(), PlatformError>;
+    /// Clear read-only on a file whose identity is `expected` (CP-08, after the user said
+    /// "Replace it"). Returns whether it was set.
+    fn clear_read_only(&self, path: &Path, expected: FileIdentity) -> Result<bool, PlatformError>;
+    /// Remove a file Linkstone created, only if its identity is `expected` (I-11).
+    fn remove_own_file(&self, path: &Path, expected: FileIdentity) -> Result<(), PlatformError>;
+    /// Remove an empty folder Linkstone created, only if its identity is `expected` and it
+    /// is empty (I-11). Never recursive.
+    fn remove_own_empty_dir(
+        &self,
+        path: &Path,
+        expected: FileIdentity,
+    ) -> Result<(), PlatformError>;
+    /// Open (creating if needed) and lock `path` exclusively, with no sharing on Windows
+    /// (I-6). Fails with [`PlatformErrorKind::SharingViolation`] or
+    /// [`PlatformErrorKind::Locked`] when another holder has it.
+    fn try_lock(&self, path: &Path) -> Result<FileLock, PlatformError>;
+}
+
+/// Where detection looks; filled by the scan crate.
+#[derive(Debug, Clone, Default)]
+pub struct Locations {
+    pub product_db: Vec<PathBuf>,
+    pub preferences_dir: Option<PathBuf>,
+}
+
+/// The whole seam in one value. Cheap to clone.
+#[derive(Clone)]
+pub struct Platform {
+    pub fs: Arc<dyn Fs>,
+    pub links: Arc<dyn LinkOps>,
+    pub identity: Arc<dyn Identity>,
+    pub volumes: Arc<dyn VolumeProbe>,
+    pub processes: Arc<dyn ProcessProbe>,
+    pub clock: Arc<dyn Clock>,
+    pub locations: Locations,
+}
+
+impl Platform {
+    /// The real platform for this OS with the system clock. The process probe is
+    /// supplied by the caller (the scan crate owns the real one).
+    pub fn native(processes: Arc<dyn ProcessProbe>) -> Self {
+        let n = Arc::new(Native::default());
+        Self {
+            fs: n.clone(),
+            links: n.clone(),
+            identity: n.clone(),
+            volumes: n,
+            processes,
+            clock: Arc::new(SystemClock),
+            locations: Locations::default(),
+        }
+    }
+}
+
+/// The real implementation for this OS: implements [`Fs`], [`LinkOps`], [`Identity`] and
+/// [`VolumeProbe`].
+#[cfg(windows)]
+pub type Native = windows::WindowsPlatform;
+#[cfg(unix)]
+pub type Native = unix::UnixPlatform;
+
+/// Why a platform call failed. `code` is the raw OS error when there was one.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{op} failed on {path:?}: {kind:?} (os error {code:?})")]
+pub struct PlatformError {
+    pub op: &'static str,
+    pub path: Option<PathBuf>,
+    pub kind: PlatformErrorKind,
+    pub code: Option<i32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PlatformErrorKind {
+    /// 2, 3 / ENOENT.
+    NotFound,
+    /// 80, 183 / EEXIST.
+    AlreadyExists,
+    /// 5 / EACCES, EPERM. Ambiguous on Windows (PM-01): a file open inside, a working
+    /// folder inside, or a real permission problem.
+    AccessDenied,
+    /// 32, 33: a handle on the item itself without the needed sharing.
+    SharingViolation,
+    /// A lock held by someone else (I-6).
+    Locked,
+    /// 17 / EXDEV (MC-07, FS-05).
+    NotSameDevice,
+    /// 39, 112 / ENOSPC (FS-13).
+    DiskFull,
+    /// 145 / ENOTEMPTY.
+    DirectoryNotEmpty,
+    /// 267 / ENOTDIR.
+    NotADirectory,
+    /// 123: a name or stored target the OS rejects.
+    InvalidName,
+    /// 1921 / ELOOP (EX-12).
+    LinkLoop,
+    /// 1314: creating a symbolic link needs Developer Mode or admin (EX-13).
+    PrivilegeNotHeld,
+    /// I-2: a component on the path is a link. `at` names it.
+    ComponentIsLink { at: PathBuf },
+    /// I-2: a component on the path is not a folder.
+    ComponentNotDirectory { at: PathBuf },
+    /// Removal refused: the item is not a junction or directory symbolic link (I-7).
+    NotALink,
+    /// Removal refused: a reparse tag Linkstone never touches (K8).
+    UnexpectedTag(u32),
+    /// Removal refused: a junction to a volume root (K8).
+    VolumeRootTarget,
+    /// Removal refused: the stored target differs from what the journal says (I-7, UN-06).
+    TargetMismatch { found: OsString },
+    /// Removal refused: the item's identity differs from what the journal says (I-11).
+    IdentityMismatch { found: FileIdentity },
+    /// A newly made link did not resolve to the target (I-5 verify step).
+    LinkVerifyFailed,
+    /// A relative or otherwise unusable path was passed in (I-10).
+    BadPath,
+    /// Not available on this platform.
+    Unsupported,
+    /// Anything else; see `code`.
+    Other,
+}
+
+impl PlatformError {
+    pub fn new(
+        op: &'static str,
+        path: Option<&Path>,
+        kind: PlatformErrorKind,
+        code: Option<i32>,
+    ) -> Self {
+        Self {
+            op,
+            path: path.map(Path::to_path_buf),
+            kind,
+            code,
+        }
+    }
+
+    /// From a raw OS error code, mapped to a kind for this platform.
+    pub fn from_code(op: &'static str, path: &Path, code: i32) -> Self {
+        Self::new(op, Some(path), kind_from_code(code), Some(code))
+    }
+
+    pub fn from_io(op: &'static str, path: &Path, err: &std::io::Error) -> Self {
+        match err.raw_os_error() {
+            Some(code) => Self::from_code(op, path, code),
+            None => {
+                let kind = match err.kind() {
+                    std::io::ErrorKind::NotFound => PlatformErrorKind::NotFound,
+                    std::io::ErrorKind::AlreadyExists => PlatformErrorKind::AlreadyExists,
+                    std::io::ErrorKind::PermissionDenied => PlatformErrorKind::AccessDenied,
+                    _ => PlatformErrorKind::Other,
+                };
+                Self::new(op, Some(path), kind, None)
+            }
+        }
+    }
+
+    pub fn is_not_found(&self) -> bool {
+        self.kind == PlatformErrorKind::NotFound
+    }
+}
+
+/// Map a raw OS error code to a kind.
+pub fn kind_from_code(code: i32) -> PlatformErrorKind {
+    #[cfg(windows)]
+    {
+        match code {
+            2 | 3 => PlatformErrorKind::NotFound,
+            5 => PlatformErrorKind::AccessDenied,
+            32 | 33 => PlatformErrorKind::SharingViolation,
+            17 => PlatformErrorKind::NotSameDevice,
+            39 | 112 => PlatformErrorKind::DiskFull,
+            145 => PlatformErrorKind::DirectoryNotEmpty,
+            80 | 183 => PlatformErrorKind::AlreadyExists,
+            267 => PlatformErrorKind::NotADirectory,
+            123 => PlatformErrorKind::InvalidName,
+            1921 => PlatformErrorKind::LinkLoop,
+            1314 => PlatformErrorKind::PrivilegeNotHeld,
+            _ => PlatformErrorKind::Other,
+        }
+    }
+    #[cfg(unix)]
+    {
+        match code {
+            libc::ENOENT => PlatformErrorKind::NotFound,
+            libc::EACCES | libc::EPERM => PlatformErrorKind::AccessDenied,
+            libc::EXDEV => PlatformErrorKind::NotSameDevice,
+            libc::ENOSPC => PlatformErrorKind::DiskFull,
+            libc::ENOTEMPTY => PlatformErrorKind::DirectoryNotEmpty,
+            libc::EEXIST => PlatformErrorKind::AlreadyExists,
+            libc::ENOTDIR => PlatformErrorKind::NotADirectory,
+            libc::ELOOP => PlatformErrorKind::LinkLoop,
+            libc::EWOULDBLOCK => PlatformErrorKind::Locked,
+            _ => PlatformErrorKind::Other,
+        }
+    }
+}
+
+/// OS error codes for which a followed open means "broken link" (K6, section 2).
+pub fn is_broken_link_code(code: i32) -> bool {
+    #[cfg(windows)]
+    {
+        matches!(code, 2 | 3 | 1921 | 123 | 267)
+    }
+    #[cfg(unix)]
+    {
+        matches!(code, libc::ENOENT | libc::ELOOP | libc::ENOTDIR)
+    }
+}
+
+/// Reject relative paths and `.`/`..` components (I-10). Shared by both implementations.
+pub(crate) fn require_plain_absolute(op: &'static str, path: &Path) -> Result<(), PlatformError> {
+    use std::path::Component;
+    if !path.is_absolute() {
+        return Err(PlatformError::new(
+            op,
+            Some(path),
+            PlatformErrorKind::BadPath,
+            None,
+        ));
+    }
+    for c in path.components() {
+        if matches!(c, Component::CurDir | Component::ParentDir) {
+            return Err(PlatformError::new(
+                op,
+                Some(path),
+                PlatformErrorKind::BadPath,
+                None,
+            ));
+        }
+    }
+    Ok(())
+}

@@ -16,3 +16,6 @@ node_modules/
 *.tsbuildinfo
 
 .dev/devserver.log
+
+# Rust
+target/

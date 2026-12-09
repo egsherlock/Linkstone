@@ -1,0 +1,19 @@
+# Banned everywhere, no #[allow] accepted (CLAUDE.md hard rules, ARCHITECTURE 6.5):
+# the core never deletes recursively and never starts another program.
+#
+# Allowed only inside `linkstone_core::platform` (the Fs wrapper and link operations),
+# each use with an #[allow] and a reason: rename (std replaces an existing file, so
+# moves use the exclusive move instead), remove_file / remove_dir (only a verified link
+# or Linkstone's own temp item, FAILURE-MODES I-7, I-11), copy (carries attributes
+# over, CP-09).
+disallowed-methods = [
+    { path = "std::fs::remove_dir_all", reason = "recursive delete is banned everywhere; old content is renamed into a restore point" },
+    { path = "std::process::Command::new", reason = "the core and test kit never launch other programs" },
+    { path = "std::fs::rename", reason = "replaces an existing file; use Fs::move_exclusive, or Fs::replace_file for a verified temp file" },
+    { path = "std::fs::copy", reason = "copies attributes (FAILURE-MODES CP-09); read and Fs::write_new_file instead" },
+    { path = "std::fs::remove_file", reason = "only through the platform layer (FAILURE-MODES I-7, I-11)" },
+    { path = "std::fs::remove_dir", reason = "only through the platform layer (FAILURE-MODES I-7, I-11)" },
+]
+disallowed-types = [
+    { path = "std::process::Command", reason = "the core and test kit never launch other programs" },
+]

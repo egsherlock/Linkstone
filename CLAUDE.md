@@ -33,9 +33,11 @@ The owner's separate WoW Toolkit project holds the original research and install
 ## Hard rules
 
 - **Never touch a real WoW install while developing or testing.** All engine tests run
-  against fake install trees built by `linkstone-testkit` in a temp folder. A real game
-  folder is never touched, not even read by a script or test, without the owner's say for
-  that specific run.
+  against fake install trees built by `linkstone-testkit` in a temp folder. Builder agents
+  never read or write a real game folder. Anything that could write to one needs the
+  owner's say for that specific run. The one read-only exception: the overseeing session
+  may run `cargo run -p linkstone-scan --example scan_summary`, which only reads and
+  prints counts with no names, numbers or paths, to check detection against reality.
 - **No shell strings, ever.** Links are created and removed through the OS API behind the
   core's platform interface (on Windows `DeviceIoControl` with `FSCTL_SET_REPARSE_POINT`,
   and removal through the link's own handle). Moves, copies and writes go through the
