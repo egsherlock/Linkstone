@@ -19,9 +19,10 @@ reviewed four times; the fourth review found no blocker for the first supervised
 one real non-main account on Windows, under its conditions. It is wired into the app only
 with the Cargo feature `changes` (`npm run app:build:full`). The rehearsal has run on a copy
 of a real install with the source left unchanged (the overseer's record). No build with
-`changes` on has been run against a real install. On macOS only GitHub's runner has run the
-tests: four engine failures there are fixed but not yet re-run on a Mac, the app's tests
-have not run there, and nothing has run on a real Mac. What is not built or not verified is
+`changes` on has been run against a real install. On GitHub's macOS runner every Rust test
+passes, the app's end-to-end tests included (run by hand at `b1d14fc`); the app has never
+been opened on a Mac and nothing has run against the game on a Mac. What is not built or
+not verified is
 listed in `docs/ARCHITECTURE.md` section 11.
 
 ## Every session

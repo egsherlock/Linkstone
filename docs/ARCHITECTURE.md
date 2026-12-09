@@ -742,7 +742,8 @@ and cancelling, the game opening mid-run, stale plans, a crash and recovery at t
 start, `busy`, read-only files, a look-only version, the main's folder replaced mid-run,
 links inside a settings folder, undo across a main change, the close guard. After every
 step the disk and what `version_detail` reports are both checked. Written to run on Windows
-and macOS (run so far on Windows; the macOS CI job runs it but has not yet reached it). There are
+and macOS; it runs in the Windows CI job on every push and passed on the macOS runner at
+`b1d14fc`. There are
 no WebDriver tests of the real window.
 
 ### 7.5 Examples that read the real install
@@ -788,27 +789,23 @@ Actions are pinned by commit. Jobs:
 
 | Job | Runner | Runs |
 |---|---|---|
-| `windows` | `windows-latest` | `npm ci`; the ban grep; `cargo fmt --all --check`; `cargo clippy --workspace --all-targets -- -D warnings`; `cargo test --workspace` (real junctions); `git diff --exit-code src/bindings`; `npm run typecheck`, `lint`, `test`, `build`; `npm run app:build` and the exe uploaded as an artifact for 7 days |
+| `windows` | `windows-latest` | `npm ci`; the ban grep; `cargo fmt --all --check`; `cargo clippy --workspace --all-targets -- -D warnings`; `cargo test --workspace` (real junctions); `git diff --exit-code src/bindings`; `npm run typecheck`, `lint`, `test`, `build`; `cargo test -p linkstone-app --features changes` (the full app's end-to-end tests); `npm run app:build` and the exe uploaded as an artifact for 7 days |
 | `linux` | `ubuntu-latest` | `cargo fmt`; clippy on the workspace without the app crate (it needs WebKitGTK); the tests of the core, test kit, detection, engine and backup (real symlinks) |
 | `deny` | `ubuntu-latest` | `cargo deny check` |
 | `macos` | `macos-latest`, **only weekly, on tags and when run by hand** | clippy without the app crate; the tests of the core, test kit, detection, engine and backup on APFS; then the app crate's tests, look-only and with `changes` (end to end on fake installs). No web or app build |
 
-**Not run in CI:** the exhaustive engine suite; the app's `changes` tests on Windows (the
-Windows job runs `cargo test --workspace` without the feature); any app build with
-`changes` on.
+**Not run in CI:** the exhaustive engine suite; any app build with `changes` on (its tests
+run, the exe is not built).
 
-**What has run (as recorded on GitHub):** the latest push run is `f6e6e41`, green on
-Windows and Linux (macOS skipped, as on every push); the Linux job there ran the core, test
-kit, detection, engine and backup suites. The macOS job has run twice, by hand. At
-`f3c530f` the core, test kit and detection tests ran with one failure (an empty-text link),
-fixed in `dfae105`. At `df0e7ee` the core, test kit, detection, backup and engine suites
-ran: all passed except four engine tests (the crash suite passed entirely). The four were
-the Locked flag (a file the user agreed to replace was not unlocked first) and Finder's
-`.DS_Store` counted in a plan's fingerprint and in an empty settings folder; both are
-fixed in `4e2437b` and `af6b961` and proven on Windows and Linux through fakes, but **the
-fixes have not yet been re-run on a Mac**. Because that step failed, the app's tests were
-skipped: **they have not yet run on macOS**. Later commits (from `4961e8e`) had not been
-through CI when this was written.
+**What has run (as recorded on GitHub, `gh run view 48285156420`):** on 2026-12-09 the
+workflow was started by hand on `b1d14fc` and all four jobs passed. The macOS job ran 427
+tests across the core, test kit, detection, engine and backup crates (one ignored), 56
+tests of the look-only app and 108 end-to-end tests of the app that can change files, on
+fake installs, all passing. Earlier macOS runs, for the record: at `f3c530f` one failure (an
+empty-text link, fixed in `dfae105`); at `df0e7ee` four engine failures (the Locked flag and
+Finder's `.DS_Store`, fixed in `4e2437b` and `af6b961`, and passing at `b1d14fc`); at
+`45b1f16` every non-app step passed and one app unit test failed on a Windows-style path,
+corrected in `b1d14fc`.
 
 ### 8.2 `mac-app.yml` and releases
 
@@ -866,7 +863,7 @@ marked there.
 | **Unsafe platform code** | Confined to the platform layer, the WebView2 check and the close guard; real-NTFS tests on every push, real symlinks on Linux |
 | **Two languages and an IPC boundary** can drift | ts-rs generated types, the command-name and capability tests, mocks typed by the bindings, the CI diff check |
 | **Destructive file code** | Workspace-wide clippy bans, no recursive delete, a walker that never follows links, the version fence, crash and link tests |
-| **macOS**: never run on a real Mac; the fixes for the four macOS test failures not yet re-run there; a Unix race window the reviews accept (N3-9, no call removes a name only if it is a given inode); no Apple signing | Labelled "Mac: preview, not tested with the game"; no Mac release without Developer ID, notarisation and the `MAC.md` checklist |
+| **macOS**: every test passes on GitHub's macOS runner, but the app has never been opened on a Mac and nothing has run against the game there; a Unix race window the reviews accept (N3-9, no call removes a name only if it is a given inode); no Apple signing | Labelled "Mac: preview, not tested with the game"; no Mac release without Developer ID, notarisation and the `MAC.md` checklist |
 | **Dependency tree** | `cargo deny` in CI, committed lockfile, minimal features |
 
 ---
@@ -900,13 +897,13 @@ FS-02); "Check my files" for a damaged history (CR-03); a Windows release workfl
 signing; a real process kill test.
 
 **Not verified:** any run of a `changes` build against a real install; the four game-option
-copies being accepted by the game at login; anything on a real Mac; the macOS fixes in
-`4e2437b` and `af6b961` on a Mac; the app's tests on macOS; the exhaustive engine suite in
-CI; commits from `4961e8e` on in CI; Windows code signing; SmartScreen; the missing-WebView2
+copies being accepted by the game at login; the app opened on a Mac, anything against the
+game on a Mac, and whether the Mac game saves addon settings through a symlinked folder;
+`mac-app.yml` (never run); the exhaustive engine suite in CI; Windows code signing; SmartScreen; the missing-WebView2
 path; startup time.
 
 **Next, in order:** run the exhaustive suite and `src-tauri/tests/changes.rs` green on
-Windows from a clean checkout of the commit to be used; re-run the macOS job; repeat the
+Windows from a clean checkout of the commit to be used; repeat the
 rehearsal on a fresh copy; then, with the owner's word for that run, a `changes` build on
 one real non-main account under 7.6's conditions.
 

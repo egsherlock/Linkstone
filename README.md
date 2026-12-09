@@ -36,9 +36,9 @@ on a copy of a real install with the original left unchanged. No build that chan
 has been run against a real install. Not built yet: the opt-in notice after a game update,
 and noticing when the Battle.net app is busy updating a version. The four game-option
 copies (camera, nameplates, chat options, gameplay options) stay off by default until an
-in-game test shows the game accepts the merged file. On macOS only GitHub's test runner has
-run the tests, and the latest macOS fixes have not been re-run there; nothing has run on a
-real Mac. The exe is not code-signed, and what SmartScreen does with it, and what happens on
+in-game test shows the game accepts the merged file. On macOS every Rust test passes on
+GitHub's test runner, including the app's end-to-end tests on fake installs; the app has
+never been opened on a Mac, and nothing has run against the game on a Mac. The exe is not code-signed, and what SmartScreen does with it, and what happens on
 a PC without WebView2, have not been tried.
 
 ## Build, test and run

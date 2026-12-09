@@ -19,18 +19,19 @@ on macOS as well as Windows; the engine and backup suites run on Linux in CI on 
 The Mac app is packaged by `.github/workflows/mac-app.yml` (by hand only) with the macOS
 settings in `src-tauri/tauri.macos.conf.json`.
 
-**What has run on a Mac.** Only GitHub's macOS runner, by hand, twice. At `f3c530f`: the
-core, test kit and detection tests, with one failure (an empty-text link), fixed in
-`dfae105`. At `df0e7ee`: the core, test kit, detection, backup and engine suites; all
-passed except four engine tests (the crash suite passed entirely). The four were the Locked
-flag (a file the user agreed to replace was not unlocked first) and Finder's `.DS_Store`
-counted in a plan's fingerprint and in an empty settings folder. Both are fixed in
-`4e2437b` and `af6b961` and proven on Windows and Linux through fakes; **the fixes have not
-yet been re-run on a Mac.** The app's tests are run by the macOS job but were skipped at
-`df0e7ee` because the step before failed: **they have not yet run on macOS.** No Mac app
-has been built yet, and nothing has run on a real Mac with the game. The game's behaviour
-through a symlink is still the deciding unknown. Notes marked **As built** below say where
-the code settles or departs from this file.
+**What has run on a Mac.** Only GitHub's macOS runner, never a Mac with the game. The test
+workflow's macOS job has run three times by hand. At `f3c530f`: the core, test kit and
+detection tests, with one failure (an empty-text link), fixed in `dfae105`. At `df0e7ee`:
+four engine failures (the Locked flag, Finder's `.DS_Store`), fixed in `4e2437b` and
+`af6b961`. **At `b1d14fc` (2026-12-09) all four jobs of the workflow passed**, and on macOS:
+427 tests across the core, test kit, detection, engine and backup crates (one ignored), 56
+tests of the look-only app, and 108 end-to-end tests of the app that can change files, on
+fake installs, all passing, the four earlier failures included. (A run at `45b1f16` had
+passed every non-app step and failed one app unit test that used a Windows-style path,
+corrected in `b1d14fc`.) Still true: the app has never been opened on a Mac, nothing has
+run against the game on a Mac, `mac-app.yml` has never run, and whether the Mac game saves
+addon settings through a symlinked folder is unproven: that is still the deciding unknown.
+Notes marked **As built** below say where the code settles or departs from this file.
 
 **A symlink to a file differs by platform.** On macOS and Linux a symlink has no file or
 folder kind, so every symlink at a settings path is treated as a link, and one that leads to

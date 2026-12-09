@@ -1,0 +1,210 @@
+# Handoff
+
+Read this first in every session. Keep it short and current: state, what is in flight,
+what needs the owner's word, what to do next. Detail lives in `docs/`.
+
+**Written 2026-12-09, at the end of the overnight build.** Sessions for Linkstone start in
+this folder from now on (the project began inside the owner's WoW Toolkit project, which
+keeps the original research in its `docs/account-link-tool.md`).
+
+## Where it stands
+
+Linkstone is built. It has not been released and has never changed a real game folder.
+
+- **The look-only app works** on the owner's PC: `target/release/linkstone.exe`. It shows
+  every install, account and character, and refuses every write to a game folder in code.
+- **The full app is built and has never been launched:**
+  `target/release/linkstone-full.exe` (from `npm run app:build:full`).
+- **Everything that changes files has been run on a copy.** The rehearsal
+  (`crates/linkstone-scan/examples/rehearsal.rs`) copies a real install's settings into a
+  temp folder and takes the copy through sixteen steps: back up everything and verify it,
+  link (adopting links another tool made), recovery, a game update emptying links then
+  fix, keybind changes then update, copying camera and nameplate settings, change of main
+  and back, undo, putting back what an account had before linking, unlink all, unlink
+  one, the game being open, an interrupted link. On the final build it passed 16 of 16 on
+  Retail and on Forever, and the real folders were compared entry by entry before and
+  after and were unchanged.
+- **Four independent reviews** of the engine (`docs/REVIEW-ENGINE.md` to `-4.md`). No
+  experiment in any of them lost data. The fourth confirmed the third's findings closed
+  and found five low ones, all since fixed. Its verdict: on Windows, nothing in the engine
+  stands between this build and a first supervised run on one real non-main account; the
+  four game options may be offered, off by default. That verdict does not cover macOS.
+- **Tests on the final commit, from a clean checkout:** 528 Rust tests on Windows plus
+  108 end-to-end tests of the full app on fake installs; 444 interface tests; 424 Rust
+  tests on Linux. The engine's suite includes a simulated crash at every file operation.
+  GitHub's run on the last commit is green on Windows, Linux and macOS.
+- **macOS:** built and tested, never run for real. GitHub's macOS runner passes 427 tests
+  across the core, engine, detection and backup crates, 56 tests of the look-only app and
+  108 end-to-end tests of the full app on fake installs. The first Mac run of the engine
+  found four real Mac-only faults (a Locked file was not unlocked before being replaced;
+  Finder's `.DS_Store` counted as a file in two places); all are fixed and pass there.
+  The app has never been opened on a Mac or run against the game there.
+
+Nothing is in flight. Every agent's work is committed and pushed.
+
+## What the owner can do today
+
+| To | Do this |
+|---|---|
+| Look at the app with real data (safe, look-only) | Open `target/release/linkstone.exe` |
+| See every screen on sample data | Start `linkstone-ui` (in `.claude/launch.json`), then open `http://localhost:1420/?scenario=linked`. `src/api/mock/scenarios.ts` lists the scenario names |
+| Read every word on screen | `src/text/en.ts`. New wording is marked for review |
+| See the screenshots | `.dev/screenshots/` (not in git; `npm run screenshots` remakes them, including a set at 150% text) |
+
+## Needs the owner's word (never do these without it)
+
+1. **Launching `linkstone-full.exe`, or any build with the `changes` feature, on this PC.**
+   One yes covers one run.
+2. **The first real run.** The checklist is below.
+3. **Running the rehearsal on the real install** (`rehearsal` without `--fake`). It only
+   reads the real folders, but it reads all of them. `--fake` needs no permission.
+4. **Pushing to GitHub** in a new session, and tags, releases or anything public. (The
+   owner asked for the pushes made during the overnight build.)
+5. **Deleting the scratch folders** under "Housekeeping": they are outside this project.
+
+## First real run: checklist
+
+Do this once, together, when the owner says go.
+
+1. Close World of Warcraft and Battle.net.
+2. Copy the whole `WTF` folder of the version somewhere safe by hand, in Explorer. This is
+   the copy that does not depend on Linkstone being right.
+3. Open the look-only app first and check it shows what you expect: the right main, which
+   accounts are already linked, which are not.
+4. In game, check the main's keybinds, macros and HUD layout are complete. A wiped main is
+   the one thing a copy would spread. Linkstone asks when it sees one, but look anyway.
+5. Open `linkstone-full.exe`. In History, press "Back up everything now" and choose a plain
+   local folder (not a network path). Wait for it to finish.
+6. Start with the version that has the least to lose (on the owner's PC: Forever, where
+   nothing is linked yet). Pick the main. On the review screen switch off every account
+   except one, and leave the four game options off.
+7. Press Link now. Read the finished screen.
+8. Open the game on that account: addon settings should be the main's. Log out normally.
+9. Back in Linkstone: History, Undo that change. In game, check the account has its own
+   settings again.
+10. If all of that is right, link it again, then go on to the other version, where
+    Linkstone should offer to take over the links the old script made without moving
+    anything.
+
+If "something changed on disk" appears, read the review again before pressing. Stop at the
+first surprise and keep the window open: Settings has "Copy a report", which holds no
+personal details.
+
+## In-game test for the game options
+
+Camera, Nameplates, Chat options and Gameplay options are off by default because one
+thing is unproven: that the game accepts a settings file Linkstone has edited and keeps it
+after a logout. Do this after the first real run, on one account.
+
+1. On the main, in game: set the camera's maximum distance to something obvious and change
+   one nameplate option. Log out normally.
+2. In Linkstone, Settings: switch on Camera and Nameplates. Home shows "Needs update" for
+   the other accounts. Update one account.
+3. Log in on that account and check:
+
+| Check | Expected | If not |
+|---|---|---|
+| Camera distance right after login | Same as the main | The game ignored the edited file: switch them off, tell the next session |
+| Nameplate option right after login | Same as the main | Same |
+| A setting that account had and the main leaves at default | Back to the game's default | The "missing means default" rule is wrong: tell the next session before using these switches |
+| Log out, log back in | Still the main's values | The server's copy won over the file: switch them off |
+| Any other option on that account (chat style, auto loot) | Unchanged | Stop, Undo from History, report |
+| Tutorial pop-ups and "new feature" hints | None come back | A per-account flag travelled: stop, Undo, report |
+
+On the rehearsal's copy of the owner's settings, switching on Camera and Nameplates would
+remove one nameplate setting from seven accounts, because the main does not have that
+line. That is the "missing means default" rule at work, and the third row above is the
+check for it.
+
+## Decisions waiting for the owner
+
+- The rebuilt interface as a whole, and every string marked for review in `src/text/en.ts`.
+- "WoW2" as an account's title; "Linked" as the status word; Classic named by expansion.
+- The Linkstone mark, and the pace of the linking sequence.
+- Class colours on character names; the background greys were made less blue to sit
+  beside them (`docs/ux/POLISH.md` 3.6).
+- Blizzard's Classic icons carry a "CLASSIC" wordmark that is unreadable at small sizes.
+  They are shown unaltered. Cropping it is the owner's call.
+- The four game options: stay off by default until the in-game test.
+- Link from Home goes through the review screen; Update and Fix stay one press.
+- Deleting old backups from inside Linkstone: not built, on purpose, until asked for.
+- The update notice: hidden, not built.
+- App identifier (`io.github.egsherlock.linkstone` is provisional), code signing on
+  Windows, open source or private.
+- macOS: Apple's developer programme, a Mac owner to test (`docs/MAC.md` has the tester's
+  checklist), minimum macOS 12, the privacy-prompt sentences in `src-tauri/Info.plist`.
+
+## Not built or not verified
+
+`docs/ARCHITECTURE.md` section 11 is the full list. The ones that matter most:
+
+- No build has changed a real game folder.
+- Whether the game accepts an edited `config-cache.wtf` (the test above).
+- macOS: the app has never been opened on a Mac and never run against the game there;
+  whether the Mac game saves addon settings through a symlinked folder is unproven;
+  `.github/workflows/mac-app.yml` (builds the Mac app) has never run.
+- A Windows restart or shutdown during a change: the block is registered, never tried on
+  a real restart.
+- SmartScreen and antivirus behaviour with an unsigned exe.
+- Battle.net mid-update has no reliable signal.
+- Classic flavours other than the ones installed here: detection is from research.
+- Cloud-folder and network-drive checks ran on fake answers only.
+- The interface's motion was last watched in a visible browser before the polish pass.
+
+## How to run things
+
+PowerShell, from this folder. Cargo is not on the Bash tool's path here.
+
+```
+npm run dev                         interface on sample data, port 1420
+npm run typecheck; npm run lint; npm run test; npm run build
+npm run app:build                   look-only exe
+npm run app:build:full              full exe (never launch without the owner's word)
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cargo test -p linkstone-app --features changes
+cargo run --release -p linkstone-scan --example rehearsal -- --fake
+```
+
+Linux: the PC has Ubuntu under WSL with Rust installed. From this folder as WSL sees it,
+with the build folder kept in the Linux home:
+
+```
+CARGO_TARGET_DIR="$HOME/linkstone-target" "$HOME/.cargo/bin/cargo" test --no-fail-fast -p linkstone-core -p linkstone-testkit -p linkstone-scan -p linkstone-engine -p linkstone-backup
+```
+
+GitHub: `.github/workflows/test.yml` runs Windows, Linux and the licence check on every
+push. The macOS job runs weekly, on tags, and when the workflow is started by hand
+(`gh workflow run test.yml --ref main`); a macOS minute counts ten times against the
+quota, and a run takes a few minutes.
+
+**Verify a subagent's work before pushing it:** check the commit out in a separate clean
+worktree with a forced checkout, print the commit at the start and the end of the run, and
+run every gate there, the interface's included. Two lessons from the build: a changed lock
+file once blocked the checkout silently, so a whole run re-tested old code; and generated
+types pushed ahead of the interface that uses them broke CI.
+
+## Next steps, in order
+
+1. The owner looks at the app and the wording.
+2. The first real run (checklist above), then the in-game test.
+3. Fix what those find. Then decide: signing, the first release, who tests on a Mac.
+4. Smaller things left open on purpose: the scan crate still reports copied game options
+   as one "game settings" thing internally (the app translates it); the tester's Mac
+   checklist in `docs/MAC.md` has never been walked.
+
+## Housekeeping
+
+Scratch made during the build. The exact paths are in the owner's WoW Toolkit ledger entry
+for 2026-12-09. Ask the owner before deleting anything outside this project.
+
+- Under the session's temp scratchpad: a git worktree of this repo named `verify` with its
+  own build folder (several GB; remove it with `git worktree remove`, not by deleting the
+  folder), a folder `headcheck`, saved rehearsal and CI logs, and a screenshot. Some hold
+  real account and character names: never copy them into this repo.
+- Under the Windows temp folder: four reviewer scratch crates, `linkstone-review-*`,
+  `linkstone-review2-*`, `linkstone-review3`, `linkstone-review4`.
+- In Ubuntu's home: `linkstone-target`, `linkstone-verify-target`, `lsr3`, `lsr4`.
+- Inside this project, safe to remove but they may hold junctions, so remove them with a
+  tool that does not follow links: `target/backup-staging`, `target/rehearsal-check`.

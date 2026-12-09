@@ -23,8 +23,8 @@ was decided and why. Where an older entry below disagrees, these win.
 3. **On macOS a Locked file the user agreed to replace is unlocked, replaced, and locked
    again if the change is rolled back; Finder's own files never count** in a decision, a
    count or a plan's fingerprint. Reason: the four engine tests that failed on GitHub's
-   macOS runner at `df0e7ee`. The fixes are proven on Windows and Linux through fakes and
-   have not yet been re-run on a Mac.
+   macOS runner at `df0e7ee`. The fixes are proven on Windows and Linux through fakes, and
+   on the macOS runner at `b1d14fc`, where all four pass.
 4. **The guard asks whenever the main holds none at all**, and its keybind floor is ten
    (fourth review L4-1). Reason: a player with a few custom binds or macros lost them
    silently on a wiped main.
@@ -57,7 +57,8 @@ was decided and why. Where an older entry below disagrees, these win.
     never written; the composed file is read back and checked before it replaces
     anything. Reason: third review N3-2 to N3-4.
 11. **The backup's and the app's tests run beyond Windows**: the backup suite on Linux and
-    macOS in CI, the app's tests in the macOS job (written to run there; not yet run).
+    macOS in CI, the app's tests in the macOS job (all passing there at `b1d14fc`), and the
+    full app's end-to-end tests in the Windows job on every push.
     Reason: the Mac app needs the same proof as the engine.
 12. **The core's unused record of links kept inside a restore point (`links.json`) is
     removed**; inner links are recorded in the journal and `links-taken-out.json` only.
