@@ -19,7 +19,7 @@ use std::time::Duration;
 use linkstone_core::CoreError;
 use linkstone_core::journal::LINKSTONE_DIR;
 use linkstone_core::model::EncodedPath;
-use linkstone_core::platform::denial::{self, Denial};
+use linkstone_core::platform::denial::{self, Denial, DenialReason};
 use linkstone_core::platform::{
     FileIdentity, LinkKind, Node, Platform, PlatformError, PlatformErrorKind,
 };
@@ -245,6 +245,16 @@ impl From<PlatformError> for StepError {
     }
 }
 
+/// The kind a recorded link that names none is re-created as (records written before
+/// kinds were recorded): a junction on Windows, a relative symlink elsewhere.
+fn default_link_kind() -> LinkKind {
+    if cfg!(windows) {
+        LinkKind::Junction
+    } else {
+        LinkKind::Symlink { relative: true }
+    }
+}
+
 fn unexpected(what: impl Into<String>) -> StepError {
     StepError::Failed(EngineError::Core(CoreError::Unexpected {
         what: what.into(),
@@ -353,16 +363,31 @@ impl Ctx<'_> {
                             }
                         }
                         None => {
-                            let cause = match denial::diagnose(path) {
-                                Ok(Denial::HeldBy { holders }) => {
-                                    InUseCause::ProgramsHaveFilesOpen {
-                                        programs: holders.into_iter().map(|h| h.name).collect(),
-                                    }
+                            // explain is diagnose on Windows; on macOS it also tells the
+                            // Locked flag, system protection and privacy protection apart.
+                            let cause = match denial::explain(path) {
+                                Ok(DenialReason::Diagnosed {
+                                    denial: Denial::HeldBy { holders },
+                                }) => InUseCause::ProgramsHaveFilesOpen {
+                                    programs: holders.into_iter().map(|h| h.name).collect(),
+                                },
+                                Ok(DenialReason::Diagnosed {
+                                    denial: Denial::ItemHeld,
+                                }) => InUseCause::ItemHeld,
+                                Ok(DenialReason::Diagnosed {
+                                    denial: Denial::HeldUnnamed,
+                                }) => InUseCause::HeldUnnamed,
+                                Ok(DenialReason::Diagnosed {
+                                    denial: Denial::NoPermission,
+                                })
+                                | Ok(DenialReason::OtherOwner { .. }) => InUseCause::NoPermission,
+                                Ok(DenialReason::Locked { .. }) => InUseCause::Locked,
+                                Ok(DenialReason::SystemProtected { .. }) => {
+                                    InUseCause::SystemProtected
                                 }
-                                Ok(Denial::ItemHeld) => InUseCause::ItemHeld,
-                                Ok(Denial::HeldUnnamed) => InUseCause::HeldUnnamed,
-                                Ok(Denial::NoPermission) => InUseCause::NoPermission,
-                                Ok(Denial::Unknown) | Err(_) => match e.kind {
+                                Ok(DenialReason::PrivacyProtected) => InUseCause::PrivacyProtected,
+                                // Unknown, a cause a newer core adds, or the probe failing.
+                                Ok(_) | Err(_) => match e.kind {
                                     PlatformErrorKind::SharingViolation => InUseCause::ItemHeld,
                                     _ => InUseCause::Unknown,
                                 },
@@ -476,7 +501,7 @@ impl Ctx<'_> {
             Node::DirLink(_) => {}
             Node::Absent => recreate(self, &t, note)?,
             Node::Directory { .. } if self.is_empty_dir(&t)? => {
-                self.remove_torn_folder(&t)?;
+                self.remove_torn_folder(&t, temp)?;
                 recreate(self, &t, note)?;
             }
             _ => return Err(attention(AttentionKind::UnexpectedTempItem, temp, None)),
@@ -582,11 +607,17 @@ impl Ctx<'_> {
 
     /// An empty plain folder at one of this step's own temp names: what a link creation
     /// cut off between making the folder and writing its reparse data leaves (M-2).
-    fn remove_torn_folder(&self, p: &Path) -> Result<(), StepError> {
+    /// If something appeared in it meanwhile (Finder's `.DS_Store` on macOS), the folder
+    /// is left as it is and reported, never emptied (I-11).
+    fn remove_torn_folder(&self, p: &Path, temp: &EncodedPath) -> Result<(), StepError> {
         let info = self.platform.fs.file_info(p)?;
         self.fenced(p)?;
-        self.platform.fs.remove_own_empty_dir(p, info.identity)?;
-        Ok(())
+        match self.platform.fs.remove_own_empty_dir(p, info.identity) {
+            Err(e) if e.kind == PlatformErrorKind::DirectoryNotEmpty => {
+                Err(attention(AttentionKind::UnexpectedTempItem, temp, None))
+            }
+            other => Ok(other?),
+        }
     }
 
     fn is_empty_dir(&self, p: &Path) -> Result<bool, StepError> {
@@ -658,10 +689,23 @@ pub(crate) fn run(
         Step::RecreateLink { temp, note } => {
             let t = ctx.abs(temp);
             ctx.fenced(&t)?;
-            let kind = note.kind.unwrap_or(LinkKind::Junction);
+            let kind = note.kind.unwrap_or_else(default_link_kind);
             let print = note.print.as_ref().map(EncodedPath::as_os_str);
             match links.recreate_dir_link(&t, kind, note.stored.as_os_str(), print) {
                 Ok(r) => Ok(json!({ "id": r.link_identity, "linkId": r.link_identity })),
+                // Retried and diagnosed like a move (on Unix a folder the user may not
+                // write refuses the new link itself).
+                Err(e)
+                    if matches!(
+                        e.kind,
+                        PlatformErrorKind::AccessDenied | PlatformErrorKind::SharingViolation
+                    ) =>
+                {
+                    let r = ctx.act(&t, || {
+                        links.recreate_dir_link(&t, kind, note.stored.as_os_str(), print)
+                    })?;
+                    Ok(json!({ "id": r.link_identity, "linkId": r.link_identity }))
+                }
                 // EX-13: a directory symbolic link cannot be made without Developer Mode;
                 // it comes back as a junction to the same folder, when that folder exists.
                 Err(e) if e.kind == PlatformErrorKind::Unsupported => {
@@ -780,7 +824,10 @@ pub(crate) fn run(
             if restore::sha256_hex(&merged.bytes) != *sha {
                 return Err(unexpected("the settings files changed since the plan"));
             }
-            let id = fs.write_new_file(&t, &merged.bytes)?;
+            // Retried and diagnosed like a move: on Unix a folder the user may not write
+            // refuses the new file itself (Windows never refuses a new name for a held
+            // file).
+            let id = ctx.act(&t, || fs.write_new_file(&t, &merged.bytes))?;
             if ctx.sha_of(&t)? != *sha {
                 fs.remove_own_file(&t, id)?;
                 return Err(unexpected("the merged settings file did not verify"));
@@ -793,7 +840,7 @@ pub(crate) fn run(
             let (t, s) = (ctx.abs(temp), ctx.abs(source));
             ctx.fenced(&t)?;
             // Streamed, written fresh (CP-09); the digest is of what was written.
-            let copied = fs.copy_file_fresh(&s, &t)?;
+            let copied = ctx.act(&t, || fs.copy_file_fresh(&s, &t))?;
             // CP-05: the temp holds exactly the main's bytes as planned.
             if copied.digest.sha256 != *sha {
                 fs.remove_own_file(&t, copied.identity)?;
@@ -804,7 +851,7 @@ pub(crate) fn run(
         Step::CopyTree { source, temp, .. } => {
             let (src, t) = (ctx.target(source), ctx.abs(temp));
             ctx.fenced(&t)?;
-            let dir_id = fs.create_dir(&t)?;
+            let dir_id = ctx.act(&t, || fs.create_dir(&t))?;
             let entries = walk::walk(fs, &src)?;
             let mut hashes = Vec::new();
             let mut skipped = 0u64;
@@ -860,6 +907,11 @@ pub(crate) fn probe(
             let f = ctx.id_at(&ctx.abs(from))?;
             let t = ctx.id_at(&ctx.abs(to))?;
             match (expected, f, t) {
+                // N3-9: an interrupted fallback move (see `drop_second_name`): not done.
+                (Some(x), Some(a), Some(b)) if a == x && b == x => {
+                    drop_second_name(ctx, to, x)?;
+                    Ok(Probe::NotDone)
+                }
                 // The source still holds the item: not moved, whatever is at the
                 // destination (it is never ours to judge by).
                 (Some(x), Some(a), _) if a == x => Ok(Probe::NotDone),
@@ -928,6 +980,18 @@ pub(crate) fn probe(
 }
 
 /// Make the step not done, whatever part of it happened. Idempotent.
+/// N3-9: on a volume without an exclusive rename the core moves a file or link by
+/// linking it at its new name, then removing the old one. Interrupted in between, both
+/// names are one object (folders cannot be hard-linked, so this is never a folder). The
+/// new name is this step's own destination, recorded in its intent: it is removed by
+/// identity, so a restore point never shares a file with the live folder.
+fn drop_second_name(ctx: &Ctx, to: &EncodedPath, x: FileIdentity) -> Result<(), StepError> {
+    let dest = ctx.abs(to);
+    ctx.fenced(&dest)?;
+    ctx.platform.fs.remove_own_file(&dest, x)?;
+    Ok(())
+}
+
 pub(crate) fn undo(
     ctx: &Ctx,
     steps: &[Step],
@@ -953,6 +1017,9 @@ pub(crate) fn undo(
             let at_from = ctx.id_at(&f)?;
             let at_to = ctx.id_at(&t)?;
             match (expected, at_from, at_to) {
+                // N3-9: an interrupted fallback move left one object at both names: the
+                // destination name goes, the source keeps it.
+                (Some(x), Some(a), Some(b)) if a == x && b == x => drop_second_name(ctx, to, x),
                 // Never moved: the source holds it. Whatever is at the destination is not
                 // ours (M-1).
                 (Some(x), Some(a), _) if a == x => Ok(()),
@@ -1010,7 +1077,7 @@ pub(crate) fn undo(
                     ctx.act(&t, || links.remove_dir_link(&t, &l.stored_target))?;
                     Ok(())
                 }
-                Node::Directory { .. } if ctx.is_empty_dir(&t)? => ctx.remove_torn_folder(&t),
+                Node::Directory { .. } if ctx.is_empty_dir(&t)? => ctx.remove_torn_folder(&t, temp),
                 _ => Err(attention(AttentionKind::UnexpectedTempItem, temp, None)),
             }
         }
@@ -1031,7 +1098,7 @@ pub(crate) fn undo(
                     ctx.act(&t, || links.remove_dir_link(&t, &l.stored_target))?;
                     Ok(())
                 }
-                Node::Directory { .. } if ctx.is_empty_dir(&t)? => ctx.remove_torn_folder(&t),
+                Node::Directory { .. } if ctx.is_empty_dir(&t)? => ctx.remove_torn_folder(&t, temp),
                 _ => Err(attention(AttentionKind::UnexpectedTempItem, temp, None)),
             }
         }
@@ -1112,7 +1179,7 @@ pub(crate) fn undo(
 /// be made comes back as a junction to the same folder, when that folder exists).
 fn recreate(ctx: &Ctx, t: &Path, note: &LinkNote) -> Result<(), StepError> {
     let links = ctx.platform.links.as_ref();
-    let kind = note.kind.unwrap_or(LinkKind::Junction);
+    let kind = note.kind.unwrap_or_else(default_link_kind);
     let print = note.print.as_ref().map(EncodedPath::as_os_str);
     match links.recreate_dir_link(t, kind, note.stored.as_os_str(), print) {
         Ok(_) => Ok(()),
@@ -1139,7 +1206,7 @@ pub(crate) fn read_links_taken_out(
     id: &RestorePointId,
 ) -> Result<Option<Vec<InnerLink>>, String> {
     let path = store.root().join(id.as_str()).join(LINKS_TAKEN_OUT_FILE);
-    match fs.read_file(&path) {
+    match fs.read_own_file(&path) {
         Ok(bytes) => match serde_json::from_slice::<linkstone_core::restore::LinkList>(&bytes) {
             Ok(l) if &l.id == id => Ok(Some(l.links)),
             Ok(l) => Err(format!("the list names {}", l.id)),

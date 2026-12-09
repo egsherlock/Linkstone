@@ -464,6 +464,13 @@ pub trait Fs: Send + Sync {
     /// Create one folder; fails if the name exists. Not recursive.
     fn create_dir(&self, path: &Path) -> Result<FileIdentity, PlatformError>;
     fn read_file(&self, path: &Path) -> Result<Vec<u8>, PlatformError>;
+    /// Read one of Linkstone's own files (journal, manifests, link lists) without
+    /// following a link at its name (N3-8): a link there fails with
+    /// [`PlatformErrorKind::ComponentIsLink`], which the engine treats as look-only. The
+    /// default, for implementations that cannot tell, reads through [`Fs::read_file`].
+    fn read_own_file(&self, path: &Path) -> Result<Vec<u8>, PlatformError> {
+        self.read_file(path)
+    }
     /// List a folder without following links in it. Names as enumerated.
     fn read_dir(&self, path: &Path) -> Result<Vec<DirEntry>, PlatformError>;
     /// Facts about `path` itself, not following a final link.

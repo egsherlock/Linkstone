@@ -9,13 +9,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 
+use linkstone_core::ErrorCode;
 use linkstone_core::journal::{Journal, LINKSTONE_DIR, Phase, steps as core_steps};
 use linkstone_core::model::{AccountId, EncodedPath, OpId, temp_names};
 use linkstone_core::platform::{Node, Platform};
 use linkstone_core::restore::{
     self, MANIFEST_VERSION, Manifest, RemovedLinkNote, RestorePointId, Store,
 };
-use linkstone_core::{CoreError, ErrorCode};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -92,7 +92,9 @@ pub fn recover(
     let fence = Fence::new(fs, platform.identity.as_ref(), &version.folder)?;
     let (journal, contents) = match crate::exec::open_journal(platform, &store.linkstone_dir()) {
         Ok(j) => j,
-        Err(e @ (CoreError::HistoryDamaged { .. } | CoreError::NewerHistory { .. })) => {
+        // Damaged or newer history, and (N3-8) a link where the lock or the journal
+        // should be: look-only for this version, nothing followed.
+        Err(e) if e.is_look_only() => {
             report.look_only = Some(e.code());
             return Ok(report);
         }

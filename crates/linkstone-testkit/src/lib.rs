@@ -14,6 +14,7 @@
 pub mod fakes;
 pub mod fault;
 pub mod guard;
+pub mod portable;
 #[cfg(windows)]
 pub mod raw;
 pub mod snapshot;

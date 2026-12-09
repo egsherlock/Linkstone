@@ -3,7 +3,6 @@
 //! Invariants after every request: no file content lost, no Linkstone temp names left,
 //! the main's settings (wherever the main now is) hold exactly what they held at the
 //! start, nothing unfinished in the journal, and recovery a second time changes nothing.
-#![cfg(windows)]
 
 mod common;
 

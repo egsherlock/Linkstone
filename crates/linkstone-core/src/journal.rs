@@ -298,7 +298,7 @@ fn is_ack_for(record: &Record, region: DamagedRegion) -> bool {
 
 /// Read a journal without taking the lock (status, `--check` mode, safe mode display).
 pub fn read(fs: &dyn Fs, path: &Path) -> Result<Contents, CoreError> {
-    match fs.read_file(path) {
+    match fs.read_own_file(path) {
         Ok(bytes) => Ok(parse(&bytes)),
         Err(e) if e.kind == PlatformErrorKind::NotFound => Ok(Contents {
             records: Vec::new(),
@@ -348,6 +348,13 @@ impl Journal {
         clock: Arc<dyn Clock>,
         linkstone_dir: &Path,
     ) -> Result<(Journal, Contents), CoreError> {
+        // N3-8: the Linkstone folder must be a plain folder before anything is created in
+        // it (exec and recovery check it too, through Store::prepare and inspect).
+        match fs.file_info(linkstone_dir) {
+            Ok(i) if i.is_dir && !i.is_link => {}
+            Ok(_) => return Err(CoreError::RestorePointsMoved),
+            Err(e) => return Err(e.into()),
+        }
         let lock = match fs.try_lock(&linkstone_dir.join(LOCK_FILE)) {
             Ok(l) => l,
             Err(e)
@@ -381,7 +388,7 @@ impl Journal {
         };
         if let Some(region) = contents.torn_tail {
             // The tail may lack its newline; start the acknowledgement on a fresh line.
-            let raw = journal.fs.read_file(&journal.path)?;
+            let raw = journal.fs.read_own_file(&journal.path)?;
             let prefix = if raw.last() == Some(&b'\n') { "" } else { "\n" };
             let data = serde_json::to_value(region).map_err(|e| CoreError::Encoding {
                 what: "torn tail",

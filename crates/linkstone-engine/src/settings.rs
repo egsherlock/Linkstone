@@ -68,10 +68,10 @@ impl SettingsGroup {
 }
 
 // The group lists: every name `docs/COPY-OPTIONS.md` section 2 names for a group, and the
-// Forever-only names it sorts. Where the document only describes names it does not spell
-// out ("the three encounterTimeline* options", "the two toast options", "the two
-// professions options", the full "UnitName*" set), they are left out until they are taken
-// from a fresh measurement: a name missing from a list is never copied, the safe failure.
+// Forever-only names it sorts. The names the document only describes ("the three
+// encounterTimeline* options", "the two toast options", "the two professions options", the
+// "UnitName*" set) are spelled here from the measured Retail list (2026-12-09). A name
+// missing from a list is never copied, the safe failure.
 
 const CAMERA: &[&str] = &[
     "cameraDistanceMaxZoomFactor",
@@ -98,6 +98,15 @@ const NAMEPLATES: &[&str] = &[
     "nameplateStackingTypes",
     "nameplateEnemyPlayerAuraDisplay",
     "nameplateShowOffscreen",
+    "nameplateTargetRadialPosition",
+    "nameplateUseClassColorForFriendlyPlayerUnitNames",
+    "UnitNameFriendlySpecialNPCName",
+    "UnitNameGuildTitle",
+    // Spelled this way in the game.
+    "UnitNameHostleNPC",
+    "UnitNameInteractiveNPC",
+    "UnitNameNPC",
+    "UnitNameOwn",
     // Forever.
     "nameplateShowEnemies",
 ];
@@ -110,6 +119,8 @@ const CHAT_OPTIONS: &[&str] = &[
     "chatBubblesParty",
     "wholeChatWindowClickable",
     "profanityFilter",
+    "showToastFriendRequest",
+    "showToastWindow",
 ];
 
 const GAMEPLAY_OPTIONS: &[&str] = &[
@@ -124,13 +135,19 @@ const GAMEPLAY_OPTIONS: &[&str] = &[
     "spellActivationOverlayOpacity",
     "Outline",
     "ShowQuestUnitCircles",
-    // Interface behaviour (never AllowDangerousScripts).
+    "encounterTimelineEnabled",
+    "encounterTimelineIconographyHiddenMask",
+    "encounterTimelineShowSequenceCount",
+    // Interface behaviour (never AllowDangerousScripts; never
+    // professionsOrderRecipientDropdown, a last-selected value).
     "statusTextDisplay",
     "xpBarText",
     "tooltipShowAuraSpellIDs",
     "timeMgrUseLocalTime",
     "timeMgrUseMilitaryTime",
     "spellBookMinimize",
+    "professionsAllocateBestQualityReagents",
+    "professionsAllocateBestQualityReagentsCustomer",
     // Accessibility.
     "ShakeStrengthCamera",
     "ShakeStrengthUI",

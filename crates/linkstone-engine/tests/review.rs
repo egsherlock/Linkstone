@@ -3,7 +3,6 @@
 //!
 //! `cargo test -p linkstone-engine` runs them all except the large-fixture measurement
 //! (L-4), which runs with `LINKSTONE_EXHAUSTIVE=1`.
-#![cfg(windows)]
 
 mod common;
 
@@ -1088,7 +1087,16 @@ fn l3_a_stale_plan_on_a_new_install_creates_nothing() {
 fn l5_a_case_sensitive_account_folder_is_left_alone() {
     let fx = three();
     let dir = fx.v.accounts_dir().join("100#2");
-    if linkstone_testkit::raw::set_case_sensitive(&dir).is_err() {
+    // Windows can switch the real flag on where this PC allows it; elsewhere a volume
+    // probe says the folder is case-sensitive.
+    #[cfg(windows)]
+    let real = linkstone_testkit::raw::set_case_sensitive(&dir).is_ok();
+    #[cfg(not(windows))]
+    let real = {
+        let _ = &dir;
+        false
+    };
+    if !real {
         eprintln!("per-folder case sensitivity is not available here; checked with a fake");
         // Fall back to a volume probe that says so for that folder.
         struct CaseVol(PathBuf);
@@ -1113,6 +1121,13 @@ fn l5_a_case_sensitive_account_folder_is_left_alone() {
         let d2 = fx2.v.accounts_dir().join("100#2");
         fx2.platform.volumes = Arc::new(CaseVol(d2));
         let p = fx2.plan(&link());
+        if cfg!(target_os = "linux") {
+            // Linux file systems are case-sensitive throughout: the rule is not applied
+            // there (plan.rs, L-5), so the account is linked like any other.
+            assert!(!p.accounts[1].notes.contains(&Note::CaseSensitiveFolder));
+            assert!(!matches!(p.accounts[1].change, Change::NotIncluded { .. }));
+            return;
+        }
         assert!(matches!(p.accounts[1].change, Change::NotIncluded { .. }));
         assert!(p.accounts[1].notes.contains(&Note::CaseSensitiveFolder));
         return;
@@ -1167,6 +1182,10 @@ fn departure_7_a_folder_other_accounts_use_says_so() {
     );
 }
 
+/// Windows only: a deny-delete security descriptor, and a file held open blocking a
+/// rename, exist only there. Unix counterpart: `unix.rs`,
+/// `a_folder_without_write_permission_is_no_permission`.
+#[cfg(windows)]
 #[test]
 fn departure_10_no_permission_is_told_apart_from_in_use() {
     let fx = three();
@@ -1492,7 +1511,28 @@ fn section_4_notes_newer_characters_folder_target_and_missing_backup_file() {
     );
 }
 
+/// Unix counterpart of departure 10: a folder this user may not write gives "no
+/// permission", told apart from "in use" (which open files never cause on Unix).
+#[cfg(unix)]
+#[test]
+fn departure_10_no_permission_on_unix() {
+    if linkstone_testkit::portable::is_root() {
+        eprintln!("running as root: permissions are not enforced; not run");
+        return;
+    }
+    let fx = three();
+    let acct = fx.v.accounts_dir().join("100#2");
+    let denied = linkstone_testkit::portable::DeniedWrites::new(fx.install.guard(), &acct);
+    let r = fx.run(&link().with_share(no_copies()));
+    drop(denied);
+    assert_eq!(r.failed.len(), 1, "{r:?}");
+    assert_eq!(r.failed[0].cause, Some(InUseCause::NoPermission), "{r:?}");
+    assert_eq!(r.failed[0].code, ErrorCode::AccessDenied);
+    assert!(r.failed[0].rolled_back);
+}
+
 /// Peak working set of this test process, in MB.
+#[cfg(windows)]
 fn peak_mb() -> f64 {
     use windows_sys::Win32::System::ProcessStatus::{
         K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
@@ -1504,6 +1544,23 @@ fn peak_mb() -> f64 {
         c.cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
         K32GetProcessMemoryInfo(GetCurrentProcess(), &mut c, c.cb);
         c.PeakWorkingSetSize as f64 / 1_000_000.0
+    }
+}
+
+/// Peak resident size of this test process, in MB (getrusage: kilobytes on Linux,
+/// bytes on macOS).
+#[cfg(unix)]
+fn peak_mb() -> f64 {
+    // SAFETY: a zeroed rusage for the current process.
+    let max = unsafe {
+        let mut u: libc::rusage = std::mem::zeroed();
+        libc::getrusage(libc::RUSAGE_SELF, &mut u);
+        u.ru_maxrss as f64
+    };
+    if cfg!(target_os = "macos") {
+        max / 1_000_000.0
+    } else {
+        max * 1024.0 / 1_000_000.0
     }
 }
 

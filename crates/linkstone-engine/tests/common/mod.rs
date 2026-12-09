@@ -82,6 +82,19 @@ impl Fx {
         Self::with_main(build, Some(0))
     }
 
+    /// As [`Fx::new`], with the fault platform given (for example one without an
+    /// exclusive rename on Unix).
+    pub fn new_on(build: impl FnOnce(&Version) -> Vec<OsString>, faulty: FaultyPlatform) -> Self {
+        let mut fx = Self::with_main(build, Some(0));
+        let faulty = Arc::new(faulty);
+        faulty.count_only(ops::MUTATING);
+        let mut platform = faulty.platform();
+        platform.processes = Arc::new(linkstone_testkit::FakeProcesses::new());
+        fx.faulty = faulty;
+        fx.platform = platform;
+        fx
+    }
+
     pub fn with_main(build: impl FnOnce(&Version) -> Vec<OsString>, main: Option<usize>) -> Self {
         let install = FakeInstall::new();
         let v = install.version("_retail_", "wow", "Wow.exe");

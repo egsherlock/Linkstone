@@ -283,7 +283,7 @@ fn read_link_list(
     point_dir: &Path,
     id: &RestorePointId,
 ) -> Result<LinkListRead, CoreError> {
-    let bytes = match fs.read_file(&point_dir.join(LINKS_FILE)) {
+    let bytes = match fs.read_own_file(&point_dir.join(LINKS_FILE)) {
         Ok(b) => b,
         Err(e) if e.kind == PlatformErrorKind::NotFound => return Ok(LinkListRead::Absent),
         Err(e) => return Err(e.into()),
@@ -629,7 +629,7 @@ impl Store {
             Err(e) if e.kind == PlatformErrorKind::NotFound => return Ok(Check::Missing),
             Err(e) => return Err(e.into()),
         }
-        let bytes = match fs.read_file(&path.join(MANIFEST_FILE)) {
+        let bytes = match fs.read_own_file(&path.join(MANIFEST_FILE)) {
             Ok(b) => b,
             Err(e) if e.kind == PlatformErrorKind::NotFound => {
                 return Ok(Check::ManifestDamaged {

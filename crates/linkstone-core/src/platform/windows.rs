@@ -1028,6 +1028,40 @@ impl VolumeProbe for WindowsPlatform {
 // ---------------------------------------------------------------------------------------
 // Fs
 
+/// N3-8: one of Linkstone's own files (lock, journal, manifests) is a link.
+fn own_file_is_link(op: &'static str, path: &Path) -> PlatformError {
+    PlatformError::new(
+        op,
+        Some(path),
+        PlatformErrorKind::ComponentIsLink {
+            at: path.to_path_buf(),
+        },
+        None,
+    )
+}
+
+/// Open one of Linkstone's own files on the name itself (OPEN_REPARSE_POINT), refusing a
+/// link or other reparse point there (N3-8): std's open would follow a file symbolic link
+/// and read, append to or create the file it points at.
+fn open_own(
+    op: &'static str,
+    path: &Path,
+    opts: &mut OpenOptions,
+) -> Result<std::fs::File, PlatformError> {
+    let v = verbatim_path(path)?;
+    let f = opts
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(&v)
+        .map_err(|e| PlatformError::from_io(op, path, &e))?;
+    let md = f
+        .metadata()
+        .map_err(|e| PlatformError::from_io(op, path, &e))?;
+    if md.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(own_file_is_link(op, path));
+    }
+    Ok(f)
+}
+
 /// Open a plain file for reading without following a link at its last component; a
 /// link, other reparse point or folder is refused.
 fn open_plain_file(op: &'static str, path: &Path) -> Result<std::fs::File, PlatformError> {
@@ -1128,12 +1162,8 @@ impl Fs for WindowsPlatform {
 
     fn append_sync(&self, path: &Path, bytes: &[u8]) -> Result<(), PlatformError> {
         const OP: &str = "append_sync";
-        let v = verbatim_path(path)?;
-        let mut f = OpenOptions::new()
-            .append(true)
-            .create(true)
-            .open(&v)
-            .map_err(|e| PlatformError::from_io(OP, path, &e))?;
+        // N3-8: a journal that is a link is refused, never appended through.
+        let mut f = open_own(OP, path, OpenOptions::new().append(true).create(true))?;
         f.write_all(bytes)
             .map_err(|e| PlatformError::from_io(OP, path, &e))?;
         // FlushFileBuffers before the action the record describes (I-4).
@@ -1154,6 +1184,16 @@ impl Fs for WindowsPlatform {
     fn read_file(&self, path: &Path) -> Result<Vec<u8>, PlatformError> {
         let v = verbatim_path(path)?;
         std::fs::read(&v).map_err(|e| PlatformError::from_io("read_file", path, &e))
+    }
+
+    fn read_own_file(&self, path: &Path) -> Result<Vec<u8>, PlatformError> {
+        use std::io::Read;
+        const OP: &str = "read_own_file";
+        let mut f = open_own(OP, path, OpenOptions::new().read(true))?;
+        let mut out = Vec::new();
+        f.read_to_end(&mut out)
+            .map_err(|e| PlatformError::from_io(OP, path, &e))?;
+        Ok(out)
     }
 
     fn read_dir(&self, path: &Path) -> Result<Vec<DirEntry>, PlatformError> {
@@ -1261,15 +1301,17 @@ impl Fs for WindowsPlatform {
 
     fn try_lock(&self, path: &Path) -> Result<FileLock, PlatformError> {
         const OP: &str = "try_lock";
-        let v = verbatim_path(path)?;
-        let f = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .share_mode(0)
-            .open(&v)
-            .map_err(|e| PlatformError::from_io(OP, path, &e))?;
+        // N3-8: a lock file that is a link is refused, never followed or created through.
+        let f = open_own(
+            OP,
+            path,
+            OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .share_mode(0),
+        )?;
         match f.try_lock() {
             Ok(()) => Ok(FileLock::from_file(f)),
             Err(std::fs::TryLockError::WouldBlock) => Err(PlatformError::new(
@@ -1308,9 +1350,16 @@ impl Fs for WindowsPlatform {
         const OP: &str = "lock_held";
         const GENERIC_READ: u32 = 0x8000_0000;
         let wz = verbatim_z(OP, path)?;
-        // OPEN_EXISTING: an absent lock file is never created here.
-        match open_raw(&wz, GENERIC_READ, 0) {
-            Ok(_) => Ok(false),
+        // OPEN_EXISTING: an absent lock file is never created here. The name itself is
+        // opened (OPEN_REPARSE_POINT): a link there is refused, never followed (N3-8).
+        match open_raw(&wz, GENERIC_READ, FILE_FLAG_OPEN_REPARSE_POINT) {
+            Ok(h) => {
+                let attrs = basic_info(&h).map_err(|c| err(OP, path, c))?.FileAttributes;
+                if attrs & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                    return Err(own_file_is_link(OP, path));
+                }
+                Ok(false)
+            }
             Err(2 | 3) => Ok(false),
             Err(32 | 33) => Ok(true),
             Err(c) => Err(err(OP, path, c)),

@@ -86,6 +86,13 @@ pub(crate) fn describe(
             let at = path.join(&e.rel);
             match e.kind {
                 EntryKind::Directory => {}
+                // Finder's .DS_Store (macOS) is not settings: never counted or hashed,
+                // so Finder opening a folder cannot make a backup look partly missing or
+                // a plan look stale. It still moves with its folder.
+                EntryKind::File
+                    if e.rel
+                        .file_name()
+                        .is_some_and(linkstone_core::platform::is_system_litter) => {}
                 EntryKind::File => add_file(EncodedPath::from(e.rel), &at)?,
                 EntryKind::Link => match links.inspect(&at)? {
                     Node::DirLink(l) => inside.push(Inside {

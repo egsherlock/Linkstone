@@ -11,7 +11,6 @@
 //! - `LINKSTONE_EXHAUSTIVE=1 cargo test -p linkstone-engine`: every crash point in both
 //!   forms, crashes inside recovery at every one of its calls for 16 exec points spread
 //!   over each run, and every failure at every call (CI runs this; about 15 minutes).
-#![cfg(windows)]
 
 mod common;
 
@@ -19,7 +18,7 @@ use std::ffi::OsString;
 
 use common::*;
 use linkstone_core::model::ShareSet;
-use linkstone_core::platform::{LinkOps, Native, Node, PlatformErrorKind};
+use linkstone_core::platform::{LinkOps, Native, Node};
 use linkstone_engine::{
     Answers, EngineError, ExecReport, NullSink, Request, RequestKind, Winner, exec, recover,
 };
@@ -202,8 +201,8 @@ fn fail_every_call(s: &Scenario) {
     let faults = [
         Fault::access_denied(),
         Fault::disk_full(),
-        Fault::Fail(PlatformErrorKind::SharingViolation, Some(32)),
-        Fault::Fail(PlatformErrorKind::AlreadyExists, Some(183)),
+        Fault::sharing_violation(),
+        Fault::already_exists(),
     ];
     for k in points(b.n, 6) {
         for fault in &faults {
@@ -242,16 +241,18 @@ fn fail_every_call(s: &Scenario) {
 // ---------------------------------------------------------------------------------------
 // Scenarios
 
+fn link_accounts(v: &linkstone_testkit::Version) -> Vec<OsString> {
+    let m = v.add_account("100#1");
+    m.write("macros-cache.txt", b"main macros\n");
+    v.add_account("100#2");
+    v.add_account_without_settings("100#3");
+    v.broken_link_account("100#4");
+    v.old_tool_shared_account("100#5", &m, "20240101");
+    names(&["100#1", "100#2", "100#3", "100#4", "100#5"])
+}
+
 fn sc_link() -> (Fx, Request) {
-    let fx = Fx::new(|v| {
-        let m = v.add_account("100#1");
-        m.write("macros-cache.txt", b"main macros\n");
-        v.add_account("100#2");
-        v.add_account_without_settings("100#3");
-        v.broken_link_account("100#4");
-        v.old_tool_shared_account("100#5", &m, "20240101");
-        names(&["100#1", "100#2", "100#3", "100#4", "100#5"])
-    });
+    let fx = Fx::new(link_accounts);
     inner_link(&fx, 1);
     (fx, Request::new(RequestKind::Link).with_share(binds_only()))
 }
@@ -362,14 +363,16 @@ fn sc_update_settings() -> (Fx, Request) {
     )
 }
 
+fn change_main_accounts(v: &linkstone_testkit::Version) -> Vec<OsString> {
+    let m = v.add_account("100#1");
+    v.shared_account("100#2", &m);
+    v.shared_account("100#3", &m);
+    v.add_account("100#4");
+    names(&["100#1", "100#2", "100#3", "100#4"])
+}
+
 fn sc_change_main_current() -> (Fx, Request) {
-    let fx = Fx::new(|v| {
-        let m = v.add_account("100#1");
-        v.shared_account("100#2", &m);
-        v.shared_account("100#3", &m);
-        v.add_account("100#4");
-        names(&["100#1", "100#2", "100#3", "100#4"])
-    });
+    let fx = Fx::new(change_main_accounts);
     let nm = fx.acct(1);
     (fx, Request::new(RequestKind::ChangeMain { new_main: nm }))
 }
@@ -597,3 +600,64 @@ suite!(
     fail_change_main_chain,
     "change main, chain"
 );
+
+// ---------------------------------------------------------------------------------------
+// Unix: the same runs on a volume without an exclusive rename. Every move takes the
+// core's fallback (hard link and unlink for files and links, check then rename for
+// folders); every crash and failure point must still leave each account whole.
+
+#[cfg(unix)]
+fn sc_link_no_exclusive_rename() -> (Fx, Request) {
+    let fx = Fx::new_on(
+        link_accounts,
+        linkstone_testkit::FaultyPlatform::native_without_exclusive_rename(),
+    );
+    inner_link(&fx, 1);
+    (fx, Request::new(RequestKind::Link).with_share(binds_only()))
+}
+
+#[cfg(unix)]
+fn sc_change_main_no_exclusive_rename() -> (Fx, Request) {
+    let fx = Fx::new_on(
+        change_main_accounts,
+        linkstone_testkit::FaultyPlatform::native_without_exclusive_rename(),
+    );
+    let nm = fx.acct(1);
+    (fx, Request::new(RequestKind::ChangeMain { new_main: nm }))
+}
+
+#[cfg(unix)]
+const NO_EXCLUSIVE_RENAME: &[Scenario] = &[
+    Scenario {
+        name: "link, no exclusive rename",
+        build: sc_link_no_exclusive_rename,
+        all_or_nothing: false,
+    },
+    Scenario {
+        name: "change main, no exclusive rename",
+        build: sc_change_main_no_exclusive_rename,
+        all_or_nothing: true,
+    },
+];
+
+#[cfg(unix)]
+#[test]
+fn crash_and_fail_every_call_without_exclusive_rename() {
+    for s in NO_EXCLUSIVE_RENAME {
+        let n = crash_every_call(s);
+        eprintln!("crash points for {}: {n} calls x 2 forms", s.name);
+        fail_every_call(s);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn crash_in_recovery_without_exclusive_rename() {
+    for s in NO_EXCLUSIVE_RENAME {
+        let (n, total) = crash_during_recovery(s);
+        eprintln!(
+            "recovery crash points for {}: {total} (exec calls {n})",
+            s.name
+        );
+    }
+}

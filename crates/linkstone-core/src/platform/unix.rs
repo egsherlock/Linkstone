@@ -334,7 +334,16 @@ impl LinkOps for UnixPlatform {
         }
         // A locked link (uchg set with `chflags -h`) refuses unlink with EPERM: clear the
         // flag on the link object only, as PM-03 does for a read-only junction.
-        let cleared_read_only = clear_link_lock(OP, link, &st)?;
+        let cleared_read_only = clear_link_lock(OP, link, &dir, &cname, &st)?;
+        // N3-9: the name must still be this same symlink object (device and inode)
+        // immediately before the unlink; a file or folder renamed onto the name meanwhile
+        // is refused. A window remains between this check and `unlinkat`: Unix has no call
+        // that removes a name only if it still refers to a given inode, so a concurrent
+        // writer in the account folder could still swap the entry in that instant.
+        let again = dir.lstat(OP, link, &cname)?;
+        if !is_link_mode(again.st_mode) || again.st_dev != st.st_dev || again.st_ino != st.st_ino {
+            return Err(refuse(PlatformErrorKind::NotALink));
+        }
         // SAFETY: valid fd and NUL-terminated name; flag 0 removes a non-directory entry,
         // and unlink never follows a symlink.
         if unsafe { libc::unlinkat(dir.fd(), cname.as_ptr(), 0) } != 0 {
@@ -381,10 +390,19 @@ impl LinkOps for UnixPlatform {
     }
 }
 
-/// Clear the user-immutable flag on a link object (macOS `lchflags(2)`); true if it was
-/// set. A system flag cannot be cleared by a user: refused as access denied.
+/// Clear the user-immutable flag on a link object; true if it was set. A system flag
+/// cannot be cleared by a user: refused as access denied. N3-9: the link itself is opened
+/// (macOS `O_SYMLINK`, open(2)) relative to the pinned folder, confirmed by device and
+/// inode to be the object that was checked, and changed through that descriptor
+/// (`fchflags`, chflags(2)), so a swap of the name cannot redirect it.
 #[cfg(target_os = "macos")]
-fn clear_link_lock(op: &'static str, link: &Path, st: &libc::stat) -> Result<bool, PlatformError> {
+fn clear_link_lock(
+    op: &'static str,
+    link: &Path,
+    dir: &DirFd,
+    name: &CString,
+    st: &libc::stat,
+) -> Result<bool, PlatformError> {
     let flags = st.st_flags;
     if flags & (SF_IMMUTABLE | SF_APPEND | SF_RESTRICTED) != 0 {
         return Err(PlatformError::new(
@@ -397,21 +415,73 @@ fn clear_link_lock(op: &'static str, link: &Path, st: &libc::stat) -> Result<boo
     if flags & (UF_IMMUTABLE | UF_APPEND) == 0 {
         return Ok(false);
     }
-    let c = cstr(op, link)?;
-    // SAFETY: NUL-terminated path; lchflags acts on the link itself (chflags(2)).
-    if unsafe { libc::lchflags(c.as_ptr(), flags & !(UF_IMMUTABLE | UF_APPEND)) } != 0 {
+    // SAFETY: valid folder fd and NUL-terminated name; O_SYMLINK opens the link itself.
+    let fd = unsafe {
+        libc::openat(
+            dir.fd(),
+            name.as_ptr(),
+            libc::O_RDONLY | libc::O_SYMLINK | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        return Err(last_err(op, link));
+    }
+    // SAFETY: `fd` was just opened and is owned here.
+    let file = unsafe { <std::fs::File as std::os::fd::FromRawFd>::from_raw_fd(fd) };
+    let md = file.metadata().map_err(|e| io_err(op, link, &e))?;
+    if md.dev() != st.st_dev as u64 || md.ino() != st.st_ino || !md.file_type().is_symlink() {
+        return Err(PlatformError::new(
+            op,
+            Some(link),
+            PlatformErrorKind::NotALink,
+            None,
+        ));
+    }
+    // SAFETY: valid descriptor of the verified link.
+    if unsafe { libc::fchflags(file.as_raw_fd(), flags & !(UF_IMMUTABLE | UF_APPEND)) } != 0 {
         return Err(last_err(op, link));
     }
     Ok(true)
 }
 
+/// Linux links carry no flags that block their removal.
 #[cfg(not(target_os = "macos"))]
 fn clear_link_lock(
     _op: &'static str,
     _link: &Path,
+    _dir: &DirFd,
+    _name: &CString,
     _st: &libc::stat,
 ) -> Result<bool, PlatformError> {
     Ok(false)
+}
+
+/// Open one of Linkstone's own files (lock, journal, manifests, temp files) without ever
+/// following a link at its name (N3-8): `O_NOFOLLOW` refuses one with ELOOP, reported as
+/// [`PlatformErrorKind::ComponentIsLink`] (the engine's look-only "moved by another
+/// tool"), and `O_CLOEXEC` keeps the descriptor out of any child process.
+fn open_own(
+    op: &'static str,
+    path: &Path,
+    opts: &mut OpenOptions,
+) -> Result<std::fs::File, PlatformError> {
+    use std::os::unix::fs::OpenOptionsExt;
+    super::require_plain_absolute(op, path)?;
+    let f = opts
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(path)
+        .map_err(|e| match e.raw_os_error() {
+            Some(libc::ELOOP) => PlatformError::new(
+                op,
+                Some(path),
+                PlatformErrorKind::ComponentIsLink {
+                    at: path.to_path_buf(),
+                },
+                Some(libc::ELOOP),
+            ),
+            _ => io_err(op, path, &e),
+        })?;
+    Ok(f)
 }
 
 // ---------------------------------------------------------------------------------------
@@ -696,7 +766,27 @@ fn rename_exclusive(from: &Path, to: &Path) -> Result<(), PlatformError> {
     }
 }
 
-/// For file systems without an exclusive rename. Never loses data:
+/// [`Fs::move_exclusive`] as it behaves on a volume without an exclusive rename: the
+/// fallback below, then the folders flushed. Public so tests can run whole operations
+/// through it on volumes that do support the real call.
+pub fn move_exclusive_fallback(from: &Path, to: &Path) -> Result<(), PlatformError> {
+    const OP: &str = "move_exclusive";
+    super::require_plain_absolute(OP, from)?;
+    super::require_plain_absolute(OP, to)?;
+    rename_exclusive_fallback(from, to, &cstr(OP, from)?, &cstr(OP, to)?)?;
+    fsync_dir(parent_of(OP, to)?)?;
+    let from_parent = parent_of(OP, from)?;
+    if from_parent != parent_of(OP, to)? {
+        fsync_dir(from_parent)?;
+    }
+    Ok(())
+}
+
+/// For file systems without an exclusive rename. Never loses data. Residual risk (N3-9):
+/// interrupted between `linkat` and `unlink`, a file or link has two names, so a restore
+/// point could share it with the live folder; the engine's recovery sees the same object
+/// at both names of a recorded move and removes the destination name by identity. No
+/// call makes the two steps one on such a volume.
 /// - a file or a symlink: `linkat` makes the new name, which fails atomically if it
 ///   exists, then the old name is unlinked (both names briefly point at the same object);
 /// - a folder: the destination is checked absent, then `rename(2)`. If something appears
@@ -850,12 +940,9 @@ impl Fs for UnixPlatform {
 
     fn write_new_file(&self, path: &Path, bytes: &[u8]) -> Result<FileIdentity, PlatformError> {
         const OP: &str = "write_new_file";
-        super::require_plain_absolute(OP, path)?;
-        let mut f = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(path)
-            .map_err(|e| io_err(OP, path, &e))?;
+        // Exclusive creation (O_EXCL) never follows a link at the name; it fails with
+        // EEXIST (already exists).
+        let mut f = open_own(OP, path, OpenOptions::new().write(true).create_new(true))?;
         f.write_all(bytes).map_err(|e| io_err(OP, path, &e))?;
         full_sync(OP, path, &f)?;
         let md = f.metadata().map_err(|e| io_err(OP, path, &e))?;
@@ -865,13 +952,9 @@ impl Fs for UnixPlatform {
 
     fn append_sync(&self, path: &Path, bytes: &[u8]) -> Result<(), PlatformError> {
         const OP: &str = "append_sync";
-        super::require_plain_absolute(OP, path)?;
-        let existed = path.exists();
-        let mut f = OpenOptions::new()
-            .append(true)
-            .create(true)
-            .open(path)
-            .map_err(|e| io_err(OP, path, &e))?;
+        let existed = std::fs::symlink_metadata(path).is_ok();
+        // N3-8: a journal that is a link is refused, never appended through.
+        let mut f = open_own(OP, path, OpenOptions::new().append(true).create(true))?;
         f.write_all(bytes).map_err(|e| io_err(OP, path, &e))?;
         full_sync(OP, path, &f)?;
         if !existed {
@@ -889,6 +972,15 @@ impl Fs for UnixPlatform {
 
     fn read_file(&self, path: &Path) -> Result<Vec<u8>, PlatformError> {
         std::fs::read(path).map_err(|e| io_err("read_file", path, &e))
+    }
+
+    fn read_own_file(&self, path: &Path) -> Result<Vec<u8>, PlatformError> {
+        use std::io::Read;
+        const OP: &str = "read_own_file";
+        let mut f = open_own(OP, path, OpenOptions::new().read(true))?;
+        let mut out = Vec::new();
+        f.read_to_end(&mut out).map_err(|e| io_err(OP, path, &e))?;
+        Ok(out)
     }
 
     fn read_dir(&self, path: &Path) -> Result<Vec<DirEntry>, PlatformError> {
@@ -939,10 +1031,42 @@ impl Fs for UnixPlatform {
     /// Clears the owner's write bit and, on macOS, the user-immutable ("Locked") flag
     /// (chflags(2)), on the object itself. A system flag (schg, SIP) cannot be cleared by
     /// a user and is refused as access denied (CP-08: only after the user said "Replace
-    /// it").
+    /// it"). N3-9: the object is opened without following a link, confirmed by device and
+    /// inode to be `expected`, and changed through that descriptor (`fchflags`, `fchmod`),
+    /// so a swap of the name cannot redirect the change. A link carries no mode that
+    /// matters; on macOS its flags are changed through an `O_SYMLINK` descriptor.
     fn clear_read_only(&self, path: &Path, expected: FileIdentity) -> Result<bool, PlatformError> {
+        use std::os::unix::fs::OpenOptionsExt;
         const OP: &str = "clear_read_only";
-        let md = checked_md(OP, path, expected)?;
+        let first = checked_md(OP, path, expected)?;
+        let is_link = first.file_type().is_symlink();
+        #[cfg(target_os = "macos")]
+        let follow_flag = if is_link {
+            libc::O_SYMLINK
+        } else {
+            libc::O_NOFOLLOW
+        };
+        #[cfg(not(target_os = "macos"))]
+        let follow_flag = {
+            if is_link {
+                return Ok(false);
+            }
+            libc::O_NOFOLLOW
+        };
+        let f = OpenOptions::new()
+            .read(true)
+            .custom_flags(follow_flag | libc::O_CLOEXEC)
+            .open(path)
+            .map_err(|e| io_err(OP, path, &e))?;
+        let md = f.metadata().map_err(|e| io_err(OP, path, &e))?;
+        if ident(&md) != expected {
+            return Err(PlatformError::new(
+                OP,
+                Some(path),
+                PlatformErrorKind::IdentityMismatch { found: ident(&md) },
+                None,
+            ));
+        }
         let mut changed = false;
         #[cfg(target_os = "macos")]
         {
@@ -956,18 +1080,20 @@ impl Fs for UnixPlatform {
                 ));
             }
             if flags & (UF_IMMUTABLE | UF_APPEND) != 0 {
-                let c = cstr(OP, path)?;
-                // SAFETY: NUL-terminated; lchflags never follows a link.
-                if unsafe { libc::lchflags(c.as_ptr(), flags & !(UF_IMMUTABLE | UF_APPEND)) } != 0 {
+                // SAFETY: valid descriptor of the verified object.
+                if unsafe { libc::fchflags(f.as_raw_fd(), flags & !(UF_IMMUTABLE | UF_APPEND)) }
+                    != 0
+                {
                     return Err(last_err(OP, path));
                 }
                 changed = true;
             }
         }
         let mode = md.permissions().mode();
-        if mode & 0o200 == 0 && !md.file_type().is_symlink() {
-            let perms = std::fs::Permissions::from_mode(mode | 0o200);
-            std::fs::set_permissions(path, perms).map_err(|e| io_err(OP, path, &e))?;
+        if mode & 0o200 == 0 && !is_link {
+            // File::set_permissions is fchmod(2) on this descriptor.
+            f.set_permissions(std::fs::Permissions::from_mode(mode | 0o200))
+                .map_err(|e| io_err(OP, path, &e))?;
             changed = true;
         }
         Ok(changed)
@@ -1018,13 +1144,16 @@ impl Fs for UnixPlatform {
     /// local only, which is one reason network folders are refused.
     fn try_lock(&self, path: &Path) -> Result<FileLock, PlatformError> {
         const OP: &str = "try_lock";
-        let f = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(path)
-            .map_err(|e| io_err(OP, path, &e))?;
+        // N3-8: a lock file that is a link is refused, never followed or created through.
+        let f = open_own(
+            OP,
+            path,
+            OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false),
+        )?;
         match f.try_lock() {
             Ok(()) => Ok(FileLock::from_file(f)),
             Err(std::fs::TryLockError::WouldBlock) => Err(PlatformError::new(
@@ -1048,13 +1177,8 @@ impl Fs for UnixPlatform {
     /// which Linkstone does not).
     fn copy_file_fresh(&self, from: &Path, to: &Path) -> Result<CopiedFile, PlatformError> {
         const OP: &str = "copy_file_fresh";
-        super::require_plain_absolute(OP, to)?;
         let src = open_plain_file(OP, from)?;
-        let mut dst = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(to)
-            .map_err(|e| io_err(OP, to, &e))?;
+        let mut dst = open_own(OP, to, OpenOptions::new().write(true).create_new(true))?;
         let digest = super::stream(OP, from, src, Some(&mut dst))?;
         full_sync(OP, to, &dst)?;
         let md = dst.metadata().map_err(|e| io_err(OP, to, &e))?;
@@ -1067,11 +1191,12 @@ impl Fs for UnixPlatform {
 
     fn lock_held(&self, path: &Path) -> Result<bool, PlatformError> {
         const OP: &str = "lock_held";
-        // Read-only and without `create`: an absent lock file is never created here.
-        let f = match OpenOptions::new().read(true).open(path) {
+        // Read-only and without `create`: an absent lock file is never created here. A
+        // link is refused (N3-8).
+        let f = match open_own(OP, path, OpenOptions::new().read(true)) {
             Ok(f) => f,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-            Err(e) => return Err(io_err(OP, path, &e)),
+            Err(e) if e.kind == PlatformErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(e),
         };
         // flock cannot be queried: take a shared lock and let it go at once (see the
         // trait's doc for the instant in which another taker is refused).

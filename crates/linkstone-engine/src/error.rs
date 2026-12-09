@@ -26,6 +26,15 @@ pub enum InUseCause {
     NoPermission,
     /// The cause could not be told.
     Unknown,
+    /// macOS: the item or the folder it is in is Locked (Finder's Locked flag, `uchg`);
+    /// its owner can unlock it.
+    Locked,
+    /// macOS: a flag only an administrator can clear (`schg`), or System Integrity
+    /// Protection.
+    SystemProtected,
+    /// macOS privacy protection refused access (System Settings, Privacy & Security,
+    /// Files and Folders).
+    PrivacyProtected,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -92,9 +101,13 @@ impl EngineError {
                 ErrorCode::MovedByAnotherTool
             }
             EngineError::InUse {
-                cause: InUseCause::NoPermission,
+                cause: InUseCause::NoPermission | InUseCause::Locked | InUseCause::SystemProtected,
                 ..
             } => ErrorCode::AccessDenied,
+            EngineError::InUse {
+                cause: InUseCause::PrivacyProtected,
+                ..
+            } => ErrorCode::RansomwareProtection,
             EngineError::InUse { .. } => ErrorCode::FileInUse,
             EngineError::StalePlan { .. }
             | EngineError::NotApplicable { .. }

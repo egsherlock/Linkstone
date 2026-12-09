@@ -1,9 +1,10 @@
 //! Every request kind on the test kit's fixture situations, run cleanly, with
 //! `Snapshot` checks: nothing lost, the main untouched, each account as it was or
 //! correctly done. FAILURE-MODES test list items 4, 5, 6, 7, 8, 17, 20, 22, 24.
-#![cfg(windows)]
 
 mod common;
+
+use linkstone_testkit::portable::set_read_only;
 
 use std::ffi::OsString;
 
@@ -355,10 +356,16 @@ fn chain_is_repointed_directly() {
     fx.exec(&p);
     let n = Native::default();
     match n.inspect(&fx.p(1)).unwrap() {
-        Node::DirLink(l) => assert!(
+        // Windows stores the main's final path; Unix stores the text relative to the
+        // account's own folder (MAC.md 3), which must lead straight to the main.
+        Node::DirLink(l) if cfg!(windows) => assert!(
             l.stored_target
                 .to_string_lossy()
                 .ends_with("100#1\\SavedVariables")
+        ),
+        Node::DirLink(l) => assert_eq!(
+            std::path::Path::new(&l.stored_target),
+            std::path::Path::new("../100#1/SavedVariables")
         ),
         _ => panic!(),
     }
@@ -428,14 +435,18 @@ fn read_only_and_hidden_targets_and_a_read_only_source() {
         names(&["100#1", "100#2", "100#3"])
     });
     let n = Native::default();
+    // Read-only the way each OS does it: the attribute on Windows, the Locked flag on
+    // macOS, no write bits on Linux.
+    let g = fx.install.guard();
     let ro = fx.v.account("100#2").path().join("macros-cache.txt");
-    linkstone_testkit::raw::set_read_only(&ro, true).unwrap();
+    set_read_only(g, &ro, true);
     let src = fx.v.account("100#1").path().join("bindings-cache.wtf");
-    linkstone_testkit::raw::set_read_only(&src, true).unwrap();
-    // 3's keybinds are a hard link to the main's: already the same (CP-10).
+    // 3's keybinds are a hard link to the main's: already the same (CP-10). Linked before
+    // the source is made read-only: macOS refuses a new hard link to a Locked file.
     let hl = fx.v.account("100#3").path().join("bindings-cache.wtf");
     mv(&fx, &hl, &fx.install.elsewhere().join("old-binds"));
-    std::fs::hard_link(&src, fx.install.guard().check(&hl)).unwrap();
+    std::fs::hard_link(&src, g.check(&hl)).unwrap();
+    set_read_only(g, &src, true);
     let p = fx.plan(&link());
     assert!(p.questions.contains(&Question::ReplaceReadOnly {
         account: fx.acct(1),
@@ -470,7 +481,7 @@ fn read_only_and_hidden_targets_and_a_read_only_source() {
         b"main macros\n"
     );
     assert_nothing_lost(&before, &fx.snap());
-    linkstone_testkit::raw::set_read_only(&src, false).unwrap();
+    set_read_only(fx.install.guard(), &src, false);
 }
 
 #[test]

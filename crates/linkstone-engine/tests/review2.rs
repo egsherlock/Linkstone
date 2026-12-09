@@ -1,6 +1,5 @@
 //! Tests for `docs/REVIEW-ENGINE-2.md`: N-1 (restore points never hold links), N-2 (a
 //! main where existing links do not lead), and the Lows N-3, N-4, N-5, N-6, N-7, N-8, N-10.
-#![cfg(windows)]
 
 mod common;
 
@@ -488,6 +487,15 @@ fn n6_two_accounts_naming_one_folder_by_case() {
     });
     let main_before = linkstone_testkit::Snapshot::take(&fx.p(0));
     let p = fx.plan(&link());
+    if !fx.v.accounts_dir().join("mainacct").exists() {
+        // A case-sensitive volume (Linux; a case-sensitive APFS volume): "mainacct" is
+        // simply not there, so it is not included, and the main is still untouched.
+        assert!(matches!(p.accounts[1].change, Change::NotIncluded { .. }));
+        let r = fx.exec(&p);
+        assert_eq!(r.done, vec![fx.acct(2)]);
+        linkstone_testkit::assert_same(&main_before, &linkstone_testkit::Snapshot::take(&fx.p(0)));
+        return;
+    }
     assert!(
         p.accounts[1].notes.contains(&Note::SameFolderAsAnother),
         "{:?}",
@@ -597,4 +605,38 @@ fn n10_a_folder_of_only_the_games_files_is_labelled_honestly() {
         manifest.contains("interface files the game saved"),
         "{manifest}"
     );
+}
+
+// ---------------------------------------------------------------------------------------
+// Third review N3-13
+
+#[test]
+fn n3_13_an_inner_link_that_now_leads_into_the_game_is_asked_about() {
+    // A link inside account 2's settings led outside the game when it was taken out. By
+    // the time of bring back its target folder has been replaced by a link to the main's
+    // settings: re-creating it would make part of account 2's folder write into the main.
+    let (fx, out) = with_inner_link();
+    let r = fx.run(&link());
+    assert_eq!(r.done.len(), 1, "{r:?}");
+    mv(
+        &fx,
+        &out,
+        &fx.install.elsewhere().join("SharedAddonData-old"),
+    );
+    linkstone_testkit::tree::junction(fx.install.guard(), &out, &fx.p(0));
+    let back = Request::new(RequestKind::BringBack { from: r.op }).with_share(no_copies());
+    let p = fx.plan(&back);
+    assert!(
+        p.questions.contains(&Question::OldLinkLeadsIntoGame {
+            account: fx.acct(1)
+        }),
+        "{:?}",
+        p.questions
+    );
+    // Answered: it comes back exactly as recorded.
+    let p = fx.plan(&back.with_answers(Answers {
+        accept_changed_links: true,
+        ..Answers::default()
+    }));
+    assert!(p.can_apply(), "{:?} {:?}", p.blockers, p.questions);
 }

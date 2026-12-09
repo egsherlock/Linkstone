@@ -351,8 +351,14 @@ mod imp {
                 denial: Denial::Unknown,
             });
         };
-        let item = std::fs::symlink_metadata(path).map_err(|e| err(&e, path))?;
-        if let Some(r) = flag_reason(&item, path) {
+        // A name that does not exist yet (creating a new file was refused) is judged by
+        // its folder alone.
+        let item = match std::fs::symlink_metadata(path) {
+            Ok(md) => Some(md),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(err(&e, path)),
+        };
+        if let Some(r) = item.as_ref().and_then(|md| flag_reason(md, path)) {
             return Ok(r);
         }
         let folder = std::fs::symlink_metadata(parent).map_err(|e| err(&e, parent))?;
@@ -363,7 +369,12 @@ mod imp {
         let me = unsafe { libc::geteuid() };
         // S_ISVTX, the sticky bit (chmod(2)); its C type differs between Linux and macOS.
         let sticky = folder.mode() & 0o1000 != 0;
-        if sticky && item.uid() != me && folder.uid() != me && me != 0 {
+        if let Some(item) = &item
+            && sticky
+            && item.uid() != me
+            && folder.uid() != me
+            && me != 0
+        {
             return Ok(DenialReason::OtherOwner {
                 owner: UserId::from_uid(item.uid()),
             });

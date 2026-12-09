@@ -1,6 +1,5 @@
 //! Locks, the game, stale plans, the version fence, the journal's bad states, things in
 //! use and drive checks. FAILURE-MODES test list items 13, 14, 16, 18 (moved), 19, 23.
-#![cfg(windows)]
 
 mod common;
 
@@ -486,6 +485,9 @@ fn drive_checks() {
     );
 }
 
+/// Windows only: an open file or folder handle blocks a rename there (sharing modes,
+/// TESTED E1, E2, E16); on Unix it never does. Unix counterpart: `unix.rs`.
+#[cfg(windows)]
 #[test]
 fn a_file_held_open_inside_puts_that_account_back_and_carries_on() {
     // Test 19 (PM-01, E1): a file open inside P blocks the move with 5.
@@ -506,6 +508,9 @@ fn a_file_held_open_inside_puts_that_account_back_and_carries_on() {
     assert_eq!(fx.journal_unfinished(), 0);
 }
 
+/// Windows only: an open file or folder handle blocks a rename there (sharing modes,
+/// TESTED E1, E2, E16); on Unix it never does. Unix counterpart: `unix.rs`.
+#[cfg(windows)]
 #[test]
 fn a_subfolder_held_open_blocks_too() {
     // Test 19 (E2: a handle on a subfolder).
@@ -526,6 +531,9 @@ fn a_subfolder_held_open_blocks_too() {
     assert!(fx.is_real(1));
 }
 
+/// Windows only: an open file or folder handle blocks a rename there (sharing modes,
+/// TESTED E1, E2, E16); on Unix it never does. Unix counterpart: `unix.rs`.
+#[cfg(windows)]
 #[test]
 fn retry_succeeds_when_the_holder_lets_go_within_three_seconds() {
     // Test 19 (E16).
@@ -535,6 +543,63 @@ fn retry_succeeds_when_the_holder_lets_go_within_three_seconds() {
     let t = std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(400));
         drop(f);
+    });
+    let p = fx.plan(&link());
+    let r = exec(
+        &fx.platform,
+        &fx.input,
+        &p,
+        fx.game.as_ref(),
+        &linkstone_engine::NullSink,
+        &ExecOptions::default(),
+    )
+    .unwrap();
+    t.join().unwrap();
+    assert_eq!(r.done.len(), 2, "{r:?}");
+}
+
+/// Unix counterpart of the sharing-mode cases: open files never block a rename there; a
+/// folder this user may not write (mode 0555) does. The account is put back exactly, the
+/// next is done, and the cause is "no permission" (PM-01 permission).
+#[cfg(unix)]
+#[test]
+fn a_folder_without_write_permission_puts_that_account_back_and_carries_on() {
+    if linkstone_testkit::portable::is_root() {
+        eprintln!("running as root: permissions are not enforced; not run");
+        return;
+    }
+    let fx = two();
+    let before = fx.snap_accounts();
+    let acct = fx.v.accounts_dir().join(fx.folder(1));
+    let denied = linkstone_testkit::portable::DeniedWrites::new(fx.install.guard(), &acct);
+    let r = fx.run(&link());
+    drop(denied);
+    assert_eq!(r.done, vec![fx.acct(2)], "{r:?}");
+    assert_eq!(r.failed.len(), 1, "{r:?}");
+    assert_eq!(r.failed[0].code, ErrorCode::AccessDenied, "{r:?}");
+    assert!(r.failed[0].rolled_back);
+    assert_eq!(
+        account_part(&fx.snap_accounts(), fx.folder(1)),
+        account_part(&before, fx.folder(1))
+    );
+    assert_eq!(fx.journal_unfinished(), 0);
+}
+
+/// Unix counterpart of the retry case (E16): permission given back within the retry
+/// window lets the account through.
+#[cfg(unix)]
+#[test]
+fn retry_succeeds_when_write_permission_comes_back_within_three_seconds() {
+    if linkstone_testkit::portable::is_root() {
+        eprintln!("running as root: permissions are not enforced; not run");
+        return;
+    }
+    let fx = two();
+    let acct = fx.v.accounts_dir().join(fx.folder(1));
+    let denied = linkstone_testkit::portable::DeniedWrites::new(fx.install.guard(), &acct);
+    let t = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(400));
+        drop(denied);
     });
     let p = fx.plan(&link());
     let r = exec(

@@ -1,7 +1,6 @@
 //! Copy options by setting group (`docs/COPY-OPTIONS.md`), the guard against copying a
 //! main that looks reset (`docs/IMPROVEMENTS.md` 1.3), and what an account had before it
 //! was linked (`before_linking`), with bring back and unlinking for some accounts only.
-#![cfg(windows)]
 
 mod common;
 

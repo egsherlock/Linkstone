@@ -52,6 +52,7 @@ pub mod ops {
     pub const LOCK_HELD: &str = "lock_held";
     pub const RECREATE_DIR_LINK: &str = "recreate_dir_link";
     pub const HASH_FILE: &str = "hash_file";
+    pub const READ_OWN_FILE: &str = "read_own_file";
     pub const COPY_FILE_FRESH: &str = "copy_file_fresh";
 
     /// Operations that change the disk. Crash enumeration usually needs only these.
@@ -91,6 +92,22 @@ impl Fault {
         #[cfg(not(windows))]
         let code = None;
         Fault::Fail(PlatformErrorKind::DiskFull, code)
+    }
+    /// A sharing violation (Windows 32; Unix has no such error, so no code).
+    pub fn sharing_violation() -> Self {
+        #[cfg(windows)]
+        let code = Some(32);
+        #[cfg(not(windows))]
+        let code = None;
+        Fault::Fail(PlatformErrorKind::SharingViolation, code)
+    }
+    /// The destination exists (Windows 183, Unix EEXIST).
+    pub fn already_exists() -> Self {
+        #[cfg(windows)]
+        let code = Some(183);
+        #[cfg(not(windows))]
+        let code = Some(17);
+        Fault::Fail(PlatformErrorKind::AlreadyExists, code)
     }
     /// Access denied, with the platform's own code (PM-01).
     pub fn access_denied() -> Self {
@@ -139,6 +156,7 @@ struct State {
     rules: Vec<(Trigger, Fault)>,
     count_only: Option<Vec<&'static str>>,
     partial_copies: Vec<(usize, PlatformErrorKind)>,
+    moves: Vec<(PathBuf, PathBuf)>,
 }
 
 /// Wraps an [`Fs`] and a [`LinkOps`] with counting and fault injection.
@@ -168,6 +186,16 @@ impl FaultyPlatform {
     pub fn native() -> Self {
         let n = Arc::new(Native::default());
         Self::new(n.clone(), n)
+    }
+
+    /// Over the real Unix platform, except that every move takes the path used on
+    /// volumes without an exclusive rename (`platform::unix::move_exclusive_fallback`).
+    #[cfg(unix)]
+    pub fn native_without_exclusive_rename() -> Self {
+        Self::new(
+            Arc::new(crate::portable::NoExclusiveRename::default()),
+            Arc::new(Native::default()),
+        )
     }
 
     /// A [`Platform`] whose `fs` and `links` go through this wrapper, with the real
@@ -228,6 +256,12 @@ impl FaultyPlatform {
 
     pub fn log(&self) -> Vec<Call> {
         self.lock().log.clone()
+    }
+
+    /// Source and destination of every `move_exclusive` call so far, in order (the log
+    /// records only the source).
+    pub fn moves(&self) -> Vec<(PathBuf, PathBuf)> {
+        self.lock().moves.clone()
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
@@ -324,6 +358,9 @@ pub fn catch_crash<T>(f: impl FnOnce() -> T) -> Result<T, SimulatedCrash> {
 
 impl Fs for FaultyPlatform {
     fn move_exclusive(&self, from: &Path, to: &Path) -> Result<(), PlatformError> {
+        self.lock()
+            .moves
+            .push((from.to_path_buf(), to.to_path_buf()));
         self.run(ops::MOVE_EXCLUSIVE, from, || {
             self.fs.move_exclusive(from, to)
         })
@@ -383,6 +420,9 @@ impl Fs for FaultyPlatform {
     }
     fn hash_file(&self, path: &Path) -> Result<FileDigest, PlatformError> {
         self.run(ops::HASH_FILE, path, || self.fs.hash_file(path))
+    }
+    fn read_own_file(&self, path: &Path) -> Result<Vec<u8>, PlatformError> {
+        self.run(ops::READ_OWN_FILE, path, || self.fs.read_own_file(path))
     }
     fn copy_file_fresh(&self, from: &Path, to: &Path) -> Result<CopiedFile, PlatformError> {
         self.run(ops::COPY_FILE_FRESH, from, || {

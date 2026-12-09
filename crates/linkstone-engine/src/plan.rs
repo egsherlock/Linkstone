@@ -221,6 +221,9 @@ pub enum Note {
     LinkTargetNotAFolder {
         target: String,
     },
+    /// The recorded link had empty text (macOS lets other tools make one). It led nowhere
+    /// and cannot be made again, so bring back leaves its name free instead.
+    LinkNotRecreated,
     /// N-1: this account's backup holds a link it should not: not brought back.
     BackupHoldsLinks,
     /// N-4: this account's backup is damaged or from a newer Linkstone: not brought back.
@@ -2827,14 +2830,7 @@ impl Builder<'_> {
                 }
                 // N-3: an old link that now leads into the game folder (anywhere but the
                 // main's own settings) is asked about.
-                let into_game = n.target.as_ref().is_some_and(|t| {
-                    let fence = self.s.fence.as_ref();
-                    self.platform
-                        .identity
-                        .final_path(t.as_path())
-                        .ok()
-                        .is_some_and(|f| fence.is_some_and(|fe| fe.check(self.fs(), &f).is_ok()))
-                });
+                let into_game = self.leads_into_game(n);
                 // A link back to the main's own folder is simply "linked" again.
                 let to_the_main = self.s.main_id.is_some()
                     && n.target.as_ref().is_some_and(|t| {
@@ -2947,11 +2943,28 @@ impl Builder<'_> {
                         // N-1: the links taken out come back exactly, from the history's
                         // record (never from what the restore point says now).
                         for (inside, note) in &past.inner {
+                            if note.stored.as_os_str().is_empty() {
+                                notes.push(Note::LinkNotRecreated);
+                                continue;
+                            }
                             let at = p_rel.join(inside.as_path());
                             let name = at.file_name().map(|n| n.to_os_string()).unwrap_or_default();
                             let temp = at.with_file_name(temp_names::for_folder(&name, self.op));
                             if let Some(n) = self.not_a_folder(note) {
                                 notes.push(n);
+                            }
+                            // N3-13: a link that was inside the settings folder and now
+                            // leads into the game (the main's settings or another
+                            // account's) is asked about, as the folder's own link is.
+                            if self.leads_into_game(note)
+                                && !self.request.answers.accept_changed_links
+                            {
+                                let q = Question::OldLinkLeadsIntoGame {
+                                    account: self.s.accounts[j].input.id.clone(),
+                                };
+                                if !self.questions.contains(&q) {
+                                    self.questions.push(q);
+                                }
                             }
                             let k = d.steps.len();
                             d.steps.push(Step::RecreateLink {
@@ -2973,6 +2986,9 @@ impl Builder<'_> {
                             });
                         }
                         comes_back.push(Loss::AddonSettings);
+                    }
+                    PastP::Link(n) if n.stored.as_os_str().is_empty() => {
+                        notes.push(Note::LinkNotRecreated);
                     }
                     PastP::Link(n) => {
                         to_main = self.s.main_id.is_some()
@@ -3061,6 +3077,11 @@ fn listing(fs: &dyn linkstone_core::platform::Fs, p: &Path) -> Option<BTreeSet<(
         entries
             .into_iter()
             .filter(|e| e.kind == linkstone_core::platform::EntryKind::File)
+            .filter(|e| {
+                !e.rel
+                    .file_name()
+                    .is_some_and(linkstone_core::platform::is_system_litter)
+            })
             .map(|e| (e.rel, e.len))
             .collect(),
     )
@@ -3073,6 +3094,14 @@ fn only_game_files(fs: &dyn linkstone_core::platform::Fs, p: &Path) -> bool {
         return false;
     };
     entries.iter().all(|e| match e.kind {
+        // Finder's .DS_Store (macOS) is not a file the user or an addon wrote.
+        linkstone_core::platform::EntryKind::File
+            if e.rel
+                .file_name()
+                .is_some_and(linkstone_core::platform::is_system_litter) =>
+        {
+            true
+        }
         linkstone_core::platform::EntryKind::File => {
             e.rel.components().count() == 1
                 && e.rel
@@ -3136,6 +3165,19 @@ fn characters_with_own(fs: &dyn linkstone_core::platform::Fs, account_dir: &Path
 
 impl Builder<'_> {
     /// N-1, N-3: a link's recorded target exists but is not a folder.
+    /// N-3, N3-13: the recorded target now leads inside the game folder (by its final
+    /// path, checked by the version fence's identity walk).
+    fn leads_into_game(&self, note: &LinkNote) -> bool {
+        note.target.as_ref().is_some_and(|t| {
+            let fence = self.s.fence.as_ref();
+            self.platform
+                .identity
+                .final_path(t.as_path())
+                .ok()
+                .is_some_and(|f| fence.is_some_and(|fe| fe.check(self.fs(), &f).is_ok()))
+        })
+    }
+
     fn not_a_folder(&self, note: &LinkNote) -> Option<Note> {
         let t = note.target.as_ref()?;
         match self.platform.fs.file_info(t.as_path()) {

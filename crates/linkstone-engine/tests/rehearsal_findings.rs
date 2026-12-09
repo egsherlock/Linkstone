@@ -2,7 +2,6 @@
 //! the main's are confirmed in the journal), B (a bring back ends the copies it undid, in
 //! the shared reading `records::copy_history`) and C (bring back allowed again once the
 //! main is changed back; History says exactly what bring back accepts).
-#![cfg(windows)]
 
 mod common;
 
