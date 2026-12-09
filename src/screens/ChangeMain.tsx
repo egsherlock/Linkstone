@@ -34,7 +34,10 @@ export function ChangeMain({
   onHistory: () => void;
   onFixFirst: (accountId: string) => Promise<void> | void;
 }) {
-  const { backend, settings, now } = useApp();
+  const { backend, settings, now, info } = useApp();
+  // The look-only build cannot build this plan: the screens stay, and the last button answers with the note.
+  const lookOnly = !!info.lookOnly;
+  const [previewKey, setPreviewKey] = useState(0);
   const [detail, setDetail] = useState<VersionDetail | null>(null);
   const [pick, setPick] = useState<string | null>(preselect ?? null);
   const [plan, setPlan] = useState<Plan | null>(null);
@@ -54,7 +57,7 @@ export function ChangeMain({
   }, [backend, versionId, attempt]);
 
   useEffect(() => {
-    if (!pick) return;
+    if (!pick || lookOnly) return;
     let live = true;
     backend.buildPlan({ versionId, kind: 'changeMain', include: [], link: settings.link, newMain: pick }).then(
       (p) => live && setPlan(p),
@@ -63,7 +66,7 @@ export function ChangeMain({
     return () => {
       live = false;
     };
-  }, [backend, versionId, pick, settings.link, attempt]);
+  }, [backend, versionId, pick, settings.link, attempt, lookOnly]);
 
   const names = useMemo(() => displayNames(detail?.accounts ?? []), [detail]);
   if (readError)
@@ -90,10 +93,15 @@ export function ChangeMain({
   const mainName = detail.main ? nameOf(detail.main) : '';
   const needsFixing = picked ? accountStatus(picked, state) === 'needsFixing' : false;
   const asksWhich = !!plan && plan.newMain === pick && plan.questions.some((q) => q.kind === 'whichSettingsWin');
-  const ready = !!picked && !!plan && plan.newMain === pick && !needsFixing;
+  const ready = !!picked && !needsFixing && (lookOnly || (!!plan && plan.newMain === pick));
   const version = labelOf(detail.version);
 
   const start = (w: 'current' | 'newMainsOwn') => {
+    if (lookOnly) {
+      setActionError({ code: 'notAvailableYet' });
+      setPreviewKey((k) => k + 1);
+      return;
+    }
     if (!plan || !pick) return;
     onStart({ versionId, kind: 'changeMain', plan, req: { versionId, kind: 'changeMain', include: [], link: settings.link, newMain: pick, winner: w } });
   };
@@ -179,6 +187,7 @@ export function ChangeMain({
           <>
             <StepFooter>{confirmFooter}</StepFooter>
             <VersionEyebrow code={detail.version.code} label={version} />
+            {lookOnly && <ActionNotice key={previewKey} className="mb-5" error={{ code: 'notAvailableYet' }} />}
             <ScreenTitle>{t.confirmTitle(name)}</ScreenTitle>
             {mainSettingsMissing ? (
               <p className="mt-3 max-w-[60ch] text-[15px] leading-relaxed text-ink">{t.mainSettingsMissing(mainName, name)}</p>

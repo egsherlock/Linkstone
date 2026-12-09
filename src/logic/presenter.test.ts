@@ -137,3 +137,31 @@ describe('presenter', () => {
     expect(present({ progress: s, startAt: 0 }, 8500).rows.a.slow).toBe(true);
   });
 });
+
+describe('progress events as the core sends them', () => {
+  const at = 0;
+  const step = (s: ProgressState, e: ProgressEvent) => progressReducer(s, { kind: 'event', event: e, at });
+  it('ignores the "waiting" sent for every account after "started", even during a wait for the game', () => {
+    let s = initialProgress(['a', 'b']);
+    s = step(s, { kind: 'started', totalAccounts: 2 });
+    s = step(s, { kind: 'blockedByGame', versionId: 'wow' });
+    s = step(s, { kind: 'accountStep', accountId: 'a', step: 'waiting' });
+    s = step(s, { kind: 'accountStep', accountId: 'b', step: 'waiting' });
+    expect(s.blocked).toBe('game');
+    expect(s.rows.a.reached).toEqual({});
+  });
+  it('takes "bringingBack" (putting an account back after a failure) after checking, then the failure', () => {
+    let s = initialProgress(['a']);
+    for (const st of ['backingUp', 'linking', 'checking', 'bringingBack'] as const) s = step(s, { kind: 'accountStep', accountId: 'a', step: st });
+    expect(s.rows.a.step).toBe('bringingBack');
+    s = step(s, { kind: 'accountFailed', accountId: 'a', error: { code: 'fileInUse' }, rolledBack: true });
+    expect(s.rows.a.step).toBe('failed');
+  });
+  it('carries on after one "unblocked"', () => {
+    let s = initialProgress(['a']);
+    s = step(s, { kind: 'blockedByGame', versionId: 'wow' });
+    s = step(s, { kind: 'unblocked', versionId: 'wow' });
+    expect(s.blocked).toBeNull();
+    expect(s.wasBlocked).toBe(true);
+  });
+});

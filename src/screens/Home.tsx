@@ -26,6 +26,9 @@ import { Details } from './Details';
 
 export type Section = 'version' | 'history' | 'settings';
 
+/** Card actions that run a change on game files: the look-only build answers them with its note. */
+const CHANGES_GAME = new Set<CardAction>(['repair', 'update', 'linkNew', 'linkRest', 'manage']);
+
 export interface Banner {
   id: string;
   tone: 'info' | 'warn' | 'wait';
@@ -238,7 +241,10 @@ export function VersionPage({
   /** Dev only: open this account's Details on arrival. */
   openAccount?: string;
 }) {
-  const { backend, scan, refreshScan, now } = useApp();
+  const { backend, scan, refreshScan, now, info } = useApp();
+  const lookOnly = !!info.lookOnly;
+  const [previewSeen, setPreviewSeen] = useState(false);
+  const [noticeKey, setNoticeKey] = useState(0);
   const [detail, setDetail] = useState<VersionDetail | null>(null);
   const [open, setOpen] = useState<string | null>(openAccount ?? null);
   const [busy, setBusy] = useState<CardAction | null>(null);
@@ -303,6 +309,14 @@ export function VersionPage({
       await load();
       // "Checking…" only shows if the check runs past 400 ms (MOTION.md 5).
       window.setTimeout(() => setChecking(false), Math.max(0, 400 - (Date.now() - started)));
+      return;
+    }
+    if (lookOnly && CHANGES_GAME.has(action)) {
+      // The look-only build: the button answers with the quiet note, without opening a run that could only say "not yet".
+      setOpen(null);
+      setPreviewSeen(false);
+      setActionError({ code: 'notAvailableYet' });
+      setNoticeKey((k) => k + 1);
       return;
     }
     setBusy(action);
@@ -417,8 +431,13 @@ export function VersionPage({
       </section>
 
       {readError && <ReadFailed quiet className="mt-3" what={t.readWhat.version} error={readError} onRetry={load} />}
+      {/* Up front where the card's button would change the game, so nobody presses it to find out. */}
+      {!actionError && lookOnly && !previewSeen && card.primary && CHANGES_GAME.has(card.primary.action) && (
+        <ActionNotice className="mt-3" error={{ code: 'notAvailableYet' }} onDismiss={() => setPreviewSeen(true)} />
+      )}
       {actionError && (
         <ActionNotice
+          key={noticeKey}
           className="mt-3"
           error={actionError}
           version={labelOf(v)}

@@ -45,7 +45,8 @@ export const stepRank: Record<RowStep, number> = {
   waiting: 0,
   backingUp: 1,
   linking: 2,
-  bringingBack: 2,
+  // An account being put back after a failure: it can follow linking or checking.
+  bringingBack: 3,
   checking: 3,
   done: 4,
   failed: 4,
@@ -74,6 +75,9 @@ export function progressReducer(state: ProgressState, action: ProgressAction): P
     case 'started':
       return { ...state, running: true, finished: false };
     case 'accountStep':
+      // The core sends `waiting` for every account right after `started`: nothing to show,
+      // and it must not end a wait for the game.
+      if (e.step === 'waiting') return state;
       return setRow(e.accountId, e.step);
     case 'accountDone':
       return setRow(e.accountId, 'done');

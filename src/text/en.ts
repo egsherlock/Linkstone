@@ -235,6 +235,7 @@ export const t = {
     updating: 'Updating',
     fixing: 'Fixing',
     bringingBack: 'Bringing back',
+    puttingBack: 'Putting back', // an account put back after a failure; new wording, owner has not reviewed
     unlinking: 'Unlinking', // new wording, owner has not reviewed
     checking: 'Checking',
     linked: 'Linked',
@@ -282,10 +283,15 @@ export const t = {
 
   // ---------------------------------------------------------------- errors
   nothingWasChanged: 'Nothing was changed.', // DIRECTION ruling 10
-  fileInUseKnown: (name: string, program: string, verb = 'link') =>
-    `Couldn't ${verb} ${name}: ${program} has one of its files open. Close ${program}, then press Try again.`,
+  // The core names every program it finds holding files, joined with ", ".
+  fileInUseKnown: (name: string, program: string, verb = 'link') => {
+    const list = program.split(/,\s*/).filter(Boolean);
+    const who = joinList(list);
+    return `Couldn't ${verb} ${name}: ${who} ${list.length > 1 ? 'have' : 'has'} some of its files open. Close ${who}, then press Try again.`;
+  },
+  // No program named: a file is held, or the folder itself is (new wording, owner has not reviewed).
   fileInUseUnknown: (name: string, verb = 'link') =>
-    `Couldn't ${verb} ${name}: something has one of its files open. Close your addon manager and any ${fileManager()} windows in the WoW folder, then press Try again.`,
+    `Couldn't ${verb} ${name}: something is using its files or its folder. Close your addon manager and any ${fileManager()} windows in the WoW folder, then press Try again.`,
   accessDenied: (name: string) =>
     `Windows won't let Linkstone change ${name}'s settings. They may belong to another Windows user on this PC. Sign in as the person who installed WoW, or copy the report.`,
   programFilesNoPermission:
@@ -298,7 +304,11 @@ export const t = {
     `Linkstone needs ${need} free on ${driveWord()} ${d} and there is ${free}. Free up some space, then press Try again.`, // CLARITY fix 8
   notEnoughSpaceUnlink: (n: number, need: string, d: string, free: string) =>
     `Unlinking ${accounts(n)} needs ${need}, so each keeps its own copy. ${platform === 'macos' ? 'Folder' : 'Drive'} ${d} has ${free} free.`,
-  busy: 'Linkstone is still finishing something. Try again in a moment.',
+  busy: 'Linkstone is already making a change in another step. Try again once it has finished.', // new wording, owner has not reviewed
+  refusedUnknown: "Linkstone couldn't start this. Try again, or copy the report for whoever helps you.", // new wording, owner has not reviewed
+  planChangedReview:
+    "Something in the WoW folder changed since this was checked, so nothing was done yet. This is what will change now.", // new wording, owner has not reviewed
+  planChangedHome: 'Something in the WoW folder changed, so nothing was done. Here is how things stand now.', // new wording, owner has not reviewed
   unknownError: (name: string, verb = 'link') => `Couldn't ${verb} ${name}. It was put back as it was. Press Try again, or copy the report.`,
 
   // A command that was rejected (new wording, owner has not reviewed).
@@ -313,6 +323,7 @@ export const t = {
     undo: 'what this undo would bring back',
   },
   previewOnly: 'This preview can only look. Linking arrives in the next build.',
+  previewFooter: 'A preview: nothing here changes your game.', // new wording, owner has not reviewed
   stoppedTitle: 'Linkstone stopped before finishing',
   stoppedBody: 'Some changes may have been made. History shows what changed and can undo it. Copy the report for whoever helps you.',
   openHistory: 'Open History',
@@ -601,6 +612,8 @@ export const t = {
         return `Brought back ${accounts(n)}`;
     }
   },
+  undidLine: (when: string) => `Undid the change of ${when}`, // new wording, owner has not reviewed
+  changeMainNoUndo: 'To undo this, change the main back in Settings.', // new wording, owner has not reviewed
   undone: 'Undone', // new wording, owner has not reviewed (MOTION "Brought back, 9 Dec" reads as a second event)
   showInFileManager: () => `Show in ${fileManager()}`,
   undoTitle: 'Undo this change?', // CLARITY fix 11

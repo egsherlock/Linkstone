@@ -62,7 +62,8 @@ export function ActionNotice({
   className = '',
 }: {
   error: UiError;
-  onDismiss: () => void;
+  /** Without it the note stays (the look-only build's standing note). */
+  onDismiss?: () => void;
   onHistory?: () => void;
   /** The account the action was about, for the refusal's sentence. */
   name?: string;
@@ -77,9 +78,11 @@ export function ActionNotice({
       <div role="status" className={`rise-in flex items-center gap-3 rounded-[var(--radius-card)] border border-line-strong bg-raised px-4 py-2.5 text-[14px] ${className}`}>
         <Info size={16} className="shrink-0 text-ink-2" aria-hidden="true" />
         <span className="min-w-0 flex-1 text-ink">{t.previewOnly}</span>
-        <Button size="sm" variant="quiet" onClick={onDismiss}>
-          {t.gotIt}
-        </Button>
+        {onDismiss && (
+          <Button size="sm" variant="quiet" onClick={onDismiss}>
+            {t.gotIt}
+          </Button>
+        )}
       </div>
     );
   }
@@ -113,9 +116,11 @@ export function ActionNotice({
       actions={
         <>
           {(plain || outcome === 'stopped') && <CopyReportButton extra={errorReport(error)} />}
-          <Button size="sm" variant="quiet" onClick={onDismiss}>
-            {t.gotIt}
-          </Button>
+          {onDismiss && (
+            <Button size="sm" variant="quiet" onClick={onDismiss}>
+              {t.gotIt}
+            </Button>
+          )}
         </>
       }
     >

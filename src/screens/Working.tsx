@@ -67,8 +67,11 @@ export function Working({
   onNext,
   onCancelled,
   onPreviewOnly,
+  onPlanChanged,
   onHistory,
 }: {
+  /** Something on disk changed since the plan was built: nothing was done; back to the review (or Home) with a calm line. */
+  onPlanChanged: () => void;
   /** The look-only build cannot run this: back to the button's screen, with a quiet note. */
   onPreviewOnly: () => void;
   onHistory: () => void;
@@ -93,6 +96,8 @@ export function Working({
   const listRef = useRef<HTMLUListElement>(null);
   const [after, setAfter] = useState<VersionDetail | null>(null);
   const [refused, setRefused] = useState<UiError | null>(null);
+  // Resolved with `refused`: nothing changed, whatever the code. A rejected command promises nothing.
+  const [refusedBefore, setRefusedBefore] = useState(true);
   const [result, setResult] = useState<ApplyResult | null>(null);
   const [notes, setNotes] = useState<FinishNote[]>([]);
   const [historyId, setHistoryId] = useState<string | null>(null);
@@ -130,7 +135,11 @@ export function Working({
         // a code the interface does not know promises nothing).
         const error = toUiError(e);
         if (actionOutcome(error) === 'preview') onPreviewOnly();
-        else setRefused(error);
+        else if (error.code === 'planChanged') onPlanChanged();
+        else {
+          setRefusedBefore(false);
+          setRefused(error);
+        }
         return;
       }
       if (res.cancelled) {
@@ -138,7 +147,12 @@ export function Working({
         return;
       }
       if (res.refused) {
-        setRefused(res.refused);
+        if (res.refused.code === 'notAvailableYet') onPreviewOnly();
+        else if (res.refused.code === 'planChanged') onPlanChanged();
+        else {
+          setRefusedBefore(true);
+          setRefused(res.refused);
+        }
         return;
       }
       setResult(res);
@@ -146,7 +160,7 @@ export function Working({
       if (res.notes.length) setNotes((n) => [...n, ...res.notes]);
       backend.versionDetail({ versionId: job.versionId }).then(setAfter, () => undefined);
     },
-    [backend, job, onProgress, onCancelled, onPreviewOnly],
+    [backend, job, onProgress, onCancelled, onPreviewOnly, onPlanChanged],
   );
 
   useEffect(() => {
@@ -289,7 +303,7 @@ export function Working({
 
   // ---- footer, by state (FLOW 5.4)
   let footer: ReactNode;
-  const stopped = refused !== null && actionOutcome(refused) === 'stopped';
+  const stopped = refused !== null && !refusedBefore && actionOutcome(refused) === 'stopped';
   if (refused && stopped) {
     footer = (
       <Footer
@@ -391,7 +405,11 @@ export function Working({
           <div className="rise-in">
             <h1 className="text-[24px] leading-tight font-semibold tracking-[-0.012em] text-ink">{t.nothingWasChanged}</h1>
             <p className="mt-3 max-w-[60ch] text-[15px] leading-relaxed text-ink-2">
-              {refused.code === 'ransomwareProtection' ? t.ransomware : errorText(refused, nameOf(ids[0] ?? ''), verb, version)}
+              {refused.code === 'ransomwareProtection'
+                ? t.ransomware
+                : refused.code === 'unknown'
+                  ? t.refusedUnknown
+                  : errorText(refused, nameOf(ids[0] ?? ''), verb, version)}
             </p>
             {refused.code === 'ransomwareProtection' && (
               <>
@@ -406,7 +424,8 @@ export function Working({
           <>
             <div className="flex items-center gap-3">
               {celebrate && <LinkMark size={30} />}
-              <h1 key={finished ? 'f' : 'r'} className="rise-in text-[24px] leading-tight font-semibold tracking-[-0.012em] text-ink" aria-live="polite">
+              {/* Carried on from the review, the running title replaces the review's at once: a fade-in here left the title area blank for a moment. */}
+              <h1 key={finished ? 'f' : 'r'} className={`${finished || !continued ? 'rise-in' : ''} text-[24px] leading-tight font-semibold tracking-[-0.012em] text-ink`} aria-live="polite">
                 {headline}
               </h1>
             </div>
@@ -450,8 +469,10 @@ export function Working({
                 const row = presented.rows[id] ?? { phase: 'waiting', since: 0 };
                 const a = accountOf(id);
                 const active = id === activeId;
-                const error = progress.rows[id]?.error;
-                const word = dropped ? '' : stepWord(row.phase, job.kind);
+                // The progress event carries only the code; the program, drive and sizes come with the result.
+                const error = result?.failed.find((f) => f.accountId === id)?.error ?? progress.rows[id]?.error;
+                const puttingBack = progress.rows[id]?.step === 'bringingBack' && row.phase !== 'failed' && row.phase !== 'done' && row.phase !== 'waiting';
+                const word = dropped ? '' : puttingBack ? t.step.puttingBack : stepWord(row.phase, job.kind);
                 const plan = job.kind !== 'undo' ? job.plan.accounts.find((x) => x.accountId === id) : undefined;
                 // The review's line under each row, kept for a moment so the row does not change shape at once.
                 const carried = continued && job.kind !== 'undo' ? (dropped ? reasonText.turnedOff : plan ? losesLine(plan.loses, job.req.link) : null) : null;
@@ -518,7 +539,7 @@ export function Working({
             {finished && !anyFailed && tips.length > 0 && (
               <ul className="mt-5 flex flex-col gap-1.5 text-[13px] leading-5 text-ink-2">
                 {tips.map((tip, i) => (
-                  <li key={i} className="rise-in flex gap-3" style={{ animationDelay: `${360 + i * 60}ms` }}>
+                  <li key={i} className="rise-in flex gap-3" style={{ animationDelay: `calc(var(--tips-at) + ${i} * var(--stagger-tips))` }}>
                     <span className="mt-[2px] shrink-0 text-ink-3" aria-hidden="true">
                       {tip.icon}
                     </span>
@@ -537,7 +558,7 @@ export function Working({
               </Expander>
             )}
             {finished && !anyFailed && offer !== 'hidden' && doneCount > 0 && (
-              <div className="rise-in mt-5 flex items-center gap-3 border-t border-line pt-4" style={{ animationDelay: '540ms' }}>
+              <div className="rise-in mt-5 flex items-center gap-3 border-t border-line pt-4" style={{ animationDelay: 'calc(var(--tips-at) + 3 * var(--stagger-tips))' }}>
                 <BellRing size={16} className="shrink-0 text-ink-3" aria-hidden="true" />
                 <p className="min-w-0 flex-1 text-[13px] leading-5 text-ink-2">
                   <span className="text-ink">{t.offerTitle}</span>

@@ -1,5 +1,5 @@
-import { afterEach, describe, expect, it } from 'vitest';
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { App } from './App';
 import { MockBackend, type MockFailure } from './api/mock/mockBackend';
@@ -10,8 +10,8 @@ afterEach(cleanup);
 // FLOW 2.1 banned words, plus "share" in every form: one verb, link.
 const BANNED = /\b(share|shared|sharing|shares|junction|symlink|savedvariables|wtf|master|slave|sync)\b|battle\.net account/i;
 
-async function start(name: ScenarioName, fail: MockFailure[] = []) {
-  const backend = new MockBackend(name, { speed: 0, fail });
+async function start(name: ScenarioName, fail: MockFailure[] = [], opts: { lookOnly?: boolean } = {}) {
+  const backend = new MockBackend(name, { speed: 0, fail, ...opts });
   const view = render(<App backend={backend} now={() => new Date()} />);
   await waitFor(() => expect(screen.getAllByRole('heading').length).toBeGreaterThan(0), { timeout: 4000 });
   await new Promise((r) => setTimeout(r, 60));
@@ -69,7 +69,7 @@ describe('first run', () => {
     await user.click(await screen.findByRole('button', { name: 'Continue' }));
     await user.click(await screen.findByRole('button', { name: 'Link now' }));
     await screen.findByText('3 of 4 linked.', undefined, { timeout: 10000 });
-    expect(screen.getByText(/something has one of its files open/)).toBeTruthy();
+    await screen.findByText(/something is using its files or its folder/, undefined, { timeout: 10000 });
     expect(screen.getByText('Put back as it was.')).toBeTruthy();
     await user.click(screen.getByRole('button', { name: 'Try again' }));
     await screen.findByText("Linked. 4 accounts now use WoW1's setup.", undefined, { timeout: 10000 });
@@ -190,5 +190,130 @@ describe('a machine shaped like the real one', () => {
     expect(screen.getAllByText('Not played on this PC').length).toBe(5);
     expect(screen.getByText(/19 characters, none on this PC/)).toBeTruthy();
     expect(screen.queryByText(/No characters yet · Not played/)).toBeNull();
+  });
+});
+
+const PREVIEW = 'This preview can only look. Linking arrives in the next build.';
+
+describe('the look-only build (AppInfo.lookOnly)', () => {
+  it('says so before the first choice, shows the review from the scan, and "Link now" answers with the note in place', async () => {
+    const user = userEvent.setup();
+    await start('firstRun', [], { lookOnly: true });
+    await screen.findByRole('heading', { name: 'Which account is your main?' });
+    expect(screen.getByText(PREVIEW)).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'Continue' }));
+    await screen.findByRole('heading', { name: "Here's what will change" });
+    expect(screen.getByText(/3 accounts will be linked to WoW1/)).toBeTruthy();
+    expect(screen.getAllByText(PREVIEW).length).toBe(1);
+    await user.click(screen.getByRole('button', { name: 'Link now' }));
+    expect(screen.getByRole('heading', { name: "Here's what will change" })).toBeTruthy();
+    expect(screen.queryByRole('heading', { name: /^Linking/ })).toBeNull();
+    expect(screen.getByText(PREVIEW)).toBeTruthy();
+  });
+
+  it('answers a card\'s button with the note, never opening the run', async () => {
+    const user = userEvent.setup();
+    const { backend } = await start('patchUnlinked', [], { lookOnly: true });
+    const apply = vi.spyOn(backend, 'applyPlan');
+    await screen.findByText(PREVIEW);
+    await user.click(screen.getByRole('button', { name: 'Fix now' }));
+    expect(screen.queryByRole('heading', { name: /^Fixing/ })).toBeNull();
+    expect(screen.getByText(PREVIEW)).toBeTruthy();
+    expect(apply).not.toHaveBeenCalled();
+  });
+
+  it('answers Undo in History with the note, with no dialog', async () => {
+    const user = userEvent.setup();
+    await start('linked', [], { lookOnly: true });
+    await user.click(await screen.findByRole('button', { name: 'History' }));
+    await user.click((await screen.findAllByRole('button', { name: 'Undo' }))[0]);
+    await screen.findByText(PREVIEW);
+    expect(screen.queryByText('Undo this change?')).toBeNull();
+  });
+
+  it('runs the real-machine scenario as the look-only build', async () => {
+    const { backend } = await start('realMachine');
+    expect((await backend.appInfo()).lookOnly).toBe(true);
+  });
+});
+
+describe('what the core answers', () => {
+  it('goes back to the review with a calm line when the plan went stale', async () => {
+    const user = userEvent.setup();
+    await start('planChanged');
+    await user.click(await screen.findByRole('button', { name: 'Continue' }));
+    await user.click(await screen.findByRole('button', { name: 'Link now' }));
+    await screen.findByText(/Something in the WoW folder changed since this was checked/, undefined, { timeout: 4000 });
+    expect(screen.getByRole('heading', { name: "Here's what will change" })).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/Nothing was changed\.|stopped before finishing/);
+    // The rebuilt plan runs.
+    await user.click(screen.getByRole('button', { name: 'Link now' }));
+    await screen.findByText("Linked. 3 accounts now use WoW1's setup.", undefined, { timeout: 10000 });
+  });
+
+  it('says another change is under way for "busy", as a refusal', async () => {
+    const user = userEvent.setup();
+    await start('busyRefused');
+    await user.click(await screen.findByRole('button', { name: 'Fix now' }));
+    await screen.findByRole('heading', { name: 'Nothing was changed.' }, { timeout: 4000 });
+    expect(screen.getByText(/already making a change/)).toBeTruthy();
+  });
+
+  it('keeps "Nothing was changed." for an unknown code the core refused before starting', async () => {
+    const user = userEvent.setup();
+    await start('refusedUnknown');
+    await user.click(await screen.findByRole('button', { name: 'Fix now' }));
+    await screen.findByRole('heading', { name: 'Nothing was changed.' }, { timeout: 4000 });
+    expect(screen.getByText(/couldn't start this/)).toBeTruthy();
+    expect(screen.queryByText('Linkstone stopped before finishing')).toBeNull();
+  });
+
+  it('names the programs holding files, and says plainly when nothing is named', async () => {
+    const user = userEvent.setup();
+    await start('heldFolder');
+    await user.click(await screen.findByRole('button', { name: 'Update 2 accounts' }));
+    await screen.findByText(/CurseForge and WowUp have some of its files open\. Close CurseForge and WowUp/, undefined, { timeout: 10000 });
+    await screen.findByText(/something is using its files or its folder/, undefined, { timeout: 10000 });
+  });
+
+  it('sends no read-only answers until one is given, then always the list', async () => {
+    const user = userEvent.setup();
+    const { backend } = await start('reviewNotes');
+    const build = vi.spyOn(backend, 'buildPlan');
+    await user.click(await screen.findByRole('button', { name: 'Continue' }));
+    await user.click(await screen.findByRole('button', { name: 'Replace it' }));
+    await user.click(screen.getByRole('button', { name: 'Link now' }));
+    await waitFor(() => expect(build).toHaveBeenCalled());
+    expect(build.mock.calls.at(-1)![0].skipReadOnly).toEqual([]);
+  });
+
+  it('leaves skipReadOnly out when there was nothing to answer', async () => {
+    const user = userEvent.setup();
+    const { backend } = await start('firstRun');
+    const build = vi.spyOn(backend, 'buildPlan');
+    await user.click(await screen.findByRole('button', { name: 'Continue' }));
+    await user.click(await screen.findByRole('button', { name: 'Link now' }));
+    await waitFor(() => expect(build.mock.calls.some((c) => c[0].include.length > 0 && 'skipReadOnly' in c[0])).toBe(true));
+    expect(build.mock.calls.at(-1)![0].skipReadOnly).toBeUndefined();
+  });
+
+  it('shows the engine\'s own recovery step on a look-only card', async () => {
+    await start('mainFolderStep');
+    await screen.findByText(/Connect drive D:, then press Check again, or pick another main/);
+  });
+});
+
+describe('History', () => {
+  it('says how to undo a change of main instead of offering Undo, and says what a bring-back undid', async () => {
+    const user = userEvent.setup();
+    await start('linked');
+    await user.click(await screen.findByRole('button', { name: 'History' }));
+    await screen.findByText('To undo this, change the main back in Settings.');
+    const undo = (await screen.findAllByRole('button', { name: 'Undo' }))[0];
+    await user.click(undo);
+    await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Undo' }));
+    await user.click(await screen.findByRole('button', { name: 'Done' }, { timeout: 10000 }));
+    await user.click(await screen.findByRole('button', { name: 'History' }));
+    await screen.findByText(/Undid the change of/);
   });
 });

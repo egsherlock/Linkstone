@@ -73,6 +73,13 @@
   --stagger-tips: 60ms;
 }
 
+/* Read from inline styles, so kept out of @theme (which may drop variables no class uses). */
+:root {
+  /* The finished screen's tips and notes start this far into its arrival (MOTION.md 3). */
+  --tips-at: 360ms;
+  --stagger-tips: 60ms;
+}
+
 /* Dark palette: the app sits beside the game, usually in a dim room. */
 :root {
   color-scheme: dark;
@@ -116,6 +123,7 @@
     --stagger-list: 0ms;
     --stagger-reveal: 0ms;
     --stagger-tips: 0ms;
+    --tips-at: 120ms; /* tips and footer fade in together at 120 ms */
     --dur-screen: 200ms;
     --dur-expand: 0ms;
     --dur-bar: 0ms;

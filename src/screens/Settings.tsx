@@ -73,7 +73,11 @@ export function SettingsPage({
   const versionId = version.id;
   const label = labelOf(version);
 
-  const openUnlink = async () => setUnlink(await backend.buildPlan({ versionId, kind: 'unlinkAll', include: [], link: settings.link }));
+  const openUnlink = async () => {
+    // The look-only build: the button answers with the note (build_plan would only say "not yet").
+    if (info.lookOnly) throw { code: 'notAvailableYet' };
+    setUnlink(await backend.buildPlan({ versionId, kind: 'unlinkAll', include: [], link: settings.link }));
+  };
 
   // Saving a preference: a rejection is shown once at the top, in plain words.
   const save = async (fn: () => Promise<unknown>) => {

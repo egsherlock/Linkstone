@@ -121,6 +121,16 @@ const shots = [
   ['91-fail-preview-home', 'scenario=patchUnlinked&screen=working&fail=applyPlan:notAvailableYet', 2000],
   ['91-fail-stopped', 'scenario=patchUnlinked&screen=working&fail=applyPlan:unknown', 2000],
   ['91-fail-settings', 'scenario=linked&screen=settings&fail=setSettings:unknown', 1500],
+  // The look-only build (AppInfo.lookOnly) and what the core answers
+  ['92-look-only-pick', 'scenario=firstRun&screen=pick&lookOnly=1', 2400],
+  ['92-look-only-review', 'scenario=firstRun&screen=review&lookOnly=1', 2400],
+  ['92-look-only-home', 'scenario=patchUnlinked&lookOnly=1', 1500],
+  ['92-look-only-history', 'scenario=linked&screen=history&lookOnly=1', 1500],
+  ['92-plan-changed', 'scenario=planChanged&screen=working', 3000],
+  ['92-busy', 'scenario=busyRefused&screen=working', 2000],
+  ['92-refused-unknown', 'scenario=refusedUnknown&screen=working', 2000],
+  ['92-held-folder', 'scenario=heldFolder&screen=working', 8000],
+  ['92-recovery-step', 'scenario=mainFolderStep', 1500],
   ...[
     'safeMode', 'otherWindowsUser', 'movedByAnotherTool', 'restorePointsMoved', 'otherWindow', 'historyDamaged', 'newerHistory',
     'programFiles', 'mainKeptOutside', 'mainFolderMissing', 'twoMains', 'unsupportedDrive', 'cloudFolder', 'waitingToTidy',

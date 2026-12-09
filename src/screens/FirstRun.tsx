@@ -4,6 +4,7 @@ import { CircleAlert, Info } from 'lucide-react';
 import type { AccountPlan, AccountView, Blocker, LinkSet, MainProposal, Plan, UiError, VersionDetail } from '../api/types';
 import { ActionNotice, ReadFailed } from '../components/Failure';
 import { toUiError } from '../logic/failure';
+import { previewPlan } from '../logic/previewPlan';
 import { useApp } from '../state/app';
 import { Footer, FooterNote, FocusedLayout, ScreenTitle, StepFooter, VersionEyebrow } from '../components/Layout';
 import { Button, TextButton } from '../components/Button';
@@ -40,7 +41,10 @@ export function FirstRun({
   onCancel,
   initialMain,
   previewOnly,
+  planChanged,
 }: {
+  /** Back from a run whose plan went stale: say so calmly above the rebuilt review. */
+  planChanged?: boolean;
   versionId: string;
   /** The main picked before a run the look-only build could not do. */
   initialMain?: string;
@@ -140,6 +144,7 @@ export function FirstRun({
           backLabel={scope ? t.cancel : t.back}
           onStart={onStart}
           previewOnly={!!previewOnly}
+          planChanged={!!planChanged}
         />
       )}
     </FocusedLayout>
@@ -165,8 +170,10 @@ function Pick({
   onContinue: () => void;
   onLater: () => void;
 }) {
-  const { now } = useApp();
+  const { now, info } = useApp();
   const [safe, setSafe] = useState(false);
+  // The look-only build says so before the first choice, not after the review.
+  const [previewNote, setPreviewNote] = useState(!!info.lookOnly);
   const names = useMemo(() => displayNames(detail.accounts), [detail.accounts]);
   const nameOf = useCallback((id: string) => names.get(id) ?? id, [names]);
   const n = now();
@@ -238,6 +245,7 @@ function Pick({
           </Button>
         </div>
       )}
+      {previewNote && <ActionNotice className="mb-5" error={{ code: 'notAvailableYet' }} onDismiss={() => setPreviewNote(false)} />}
       <VersionEyebrow code={detail.version.code} label={labelOf(detail.version)} />
       <ScreenTitle>{t.whichMain}</ScreenTitle>
       <p className="mt-2 max-w-[60ch] text-[15px] leading-relaxed text-ink-2">{t.whichMainIntro}</p>
@@ -331,8 +339,10 @@ function Review({
   backLabel,
   onStart,
   previewOnly,
+  planChanged,
 }: {
   previewOnly: boolean;
+  planChanged: boolean;
   detail: VersionDetail;
   mainId: string;
   scope?: string[];
@@ -342,7 +352,10 @@ function Review({
   backLabel: string;
   onStart: (job: Job) => void;
 }) {
-  const { backend, settings } = useApp();
+  const { backend, settings, info, now } = useApp();
+  // The look-only build cannot build a plan: the review shows what linking would change,
+  // from the scan, and says so up front, so nobody is led to the end to be told.
+  const lookOnly = !!info.lookOnly;
   const [link, setLink] = useState<LinkSet>(settings.link);
   const [plan, setPlan] = useState<Plan | null>(null);
   const [include, setInclude] = useState<Record<string, boolean>>({});
@@ -356,7 +369,8 @@ function Review({
   const [showChange, setShowChange] = useState(openChange);
   const [planError, setPlanError] = useState<UiError | null>(null);
   const [planAttempt, setPlanAttempt] = useState(0);
-  const [actionError, setActionError] = useState<UiError | null>(previewOnly ? { code: 'notAvailableYet' } : null);
+  const [noticeKey, setNoticeKey] = useState(0);
+  const [actionError, setActionError] = useState<UiError | null>(previewOnly || lookOnly ? { code: 'notAvailableYet' } : null);
   const questionRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const names = useMemo(() => displayNames(detail.accounts), [detail.accounts]);
   const nameOf = (id: string) => names.get(id) ?? id;
@@ -368,8 +382,13 @@ function Review({
 
   useEffect(() => {
     let live = true;
-    backend
-      .buildPlan({ versionId: detail.version.id, kind: 'link', include: others.map((a) => a.id), link: settings.link, main: mainId, takeOver })
+    const preview = () => previewPlan(detail, mainId, settings.link, now());
+    (lookOnly ? Promise.resolve(preview()) : backend.buildPlan({ versionId: detail.version.id, kind: 'link', include: others.map((a) => a.id), link: settings.link, main: mainId, takeOver }))
+      // A build that only looks answers "not yet": show the preview instead of a failure.
+      .catch((e) => {
+        if (toUiError(e).code === 'notAvailableYet') return preview();
+        throw e;
+      })
       .then((p) => {
         if (!live) return;
         setPlanError(null);
@@ -383,7 +402,7 @@ function Review({
     return () => {
       live = false;
     };
-  }, [backend, detail.version.id, others, settings.link, mainId, takeOver, scope, planAttempt]);
+  }, [backend, detail, others, settings.link, mainId, takeOver, scope, planAttempt, lookOnly, now]);
 
   // The game may be opened or closed while the review is shown.
   useEffect(() => {
@@ -440,17 +459,27 @@ function Review({
       if (unanswered) questionRefs.current[unanswered.id]?.scrollIntoView({ block: 'center', behavior: 'smooth' });
       return;
     }
+    if (lookOnly) {
+      // The button stays, and answers with the note instead of a screen that would only say "not yet".
+      setActionError({ code: 'notAvailableYet' });
+      setNoticeKey((k) => k + 1);
+      return;
+    }
     setBusy(true);
     setActionError(null);
+    // A missing list means "not answered yet"; once anything was answered, the list always goes, even empty.
+    const answered = Object.keys(answers).length > 0;
     const req = {
       versionId: detail.version.id,
       kind: 'link' as const,
       include: on.map((a) => a.id),
       link,
       main: mainId,
-      skipReadOnly: Object.entries(answers)
-        .filter(([, v]) => v === 'skip')
-        .map(([k]) => k),
+      skipReadOnly: answered
+        ? Object.entries(answers)
+            .filter(([, v]) => v === 'skip')
+            .map(([k]) => k)
+        : undefined,
       takeOver,
     };
     let final: Plan;
@@ -458,7 +487,9 @@ function Review({
       final = await backend.buildPlan(req);
     } catch (e) {
       setBusy(false);
-      setActionError(toUiError(e));
+      const err = toUiError(e);
+      if (err.code === 'planChanged') setPlanAttempt((n) => n + 1);
+      setActionError(err.code === 'planChanged' ? null : err);
       return;
     }
     // The run carries on from this list (MOTION.md 2): it starts where these rows are now.
@@ -491,6 +522,8 @@ function Review({
           left={
             disabledWhy ? (
               <FooterNote tone="answer">{disabledWhy}</FooterNote>
+            ) : lookOnly ? (
+              <FooterNote tone="hint">{t.previewFooter}</FooterNote>
             ) : (
               <FooterNote tone="safe">{t.footerBackedUp}</FooterNote>
             )
@@ -530,8 +563,9 @@ function Review({
         ) : null;
       })}
 
+      {planChanged && <InlineNote className="rise-in mt-4">{t.planChangedReview}</InlineNote>}
       {actionError && (
-        <ActionNotice className="mt-4" error={actionError} version={version} onDismiss={() => setActionError(null)} />
+        <ActionNotice key={noticeKey} className="mt-4" error={actionError} version={version} onDismiss={() => setActionError(null)} />
       )}
       {firstList.length > 0 && (
         <ul ref={listRef} className="mt-5 overflow-hidden rounded-[var(--radius-card)] border border-line bg-surface">

@@ -84,9 +84,12 @@ export class MockBackend implements Backend {
 
   readonly scenario: ScenarioName;
 
-  constructor(scenario: ScenarioName, opts: { speed?: number; fail?: MockFailure[] } = {}) {
+  constructor(scenario: ScenarioName, opts: { speed?: number; fail?: MockFailure[]; lookOnly?: boolean } = {}) {
     this.scenario = scenario;
     this.w = scenarios[scenario]();
+    // `?lookOnly=1` in the URL shows any scenario as the look-only build.
+    const lookOnly = opts.lookOnly ?? (typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('lookOnly') === '1' ? true : undefined);
+    if (lookOnly !== undefined) this.w.lookOnlyBuild = lookOnly;
     this.speed = opts.speed ?? 1;
     this.settings = {
       link: { ...defaultLinkSet },
@@ -106,7 +109,8 @@ export class MockBackend implements Backend {
         accountIds: seed.accountIds,
         things: seed.things ?? enabledThings(defaultLinkSet),
         newMain: seed.newMain,
-        undoable: seed.kind !== 'backup',
+        // A change of main is undone by changing the main back, not from History (CONTRACT).
+        undoable: seed.kind !== 'backup' && seed.kind !== 'changeMain' && !this.w.lookOnlyBuild,
         backup: seed.backup ?? { kind: 'ok' },
         restorePointBytes: seed.bytes,
         savedTo: seed.kind === 'backup' ? 'D:\\WoW backups' : undefined,
@@ -231,8 +235,11 @@ export class MockBackend implements Backend {
 
   private card(v: MockVersion): VersionCard {
     if (v.accounts.length === 0) return { kind: 'neverPlayed' };
-    if (v.lookOnly)
-      return { kind: 'lookOnly', reason: v.lookOnly, accountIds: v.lookOnlyAccounts, cloudService: v.cloudService, linkstoneVersion: v.newerLinkstone };
+    if (v.lookOnly) {
+      const card: VersionCard = { kind: 'lookOnly', reason: v.lookOnly, accountIds: v.lookOnlyAccounts, cloudService: v.cloudService, linkstoneVersion: v.newerLinkstone };
+      // The engine's own recovery step, when it has one (not in the contract's type yet; see src/logic/card.ts).
+      return v.recoveryStep ? ({ ...card, recoveryStep: v.recoveryStep } as unknown as VersionCard) : card;
+    }
     if (v.accounts.filter((a) => this.played(a)).length < 2) return { kind: 'onlyOneAccount' };
     if (v.settingsReset) return { kind: 'settingsReset' };
     if (!v.mainId) return { kind: 'notSetUp' };
@@ -302,17 +309,15 @@ export class MockBackend implements Backend {
 
   /** Checked right before each account; waits and carries on by itself. False when cancelled. */
   private async waitUntilClear(versionId: string, planId: string, onProgress: OnProgress): Promise<boolean> {
-    let said: 'game' | 'battleNet' | null = null;
+    // Like the core: only the game blocks a run (Battle.net is never reported), and
+    // `unblocked` is sent once per wait.
+    let said: 'game' | null = null;
     for (;;) {
       if (this.cancelled.has(planId)) return false;
       if (this.gameRunning(versionId)) {
         this.startClock(versionId);
         if (said !== 'game') onProgress({ kind: 'blockedByGame', versionId });
         said = 'game';
-      } else if (this.battleNetBusy(versionId)) {
-        this.startClock(versionId);
-        if (said !== 'battleNet') onProgress({ kind: 'blockedByBattleNet', versionId });
-        said = 'battleNet';
       } else {
         if (said) onProgress({ kind: 'unblocked', versionId });
         return true;
@@ -334,7 +339,14 @@ export class MockBackend implements Backend {
   // ---- commands
 
   async appInfo() {
-    return { version: '0.1.0', platform: this.w.platform, webviewVersion: null, runFromZip: this.w.runFromZip, preferencesReadOnly: this.w.preferencesReadOnly };
+    return {
+      version: '0.1.0',
+      platform: this.w.platform,
+      webviewVersion: null,
+      runFromZip: this.w.runFromZip,
+      preferencesReadOnly: this.w.preferencesReadOnly,
+      lookOnly: this.w.lookOnlyBuild,
+    };
   }
 
   async recoverPending() {
@@ -489,13 +501,15 @@ export class MockBackend implements Backend {
     const { plan, req } = entry;
     const v = this.version(plan.versionId);
     const ids = plan.accounts.filter((a) => a.include).map((a) => a.accountId);
-    onProgress({ kind: 'started', totalAccounts: ids.length });
     if (this.w.refuseOnce) {
       const refused = this.w.refuseOnce;
       this.w.refuseOnce = null;
       await this.delay(500);
       return { historyId: null, done: 0, failed: [], refused, notes: [], nextVersion: null };
     }
+    // Like the core: `started`, then `waiting` for every account straight away.
+    onProgress({ kind: 'started', totalAccounts: ids.length });
+    for (const id of ids) onProgress({ kind: 'accountStep', accountId: id, step: 'waiting' });
     if (req.kind === 'link' && req.main && v.mainId !== req.main) await this.setMain({ versionId: v.id, accountId: req.main, acceptWarning: true });
     const before = this.snapshot(v);
     const doneIds: AccountId[] = [];
@@ -509,13 +523,17 @@ export class MockBackend implements Backend {
       }
       onProgress({ kind: 'accountStep', accountId: id, step: 'backingUp' });
       await this.delay(650);
-      onProgress({ kind: 'accountStep', accountId: id, step: plan.kind === 'unlinkAll' ? 'bringingBack' : 'linking' });
+      onProgress({ kind: 'accountStep', accountId: id, step: 'linking' });
       await this.delay(700);
       const fail = this.w.failOnce[id];
       if (fail) {
         delete this.w.failOnce[id];
+        // Like the core: the account is put back, the event carries only the code, and
+        // the program, drive and sizes arrive in the result's `failed`.
+        onProgress({ kind: 'accountStep', accountId: id, step: 'bringingBack' });
+        await this.delay(400);
         failed.push({ accountId: id, error: fail });
-        onProgress({ kind: 'accountFailed', accountId: id, error: fail, rolledBack: true });
+        onProgress({ kind: 'accountFailed', accountId: id, error: { code: fail.code }, rolledBack: true });
         if (plan.kind === 'link') {
           const a = this.account(v, id);
           a.include = true;
@@ -623,7 +641,7 @@ export class MockBackend implements Backend {
       things,
       newMain,
       undid,
-      undoable: kind !== 'backup' && kind !== 'bringBack',
+      undoable: kind !== 'backup' && kind !== 'bringBack' && kind !== 'changeMain',
       backup: { kind: 'ok' },
       restorePointBytes: kind === 'update' ? 2 * 1024 ** 2 : 180 * 1024 ** 2,
       snapshot,
@@ -664,11 +682,14 @@ export class MockBackend implements Backend {
     const v = this.version(h.versionId);
     const before = this.snapshot(v);
     onProgress({ kind: 'started', totalAccounts: h.accountIds.length });
+    for (const id of h.accountIds) onProgress({ kind: 'accountStep', accountId: id, step: 'waiting' });
     for (const id of h.accountIds) {
       await this.waitUntilClear(v.id, historyId, onProgress);
+      // Like the core: an undo's steps are the ordinary ones; `bringingBack` only means
+      // an account being put back after a failure.
       onProgress({ kind: 'accountStep', accountId: id, step: 'backingUp' });
       await this.delay(550);
-      onProgress({ kind: 'accountStep', accountId: id, step: 'bringingBack' });
+      onProgress({ kind: 'accountStep', accountId: id, step: 'linking' });
       await this.delay(600);
       onProgress({ kind: 'accountStep', accountId: id, step: 'checking' });
       await this.delay(400);

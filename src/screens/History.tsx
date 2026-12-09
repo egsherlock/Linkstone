@@ -25,7 +25,8 @@ export function HistoryPage({
   /** Dev only: open the first undo confirmation. */
   autoConfirm?: boolean;
 }) {
-  const { backend, now } = useApp();
+  const { backend, now, info } = useApp();
+  const lookOnly = !!info.lookOnly;
   const versionId = version.id;
   const [result, setResult] = useState<HistoryResult | null>(null);
   const [detail, setDetail] = useState<VersionDetail | null>(null);
@@ -125,7 +126,21 @@ export function HistoryPage({
         <ul className="mt-6 overflow-hidden rounded-[var(--radius-card)] border border-line">
           {result.entries.map((e, i) => (
             <li key={e.id} className={`bg-surface ${i > 0 ? 'border-t border-line' : ''} ${fresh.has(e.id) ? 'highlight' : ''}`}>
-              <HistoryLine entry={e} code={version} nameOf={nameOf} now={now()} onAsk={() => setConfirming(e)} onShow={() => void backend.openRestorePoint({ historyId: e.id }).catch((err) => setActionError(toUiError(err)))} />
+              <HistoryLine
+                entry={e}
+                code={version}
+                nameOf={nameOf}
+                now={now()}
+                lookOnly={lookOnly}
+                undidWhen={(() => {
+                  const target = e.undid ? result.entries.find((x) => x.id === e.undid) : undefined;
+                  return target ? dayAndTime(target.when, now()) : undefined;
+                })()}
+                onAsk={() => {
+                  // The look-only build cannot undo: the note answers, with no dialog that could only fail.
+                  if (lookOnly) setActionError({ code: 'notAvailableYet' });
+                  else setConfirming(e);
+                }} onShow={() => void backend.openRestorePoint({ historyId: e.id }).catch((err) => setActionError(toUiError(err)))} />
             </li>
           ))}
         </ul>
@@ -180,6 +195,9 @@ export function HistoryPage({
   );
 }
 
+/** What the build with changes could undo; in the look-only build `undoable` is always false. */
+const wouldUndo = (e: HistoryEntry) => !e.undoneBy && e.backup.kind !== 'missing' && e.kind !== 'backup' && e.kind !== 'bringBack' && e.kind !== 'changeMain';
+
 function HistoryLine({
   entry,
   code,
@@ -187,7 +205,12 @@ function HistoryLine({
   now,
   onAsk,
   onShow,
+  lookOnly,
+  undidWhen,
 }: {
+  lookOnly: boolean;
+  /** A bring-back: when the change it undid was made. */
+  undidWhen?: string;
   entry: HistoryEntry;
   code: VersionSummary;
   nameOf: (id: string) => string;
@@ -198,7 +221,7 @@ function HistoryLine({
   const missing = entry.backup.kind === 'missing';
   const accounts = entry.kind === 'changeMain' || entry.kind === 'backup' ? '' : joinList(entry.accountIds.map(nameOf));
   const things = entry.kind === 'backup' || entry.kind === 'changeMain' ? '' : thingsText(entry.things);
-  const meta = [accounts, things].filter(Boolean);
+  const meta = [undidWhen ? t.undidLine(undidWhen) : '', accounts, things].filter(Boolean);
   return (
     <div className="flex min-h-[60px] items-center gap-3.5 px-4 py-3">
       <VersionIcon code={code.code} size={20} />
@@ -223,10 +246,12 @@ function HistoryLine({
           )}
         </p>
         {missing && <p className="mt-1 text-[13px] leading-snug text-ink-3">{t.backupMissing}</p>}
+        {/* A change of main is undone by changing the main back, not from here (CONTRACT): say so instead of a dead button. */}
+        {entry.kind === 'changeMain' && !entry.undoneBy && <p className="mt-1 text-[13px] leading-snug text-ink-3">{t.changeMainNoUndo}</p>}
       </div>
       {entry.undoneBy ? (
         <span className="shrink-0 text-[13px] text-ink-3">{t.undone}</span>
-      ) : entry.undoable ? (
+      ) : entry.undoable || (lookOnly && wouldUndo(entry)) ? (
         <Button size="sm" disabled={missing} onClick={onAsk}>
           {t.undo}
         </Button>

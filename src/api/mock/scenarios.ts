@@ -59,6 +59,8 @@ export interface MockVersion {
   lookOnlyAccounts?: string[];
   cloudService?: string;
   newerLinkstone?: string;
+  /** The engine's precise recovery step for a look-only version, when it has one. */
+  recoveryStep?: string;
   question: { question: AccountQuestion; accountId: string; drive?: string } | null;
   settingsReset: boolean;
   /** The other accounts already follow this account (picked up from an earlier tool or run). */
@@ -107,6 +109,8 @@ export interface ScenarioData {
   scanSeconds: number;
   /** Commands that always reject, as in the look-only build (added to any in the URL). */
   fail?: MockFailure[];
+  /** `AppInfo.lookOnly`: the build that cannot change game files. */
+  lookOnlyBuild: boolean;
 }
 
 const MB = 1024 ** 2;
@@ -377,6 +381,7 @@ function base(partial: Partial<ScenarioData>): ScenarioData {
     unlinkSpace: null,
     mainSettingsMissing: false,
     scanSeconds: 0.3,
+    lookOnlyBuild: false,
     ...partial,
   };
 }
@@ -605,8 +610,12 @@ export const scenarios = {
         retailNew([fresh(M1), fresh(M2), fresh(M3), fresh(M4), fresh(M5), fresh(M6), fresh(M7), fresh(MB1), fresh(MB2)], { putOff: true }),
         version('wow_classic_era', 'wow_classic_era', [fresh(C1), fresh(C2)], { putOff: true }),
       ],
-      // The look-only build: every command that would change the game says "not yet".
-      fail: (['applyPlan', 'undo', 'backupEverything', 'setMain'] as const).map((command) => ({ command, code: 'notAvailableYet' as const })),
+      // The look-only build (CONTRACT "Two builds"): these commands say "not yet".
+      lookOnlyBuild: true,
+      fail: (['buildPlan', 'applyPlan', 'cancelWaiting', 'previewUndo', 'undo', 'backupEverything', 'setUpdateNotice'] as const).map((command) => ({
+        command,
+        code: 'notAvailableYet' as const,
+      })),
     }),
 
   // ---- Waiting and failures
@@ -653,6 +662,23 @@ export const scenarios = {
     base({
       versions: [retail([main(R1), linked(R2), broken(R3, 'gameUpdateUnlinked'), linked(R4)]), forever()],
       refuseOnce: { code: 'notEnoughSpace', drive: 'C:', neededBytes: 120 * MB, freeBytes: 40 * MB },
+    }),
+  planChanged: () =>
+    base({ history: [], versions: firstRunVersions(), refuseOnce: { code: 'planChanged' } }),
+  busyRefused: () =>
+    base({
+      versions: [retail([main(R1), linked(R2), broken(R3, 'gameUpdateUnlinked'), linked(R4)]), forever()],
+      refuseOnce: { code: 'busy' },
+    }),
+  refusedUnknown: () =>
+    base({
+      versions: [retail([main(R1), linked(R2), broken(R3, 'gameUpdateUnlinked'), linked(R4)]), forever()],
+      refuseOnce: { code: 'unknown', detail: 'recovery has not run yet' },
+    }),
+  heldFolder: () =>
+    base({
+      versions: [retail([main(R1), linked(R2, { conditions: ['changed'] }), linked(R3, { conditions: ['changed'] }), linked(R4)], { changedThings: ['keybinds'] })],
+      failOnce: { [id(R2)]: { code: 'fileInUse', program: 'CurseForge, WowUp' }, [id(R3)]: { code: 'fileInUse' } },
     }),
   unlinkNoSpace: () =>
     base({ versions: [retail([main(R1), linked(R2), linked(R3), linked(R4), linked(R5)])], unlinkSpace: { need: 480 * MB, free: 210 * MB } }),
@@ -721,6 +747,10 @@ export const scenarios = {
   unsupportedDrive: lookOnly('unsupportedDrive'),
   cloudFolder: lookOnly('cloudFolder', { cloudService: 'OneDrive' }),
   waitingToTidy: lookOnly('waitingToTidy'),
+  mainFolderStep: lookOnly('mainFolderMissing', {
+    lookOnlyAccounts: [MAIN],
+    recoveryStep: "WoW1's addon settings are on drive D:, which isn't connected. Connect drive D:, then press Check again, or pick another main.",
+  }),
 } satisfies Record<string, () => ScenarioData>;
 
 export type ScenarioName = keyof typeof scenarios;
@@ -742,7 +772,10 @@ export const scenarioGroups: { title: string; names: ScenarioName[] }[] = [
   },
   {
     title: 'Waiting and failures',
-    names: ['gameRunning', 'battleNetUpdating', 'oneFails', 'fileInUseKnown', 'accessDenied', 'ransomware', 'notEnoughSpace', 'unlinkNoSpace', 'manyAccountsRun'],
+    names: [
+      'gameRunning', 'battleNetUpdating', 'oneFails', 'fileInUseKnown', 'heldFolder', 'accessDenied', 'ransomware', 'notEnoughSpace', 'unlinkNoSpace',
+      'manyAccountsRun', 'planChanged', 'busyRefused', 'refusedUnknown',
+    ],
   },
   { title: 'Change main and History', names: ['changeMain', 'changeMainMissing', 'backupMissing'] },
   { title: 'App notices', names: ['interrupted', 'interruptedFirstRun', 'interruptedGameOpen', 'preferencesReadOnly', 'runFromZip', 'macPreview'] },
@@ -750,7 +783,7 @@ export const scenarioGroups: { title: string; names: ScenarioName[] }[] = [
     title: 'Look only',
     names: [
       'safeMode', 'otherWindowsUser', 'movedByAnotherTool', 'restorePointsMoved', 'otherWindow', 'historyDamaged', 'newerHistory',
-      'programFiles', 'mainKeptOutside', 'mainFolderMissing', 'twoMains', 'unsupportedDrive', 'cloudFolder', 'waitingToTidy',
+      'programFiles', 'mainKeptOutside', 'mainFolderMissing', 'mainFolderStep', 'twoMains', 'unsupportedDrive', 'cloudFolder', 'waitingToTidy',
     ],
   },
 ];

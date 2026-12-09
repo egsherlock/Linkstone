@@ -46,6 +46,8 @@ type View =
       /** Coming back from a run the look-only build could not do: the pick is kept and a quiet note shows. */
       main?: string;
       previewOnly?: boolean;
+      /** Back from a run whose plan went stale: the review is built again, with a calm line. */
+      planChanged?: boolean;
     }
   | { name: 'working'; job: Job; back: View }
   | { name: 'changeMain'; versionId: string; preselect?: string; step?: 'pick' | 'confirm' }
@@ -358,7 +360,7 @@ export function App({ backend, now = () => new Date() }: { backend: Backend; now
         const recovered = banners.find((b) => b.id === 'recovered');
         return (
           <FirstRun
-            key={`${view.versionId}-${view.scope?.join() ?? ''}-${view.previewOnly ? 'p' : ''}`}
+            key={`${view.versionId}-${view.scope?.join() ?? ''}-${view.previewOnly ? 'p' : ''}${view.planChanged ? 'c' : ''}`}
             versionId={view.versionId}
             initialStep={view.step}
             scope={view.scope}
@@ -366,6 +368,7 @@ export function App({ backend, now = () => new Date() }: { backend: Backend; now
             notice={recovered && !back ? { text: recovered.text, onDismiss: () => setBanners((b) => b.filter((x) => x.id !== 'recovered')) } : null}
             initialMain={view.main}
             previewOnly={view.previewOnly}
+            planChanged={view.planChanged}
             onStart={(job) => start(job, view)}
             onLater={async () => goHome(await refreshScan(), view.versionId)}
             onCancel={back ? () => setView(back) : undefined}
@@ -389,6 +392,19 @@ export function App({ backend, now = () => new Date() }: { backend: Backend; now
               } else {
                 setBanners((b) => [...b.filter((x) => x.id !== 'preview'), { id: 'preview', tone: 'info', text: t.previewOnly, dismissible: true }]);
                 setView(back);
+              }
+            }}
+            onPlanChanged={() => {
+              // Never an error: nothing was done; show what will change now.
+              const back = view.back;
+              const job = view.job;
+              if (back.name === 'firstRun') {
+                setView({ ...back, step: 'review', main: job.kind !== 'undo' ? (job.req.main ?? undefined) : undefined, planChanged: true, previewOnly: false });
+              } else {
+                setBanners((b) => [...b.filter((x) => x.id !== 'planChanged'), { id: 'planChanged', tone: 'info', text: t.planChangedHome, dismissible: true }]);
+                void refreshScan()
+                  .catch(() => undefined)
+                  .then(() => setView(back));
               }
             }}
             onHistory={() => setView({ name: 'shell', versionId: view.job.versionId, section: 'history' })}
