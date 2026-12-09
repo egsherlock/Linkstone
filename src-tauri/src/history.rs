@@ -1,6 +1,9 @@
 //! History for the interface, from the engine's own reading of the journal and restore
 //! points (`linkstone_engine::history`), with what the contract adds: the things each
-//! entry changed, the entry a bring back undid, and the one that undid it. Reads only.
+//! entry changed, the entry a bring back undid, the one that undid it, and the main when
+//! it was made. Copied files come from the engine's own reading of copy records
+//! (`records::copy_history`): a bring back voids the copies it undid, and a "confirmed
+//! the same" record is never a copy. Reads only.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
@@ -9,13 +12,13 @@ use linkstone_core::journal::{self, Phase, steps};
 use linkstone_core::model::OpId;
 use linkstone_core::platform::Platform;
 use linkstone_core::restore::Store;
-use linkstone_engine::history::{BackupState as EBackup, EntryState};
+use linkstone_engine::history::{BackupState as EBackup, EntryState, NotUndoable as ENot};
 use linkstone_engine::records;
 use linkstone_engine::{OpKind, VersionInput};
 use linkstone_scan::status::LinkThing;
 use serde_json::Value;
 
-use crate::wire::{BackupState, HistoryEntry, HistoryKind, MovedBack};
+use crate::wire::{BackupState, HistoryEntry, HistoryKind, MovedBack, NotUndoable};
 
 fn kind_of(k: OpKind) -> Option<HistoryKind> {
     Some(match k {
@@ -76,6 +79,18 @@ fn facts(platform: &Platform, input: &VersionInput) -> HashMap<OpId, OpFacts> {
         records::U4,
         records::M2,
     ];
+    // Copies, as the engine reads them: only real copies, never voided ones.
+    for c in records::copy_history(&contents) {
+        if c.same {
+            continue;
+        }
+        if let Some(t) = thing_of(&c.thing) {
+            let f = out.entry(c.op).or_default();
+            if !f.things.contains(&t) {
+                f.things.push(t);
+            }
+        }
+    }
     for r in &contents.records {
         let f = out.entry(r.op).or_default();
         if r.step == steps::BEGIN {
@@ -94,20 +109,8 @@ fn facts(platform: &Platform, input: &VersionInput) -> HashMap<OpId, OpFacts> {
         if r.phase != Phase::Done || abandoned.contains(&(r.op, unit(&r.data))) {
             continue;
         }
-        let t = if addon_steps.contains(&r.step.as_str()) {
-            Some(LinkThing::AddonSettings)
-        } else if r.step == records::C3 || r.step == records::U_FILE {
-            r.data
-                .get("thing")
-                .and_then(Value::as_str)
-                .and_then(thing_of)
-        } else {
-            None
-        };
-        if let Some(t) = t
-            && !f.things.contains(&t)
-        {
-            f.things.push(t);
+        if addon_steps.contains(&r.step.as_str()) && !f.things.contains(&LinkThing::AddonSettings) {
+            f.things.push(LinkThing::AddonSettings);
         }
     }
     for f in out.values_mut() {
@@ -173,7 +176,8 @@ pub fn entries(
                 None
             },
             undid: f.and_then(|f| f.from).map(|o| o.to_string()),
-            undoable: can_undo && e.undoable && undone.is_none(),
+            // Exactly the engine's answer (and never in the look-only build).
+            undoable: can_undo && e.undoable,
             undone_by: undone,
             backup: match e.backup {
                 EBackup::None | EBackup::Ok => BackupState::Ok,
@@ -196,6 +200,19 @@ pub fn entries(
                     })
                     .collect()
             }),
+            not_undoable: e.not_undoable.map(|n| match n {
+                ENot::NotFinished => NotUndoable::NotFinished,
+                ENot::NothingToBringBack => NotUndoable::NothingToBringBack,
+                ENot::MainChangedSince => NotUndoable::MainChangedSince,
+                ENot::BackupMissing => NotUndoable::BackupMissing,
+                #[allow(unreachable_patterns)]
+                _ => NotUndoable::NothingToBringBack,
+            }),
+            // The `begin` record names the main after the operation; for anything but a
+            // change of main that is the main it was made under.
+            main_then: (e.not_undoable == Some(ENot::MainChangedSince))
+                .then(|| f.and_then(|f| f.main.clone()))
+                .flatten(),
         });
     }
     (out, h.older_backups.len() as u32, h.stored_bytes)

@@ -5,6 +5,7 @@ import type { HistoryId } from "./HistoryId";
 import type { HistoryKind } from "./HistoryKind";
 import type { LinkThing } from "./LinkThing";
 import type { MovedBack } from "./MovedBack";
+import type { NotUndoable } from "./NotUndoable";
 import type { Time } from "./Time";
 import type { VersionId } from "./VersionId";
 
@@ -22,4 +23,14 @@ adopted?: Array<AccountId>,
  * Files of this backup a later bring back moved back into place ("moved back on
  * ..."); not missing. Omitted when none.
  */
-movedBack?: Array<MovedBack>, };
+movedBack?: Array<MovedBack>, 
+/**
+ * Why this entry cannot be brought back, when it cannot (also absent in the look-only
+ * build, where nothing can be).
+ */
+notUndoable?: NotUndoable, 
+/**
+ * `mainChangedSince`: the main when this entry was made ("Change the main back to
+ * WoW1 first").
+ */
+mainThen?: AccountId, };

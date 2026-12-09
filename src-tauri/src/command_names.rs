@@ -33,7 +33,8 @@ pub const COMMANDS: &[&str] = &[
 ];
 
 // Commands that would change game files. In the look-only build each one answers
-// `notAvailableYet` (recover_pending answers an empty report).
+// `notAvailableYet` (recover_pending answers an empty report), except
+// `backup_everything`, which answers `notBuiltYet` in every build until it is built.
 pub const WRITE_COMMANDS: &[&str] = &[
     "recover_pending",
     "build_plan",

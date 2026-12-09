@@ -903,8 +903,8 @@ fn write_commands_answer_not_available_yet() {
         core.build_plan(req).unwrap_err(),
         core.apply_plan("p", &quiet).unwrap_err(),
         core.cancel_waiting("p").unwrap_err(),
-        core.preview_undo("h").unwrap_err(),
-        core.undo("h", false, &quiet).unwrap_err(),
+        core.preview_undo("h", None).unwrap_err(),
+        core.undo("h", false, None, &quiet).unwrap_err(),
         block_on(c::set_update_notice(true)).unwrap_err(),
     ];
     for e in &errors {

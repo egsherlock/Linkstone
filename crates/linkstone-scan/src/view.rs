@@ -220,6 +220,22 @@ pub struct AccountView {
     pub notes: Vec<Note>,
     #[ts(inline)]
     pub addon_data_size: AddonDataSizeView,
+    /// What this account had before it was first linked, when bringing that back for this
+    /// account alone would be accepted now. Filled by the app from the engine.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub before_linking: Option<BeforeLinking>,
+}
+
+/// The History entry whose backup holds an account's own settings from before it was
+/// first linked.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct BeforeLinking {
+    /// The History entry's id (a `HistoryId`).
+    pub history_id: String,
+    #[ts(as = "TimeTs")]
+    pub when: String,
 }
 
 // ---------------------------------------------------------------------------------------
@@ -738,6 +754,7 @@ fn account_view(
             AddonDataSize::Little => AddonDataSizeView::Little,
             AddonDataSize::Normal => AddonDataSizeView::Normal,
         },
+        before_linking: None,
     })
 }
 

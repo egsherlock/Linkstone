@@ -333,6 +333,36 @@ pub struct HistoryEntry {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub moved_back: Option<Vec<MovedBack>>,
+    /// Why this entry cannot be brought back, when it cannot (also absent in the look-only
+    /// build, where nothing can be).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub not_undoable: Option<NotUndoable>,
+    /// `mainChangedSince`: the main when this entry was made ("Change the main back to
+    /// WoW1 first").
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional, as = "Option<AccountIdTs>")]
+    pub main_then: Option<String>,
+}
+
+/// Why a History entry cannot be brought back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum NotUndoable {
+    NotFinished,
+    NothingToBringBack,
+    MainChangedSince,
+    BackupMissing,
+}
+
+/// Bytes the restore points of one version hold.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct VersionBytes {
+    #[ts(as = "VersionIdTs")]
+    pub version_id: String,
+    #[ts(type = "number")]
+    pub bytes: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
@@ -357,6 +387,10 @@ pub struct HistoryResult {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional, type = "number")]
     pub stored_bytes: Option<u64>,
+    /// The same, per version (versions with none are left out).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub stored_by_version: Option<Vec<VersionBytes>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
@@ -395,6 +429,8 @@ pub enum PlanKind {
     Update,
     ChangeMain,
     UnlinkAll,
+    /// Unlink only the accounts in `include` (not the main; at least one).
+    Unlink,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]

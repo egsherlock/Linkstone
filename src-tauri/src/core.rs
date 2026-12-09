@@ -451,6 +451,9 @@ impl AppCore {
             let step = self.recovery_step(version_id);
             d.card.set_recovery_step(step.clone());
             d.version.card.set_recovery_step(step);
+            // HOOK (beforeLinking): fill each account's `before_linking` from the engine's
+            // read-only "what it had before it was first linked" when that function lands.
+            // Until then the field stays absent.
             Ok(d)
         })
     }
@@ -489,13 +492,33 @@ impl AppCore {
         };
         let (prefs, app) = self.snapshot();
         let mut result = HistoryResult::default();
+        // Each version's list is newest first by its own journal order; across versions
+        // they are merged by time, so a version's own order is never changed.
+        let mut lists: Vec<std::collections::VecDeque<crate::wire::HistoryEntry>> = Vec::new();
         for v in versions {
             let input = self.input_for(v, &prefs, &app, None).0;
             let (entries, older, stored) = history::entries(&self.platform, &input, crate::CHANGES);
-            result.entries.extend(entries);
+            lists.push(entries.into());
             result.older_backups += older;
             if stored > 0 {
                 *result.stored_bytes.get_or_insert(0) += stored;
+                result.stored_by_version.get_or_insert_with(Vec::new).push(
+                    crate::wire::VersionBytes {
+                        version_id: v.id.0.clone(),
+                        bytes: stored,
+                    },
+                );
+            }
+        }
+        loop {
+            let next = lists
+                .iter()
+                .enumerate()
+                .filter_map(|(i, l)| l.front().map(|e| (i, e.when.parse::<Timestamp>().ok())))
+                .max_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(&a.0)));
+            let Some((i, _)) = next else { break };
+            if let Some(e) = lists[i].pop_front() {
+                result.entries.push(e);
             }
         }
         Ok(result)

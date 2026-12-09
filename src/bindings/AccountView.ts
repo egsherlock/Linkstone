@@ -2,6 +2,7 @@
 import type { AccountCondition } from "./AccountCondition";
 import type { AccountId } from "./AccountId";
 import type { AccountNote } from "./AccountNote";
+import type { BeforeLinking } from "./BeforeLinking";
 import type { Character } from "./Character";
 import type { LastPlayed } from "./LastPlayed";
 import type { LinkThing } from "./LinkThing";
@@ -50,4 +51,9 @@ isNew: boolean,
 /**
  * From the same evaluation as the version's card.
  */
-conditions: Array<AccountCondition>, reason: StatusReason | null, ownThings: Array<LinkThing>, uses: Array<LinkThing>, broken: Array<LinkThing>, notes: Array<AccountNote>, addonDataSize: "none" | "little" | "normal", };
+conditions: Array<AccountCondition>, reason: StatusReason | null, ownThings: Array<LinkThing>, uses: Array<LinkThing>, broken: Array<LinkThing>, notes: Array<AccountNote>, addonDataSize: "none" | "little" | "normal", 
+/**
+ * What this account had before it was first linked, when bringing that back for this
+ * account alone would be accepted now. Filled by the app from the engine.
+ */
+beforeLinking?: BeforeLinking, };

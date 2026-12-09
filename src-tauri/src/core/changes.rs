@@ -362,11 +362,25 @@ impl AppCore {
                 include.push(t.clone());
             }
         }
+        let unlink_some = req.kind == PlanKind::Unlink;
+        if unlink_some {
+            if req
+                .include
+                .iter()
+                .any(|a| Some(a) == main.as_ref().map(|m| &m.0))
+            {
+                return Err(UiError::unknown("the main cannot be unlinked"));
+            }
+            if include.is_empty() {
+                return Err(UiError::unknown("choose at least one account to unlink"));
+            }
+        }
         let kind = match req.kind {
             PlanKind::Link => RequestKind::Link,
             PlanKind::Repair => RequestKind::Fix,
             PlanKind::Update => RequestKind::Update,
-            PlanKind::UnlinkAll => RequestKind::UnlinkAll,
+            // Unlinking some accounts is the engine's unlink with those accounts.
+            PlanKind::UnlinkAll | PlanKind::Unlink => RequestKind::UnlinkAll,
             PlanKind::ChangeMain => RequestKind::ChangeMain {
                 new_main: AccountId(
                     req.new_main
@@ -391,6 +405,10 @@ impl AppCore {
             .with_share(map::share_set(&req.link))
             .with_answers(answers);
         // The review shows every account's plan; the run covers the switched-on ones.
+        let mut base = base;
+        if unlink_some {
+            base.accounts = include.clone();
+        }
         let display = plan_of(&base)?;
         let mut run_req = base.clone();
         if link {
@@ -536,7 +554,7 @@ impl AppCore {
             Exec::Refused(e) => return Ok(refused(e)),
         };
         lock(&self.plans).remove(plan_id);
-        self.after_change(&cached, report.new_main.clone(), !report.done.is_empty());
+        self.after_change(&cached, report.new_main.clone(), &report.done);
         let mut result = self.result_of(&report, &plan, &cached.drive);
         self.remember_attention(
             &cached.version_id,
@@ -642,10 +660,14 @@ impl AppCore {
     }
 
     /// After a run: the main and the link switches are saved, and the scan refreshed.
-    fn after_change(&self, cached: &CachedPlan, new_main: Option<AccountId>, any_done: bool) {
-        if any_done {
+    /// After a run: the main and the Link switches are saved, and the scan refreshed. A
+    /// link saves every account's switch as chosen; an unlink (some or all) switches off
+    /// each account it unlinked, so the Home card does not ask to link it again.
+    fn after_change(&self, cached: &CachedPlan, new_main: Option<AccountId>, done: &[AccountId]) {
+        if !done.is_empty() {
             let vid = linkstone_core::model::VersionId(cached.version_id.clone());
             let link = cached.req.kind == PlanKind::Link;
+            let unlink = matches!(cached.req.kind, PlanKind::Unlink | PlanKind::UnlinkAll);
             let main = new_main.or_else(|| cached.input.main.clone());
             let _ = self.update_prefs(|prefs, _| {
                 let vp = prefs.version_mut(&vid);
@@ -659,6 +681,13 @@ impl AppCore {
                             continue;
                         }
                         vp.account_mut(&a.id).include = Some(cached.include.contains(&a.id));
+                    }
+                }
+                if unlink {
+                    for a in done {
+                        if Some(a) != main.as_ref() {
+                            vp.account_mut(a).include = Some(false);
+                        }
                     }
                 }
             });
@@ -727,22 +756,35 @@ impl AppCore {
         input: &VersionInput,
         op: OpId,
         accept_partial: bool,
+        accounts: Option<&[String]>,
     ) -> Result<engine::Plan, UiError> {
-        let req = Request::new(RequestKind::BringBack { from: op }).with_answers(Answers {
+        let mut req = Request::new(RequestKind::BringBack { from: op }).with_answers(Answers {
             accept_partial,
             ..Answers::default()
         });
+        if let Some(only) = accounts {
+            if only.is_empty() {
+                return Err(UiError::unknown(
+                    "choose at least one account to bring back",
+                ));
+            }
+            req.accounts = only.iter().map(|a| AccountId(a.clone())).collect();
+        }
         let game = self.game_for(v, None);
         engine::plan(&self.platform, input, &req, &game).map_err(|e| map::engine_error(&e))
     }
 
     /// What "Bring back" would do. Changes nothing.
-    pub fn preview_undo(&self, history_id: &str) -> Result<UndoPreview, UiError> {
+    pub fn preview_undo(
+        &self,
+        history_id: &str,
+        accounts: Option<&[String]>,
+    ) -> Result<UndoPreview, UiError> {
         if !crate::CHANGES {
             return Err(UiError::not_available_yet("preview_undo"));
         }
         let (v, input, op, entries) = self.find_entry(history_id)?;
-        let plan = self.bring_back_plan(&v, &input, op, true)?;
+        let plan = self.bring_back_plan(&v, &input, op, true, accounts)?;
         let drive = String::new();
         let _ = map::blockers(
             &plan
@@ -800,6 +842,7 @@ impl AppCore {
         &self,
         history_id: &str,
         accept_partial: bool,
+        accounts: Option<&[String]>,
         on: OnProgress<'_>,
     ) -> Result<ApplyResult, UiError> {
         let platform = self.real("undo")?;
@@ -811,7 +854,10 @@ impl AppCore {
         if let Err(e) = self.ensure_ready(platform, &v) {
             return Ok(refused(e));
         }
-        let plan = self.bring_back_plan(&v, &input, op, accept_partial)?;
+        let plan = match self.bring_back_plan(&v, &input, op, accept_partial, accounts) {
+            Ok(p) => p,
+            Err(e) => return Ok(refused(e)),
+        };
         let drive = self.checks(&v).drive.drive.clone();
         // Refusals the interface has words for (a later change of main, a missing
         // backup...) before anything runs.
@@ -859,7 +905,7 @@ impl AppCore {
             include: Vec::new(),
             drive: drive.clone(),
         };
-        self.after_change(&cached, report.new_main.clone(), !report.done.is_empty());
+        self.after_change(&cached, report.new_main.clone(), &report.done);
         Ok(self.result_of(&report, &plan, &drive))
     }
 }

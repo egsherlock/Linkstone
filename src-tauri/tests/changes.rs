@@ -417,12 +417,12 @@ fn first_run_then_bring_back() {
 
     // Bring back.
     let hid = r.history_id.unwrap();
-    let pv = to_json(&core.preview_undo(&hid).unwrap());
+    let pv = to_json(&core.preview_undo(&hid, None).unwrap());
     assert_eq!(pv["comesBack"], json!([acc(2), acc(3)]), "{pv}");
     assert_eq!(pv["perAccountNow"][0]["now"], json!("linkedToMain"));
     assert_eq!(pv["alsoUndoesNewer"], json!(false));
     let mid = fx.snap();
-    let u = core.undo(&hid, false, &|_| {}).unwrap();
+    let u = core.undo(&hid, false, None, &|_| {}).unwrap();
     assert_eq!(u.done, 2, "{u:?}");
     assert!(fx.is_real(2) && fx.is_real(3));
     assert_nothing_lost(&mid, &fx.snap());
@@ -437,7 +437,12 @@ fn first_run_then_bring_back() {
     assert_eq!(e[0]["kind"], json!("bringBack"));
     assert_eq!(e[0]["undid"], json!(hid));
     assert_eq!(e[1]["undoneBy"], e[0]["id"]);
-    assert_eq!(e[1]["undoable"], json!(false));
+    // `undoable` is exactly the engine's answer; it never contradicts `notUndoable`.
+    assert_eq!(
+        e[1]["undoable"] == json!(false),
+        e[1].get("notUndoable").is_some(),
+        "{h}"
+    );
 }
 
 #[test]
@@ -618,7 +623,8 @@ fn unlink_all_then_link_again() {
     assert_same(&main_before, &fx.main_snap(1));
     let d = detail(&core, &id);
     assert_eq!(st(&d), ["main", "notLinked", "notLinked"], "{d}");
-    assert_eq!(d["card"]["kind"], json!("notLinked"), "{d}");
+    // Unlinked on purpose: switched off, so the card does not ask to link them again.
+    assert_eq!(d["card"]["kind"], json!("linked"), "{d}");
     let before = fx.snap();
     run(&core, link_req(&id, &[2, 3], None), 2);
     assert!(fx.linked_to(2, 1) && fx.linked_to(3, 1));
@@ -1059,7 +1065,7 @@ fn the_journals_main_wins_over_a_stale_preference() {
         .find(|e| e["id"] == json!(change))
         .unwrap()
         .clone();
-    match core.preview_undo(&change) {
+    match core.preview_undo(&change, None) {
         Ok(pv) => assert_eq!(entry["undoable"], json!(true), "{pv:?} {entry}"),
         Err(e) => assert_eq!(entry["undoable"], json!(false), "{e:?} {entry}"),
     }
@@ -1211,7 +1217,7 @@ fn settings_holding_a_link_are_linked_and_come_back_with_it() {
     assert_eq!(r.done, 1, "{r:?}");
     assert!(fx.linked_to(2, 1));
     let u = core
-        .undo(r.history_id.as_deref().unwrap(), false, &|_| {})
+        .undo(r.history_id.as_deref().unwrap(), false, None, &|_| {})
         .unwrap();
     assert_eq!(u.done, 1, "{u:?}");
     assert!(fx.is_real(2));
@@ -1239,10 +1245,10 @@ fn bringing_back_something_from_before_a_main_change_is_refused() {
     let res = apply(&core, &core.build_plan(r).unwrap());
     assert!(res.refused.is_none() && res.failed.is_empty(), "{res:?}");
     let before = fx.snap();
-    let e = core.preview_undo(&first).unwrap_err();
+    let e = core.preview_undo(&first, None).unwrap_err();
     assert_eq!(e.code, ErrorCode::MainChangedSince, "{e:?}");
     assert_eq!(e.detail.as_deref(), Some("Change the main back first"));
-    let u = core.undo(&first, false, &|_| {}).unwrap();
+    let u = core.undo(&first, false, None, &|_| {}).unwrap();
     assert_eq!(u.refused.map(|e| e.code), Some(ErrorCode::MainChangedSince));
     assert_eq!(u.done, 0);
     assert_same(&before, &fx.snap());
@@ -1364,4 +1370,240 @@ fn a_crash_after_the_backup_then_a_new_folder_at_p_loses_nothing() {
     let rolled = !rep["rolledBack"].as_array().unwrap().is_empty();
     let attention = rep.get("attention").is_some();
     assert!(rolled || attention, "{rep}");
+}
+
+// ---------------------------------------------------------------------------------------
+// Unlinking some accounts, bringing back for some, History across versions
+
+fn prefs_include(fx: &Fx, id: &str, n: u32) -> Value {
+    let p = fx
+        .app_dir
+        .path()
+        .join("io.example.linkstone")
+        .join("preferences.json");
+    let v: Value = serde_json::from_slice(&std::fs::read(p).unwrap()).unwrap();
+    v["versions"][id]["accounts"][acc(n)]["include"].clone()
+}
+
+#[test]
+fn unlink_one_of_three_accounts() {
+    let fx = Fx::new(|v| {
+        let one = v.add_account(acc(1));
+        one.add_character("Silvermoon", "Thunderhoof");
+        v.add_account(acc(2));
+        v.add_account(acc(3));
+        v.add_account(acc(4));
+    });
+    let core = fx.start();
+    let id = fx.id(&core);
+    run(&core, link_req(&id, &[2, 3, 4], Some(1)), 3);
+
+    // Refused: nothing chosen, or the main.
+    let nothing = BuildPlanRequest {
+        kind: PlanKind::Unlink,
+        ..link_req(&id, &[], None)
+    };
+    assert!(core.build_plan(nothing).is_err());
+    let the_main = BuildPlanRequest {
+        kind: PlanKind::Unlink,
+        ..link_req(&id, &[1], None)
+    };
+    assert!(core.build_plan(the_main).is_err());
+
+    let before = fx.snap();
+    let main_before = fx.main_snap(1);
+    let unlink = BuildPlanRequest {
+        kind: PlanKind::Unlink,
+        ..link_req(&id, &[3], None)
+    };
+    let plan = core.build_plan(unlink).unwrap();
+    assert_eq!(plan.kind, PlanKind::Unlink);
+    let ids: Vec<&str> = plan
+        .accounts
+        .iter()
+        .map(|a| a.account_id.as_str())
+        .collect();
+    assert_eq!(ids, [acc(3).as_str()], "{plan:?}");
+    let r = apply(&core, &plan);
+    assert_eq!(r.done, 1, "{r:?}");
+    assert!(fx.is_real(3) && fx.linked_to(2, 1) && fx.linked_to(4, 1));
+    assert_nothing_lost(&before, &fx.snap());
+    assert_same(&main_before, &fx.main_snap(1));
+
+    let d = detail(&core, &id);
+    assert_eq!(st(&d), ["main", "linked", "notLinked", "linked"], "{d}");
+    assert_eq!(row(&d, 3)["include"], json!(false));
+    assert_eq!(row(&d, 3)["reason"], json!("turnedOff"));
+    // Switched off, so the Home card does not ask to link it again.
+    assert_eq!(d["card"]["kind"], json!("linked"), "{d}");
+    assert_eq!(prefs_include(&fx, &id, 3), json!(false));
+    let h = to_json(&core.history(Some(&id)).unwrap());
+    assert_eq!(h["entries"][0]["kind"], json!("unlinkAll"), "{h}");
+    assert_eq!(h["entries"][0]["accountIds"], json!([acc(3)]), "{h}");
+
+    // A later link that includes it switches it back on.
+    run(&core, link_req(&id, &[2, 3, 4], None), 1);
+    assert!(fx.linked_to(3, 1));
+    assert_eq!(prefs_include(&fx, &id, 3), json!(true));
+    assert_eq!(
+        st(&detail(&core, &id)),
+        ["main", "linked", "linked", "linked"]
+    );
+}
+
+#[test]
+fn unlink_all_switches_every_account_off() {
+    let fx = Fx::retail();
+    let core = fx.start();
+    let id = fx.id(&core);
+    first_run(&fx, &core, &id);
+    run(&core, req(&id, PlanKind::UnlinkAll), 2);
+    assert_eq!(prefs_include(&fx, &id, 2), json!(false));
+    assert_eq!(prefs_include(&fx, &id, 3), json!(false));
+    let d = detail(&core, &id);
+    assert_eq!(d["card"]["kind"], json!("linked"), "{d}");
+}
+
+#[test]
+fn bring_back_for_one_account_of_three() {
+    let fx = Fx::new(|v| {
+        let one = v.add_account(acc(1));
+        one.add_character("Silvermoon", "Thunderhoof");
+        v.add_account(acc(2));
+        v.add_account(acc(3));
+        v.add_account(acc(4));
+    });
+    let core = fx.start();
+    let id = fx.id(&core);
+    let three_before = Snapshot::take(&fx.account_dir(3));
+    let r = run(&core, link_req(&id, &[2, 3, 4], Some(1)), 3);
+    let hid = r.history_id.unwrap();
+    let pv = to_json(&core.preview_undo(&hid, Some(&[acc(3)])).unwrap());
+    assert_eq!(pv["comesBack"], json!([acc(3)]), "{pv}");
+    assert!(core.preview_undo(&hid, Some(&[])).is_err());
+    let before = fx.snap();
+    let u = core.undo(&hid, false, Some(&[acc(3)]), &|_| {}).unwrap();
+    assert_eq!(u.done, 1, "{u:?}");
+    assert!(fx.is_real(3) && fx.linked_to(2, 1) && fx.linked_to(4, 1));
+    assert_same(&three_before, &Snapshot::take(&fx.account_dir(3)));
+    assert_nothing_lost(&before, &fx.snap());
+    let d = detail(&core, &id);
+    assert_eq!(statuses(&d)[2].1, "notLinked", "{d}");
+    assert_eq!(statuses(&d)[1].1, "linked");
+    assert_eq!(statuses(&d)[3].1, "linked");
+    let h = to_json(&core.history(Some(&id)).unwrap());
+    assert_eq!(h["entries"][0]["kind"], json!("bringBack"));
+    assert_eq!(h["entries"][0]["accountIds"], json!([acc(3)]), "{h}");
+}
+
+#[test]
+fn history_across_two_versions_is_merged_newest_first() {
+    let fx = Fx::retail();
+    std::fs::write(
+        fx.install.root().join(".build.info"),
+        "Branch!STRING:0|Active!DEC:1|Build Key!HEX:16|CDN Key!HEX:16|Version!STRING:0|Product!STRING:0\neu|1|0123|4567|12.1.7.71319|wow\neu|1|0123|4567|1.60.1.71309|wowf\n",
+    )
+    .unwrap();
+    let forever = fx.install.version("_forever_", "wowf", "Wow.exe");
+    forever
+        .add_account(acc(1))
+        .add_character("93", "Ashwin-Thorne");
+    forever.add_account(acc(2));
+    let core = fx.start();
+    let scan = core.scan(true);
+    let id_of = |code| {
+        scan.versions
+            .iter()
+            .find(|v| v.code == code)
+            .unwrap()
+            .id
+            .0
+            .clone()
+    };
+    let retail = id_of(linkstone_scan::VersionCode::Wow);
+    let wowf = id_of(linkstone_scan::VersionCode::Wowf);
+    let pause = || std::thread::sleep(Duration::from_millis(30));
+    let a = run(&core, link_req(&retail, &[2], Some(1)), 1)
+        .history_id
+        .unwrap();
+    pause();
+    let b = run(&core, link_req(&wowf, &[2], Some(1)), 1)
+        .history_id
+        .unwrap();
+    pause();
+    let c = run(&core, link_req(&retail, &[2, 3], None), 1)
+        .history_id
+        .unwrap();
+    let h = to_json(&core.history(None).unwrap());
+    let got: Vec<(String, String)> = h["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| {
+            (
+                e["id"].as_str().unwrap().to_string(),
+                e["versionId"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        got,
+        [(c, retail.clone()), (b, wowf.clone()), (a, retail.clone())],
+        "{h}"
+    );
+    let by: Vec<&str> = h["storedByVersion"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v["versionId"].as_str().unwrap())
+        .collect();
+    assert!(
+        by.contains(&retail.as_str()) && by.contains(&wowf.as_str()),
+        "{h}"
+    );
+    let total: u64 = h["storedByVersion"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v["bytes"].as_u64().unwrap())
+        .sum();
+    assert_eq!(h["storedBytes"].as_u64().unwrap(), total);
+}
+
+#[test]
+fn an_entry_from_before_a_main_change_names_the_old_main_until_changed_back() {
+    let fx = Fx::retail();
+    let core = fx.start();
+    let id = fx.id(&core);
+    let first = first_run(&fx, &core, &id).history_id.unwrap();
+    let change = |to: u32| {
+        let mut r = req(&id, PlanKind::ChangeMain);
+        r.new_main = Some(acc(to));
+        r.winner = Some(Winner::Current);
+        let res = apply(&core, &core.build_plan(r).unwrap());
+        assert!(res.refused.is_none() && res.failed.is_empty(), "{res:?}");
+    };
+    let entry = |core: &AppCore| {
+        let h = to_json(&core.history(Some(&id)).unwrap());
+        h["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["id"] == json!(first))
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(entry(&core)["undoable"], json!(true));
+    change(2);
+    let e = entry(&core);
+    assert_eq!(e["undoable"], json!(false), "{e}");
+    assert_eq!(e["notUndoable"], json!("mainChangedSince"), "{e}");
+    assert_eq!(e["mainThen"], json!(acc(1)), "{e}");
+    change(1);
+    let e = entry(&core);
+    assert_eq!(e["undoable"], json!(true), "{e}");
+    assert!(
+        e.get("notUndoable").is_none() && e.get("mainThen").is_none(),
+        "{e}"
+    );
 }

@@ -16,6 +16,7 @@ use tauri::{AppHandle, State};
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
 
+use crate::close_guard::{CloseGuard, Scope};
 use crate::core::AppCore;
 use crate::wire::{
     AppInfo, ApplyResult, BackupResult, BuildPlanRequest, HistoryResult, PickFolderResult,
@@ -220,12 +221,18 @@ pub async fn build_plan(core: Core<'_>, req: BuildPlanRequest) -> Res<Plan> {
     blocking(core, move |c| c.build_plan(req)).await
 }
 
+/// Held open for the whole run so a close request waits for it (CR-08).
+type Guard<'a> = State<'a, Arc<CloseGuard>>;
+
 #[tauri::command]
 pub async fn apply_plan(
+    app: AppHandle,
+    guard: Guard<'_>,
     core: Core<'_>,
     plan_id: String,
     on_progress: Channel<ProgressEvent>,
 ) -> Res<ApplyResult> {
+    let _held = crate::CHANGES.then(|| Scope::begin(&guard, &app));
     blocking(core, move |c| c.apply_plan(&plan_id, &forward(on_progress))).await
 }
 
@@ -235,19 +242,37 @@ pub async fn cancel_waiting(core: Core<'_>, plan_id: String) -> Res<()> {
 }
 
 #[tauri::command]
-pub async fn preview_undo(core: Core<'_>, history_id: String) -> Res<UndoPreview> {
-    blocking(core, move |c| c.preview_undo(&history_id)).await
+/// `accounts`: only these accounts (absent: every account the entry changed).
+pub async fn preview_undo(
+    core: Core<'_>,
+    history_id: String,
+    accounts: Option<Vec<String>>,
+) -> Res<UndoPreview> {
+    blocking(core, move |c| {
+        c.preview_undo(&history_id, accounts.as_deref())
+    })
+    .await
 }
 
 #[tauri::command]
+/// `accounts`: only these accounts (absent: every account the entry changed).
 pub async fn undo(
+    app: AppHandle,
+    guard: Guard<'_>,
     core: Core<'_>,
     history_id: String,
     accept_partial: bool,
+    accounts: Option<Vec<String>>,
     on_progress: Channel<ProgressEvent>,
 ) -> Res<ApplyResult> {
+    let _held = crate::CHANGES.then(|| Scope::begin(&guard, &app));
     blocking(core, move |c| {
-        c.undo(&history_id, accept_partial, &forward(on_progress))
+        c.undo(
+            &history_id,
+            accept_partial,
+            accounts.as_deref(),
+            &forward(on_progress),
+        )
     })
     .await
 }

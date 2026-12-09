@@ -14,6 +14,7 @@ pub const CHANGES: bool = cfg!(feature = "changes");
 
 pub mod app_prefs;
 pub mod bindings;
+pub mod close_guard;
 pub mod command_names;
 pub mod commands;
 pub mod core;
@@ -31,7 +32,7 @@ use std::time::Duration;
 use linkstone_core::platform::Platform;
 use linkstone_scan::checks;
 use linkstone_scan::detect::default_product_db_paths;
-use tauri::{Manager, WebviewWindowBuilder};
+use tauri::{Emitter, Manager, WebviewWindowBuilder};
 use tauri_plugin_log::{RotationStrategy, Target, TargetKind};
 
 use crate::core::{AppCore, CoreConfig};
@@ -124,6 +125,7 @@ pub fn run() {
                 Some(webview_version),
             );
             app.manage(Arc::new(core));
+            app.manage(Arc::new(close_guard::CloseGuard::default()));
 
             // The window is hidden until the page has rendered and shows itself; this
             // only makes sure it appears if the page never gets that far.
@@ -144,6 +146,22 @@ pub fn run() {
                 }
             });
             Ok(())
+        })
+        // CR-08: closing the window while a change runs is held until it ends.
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event
+                && let Some(guard) = window.try_state::<Arc<close_guard::CloseGuard>>()
+                && guard.request_close() == close_guard::Decision::Hold
+            {
+                api.prevent_close();
+                log::info!("close held: a change is running");
+                let _ = window.emit(
+                    close_guard::CLOSE_HELD_EVENT,
+                    close_guard::CloseHeld {
+                        closes_when_done: true,
+                    },
+                );
+            }
         })
         .invoke_handler(tauri::generate_handler![
             commands::app_info,
@@ -174,9 +192,26 @@ pub fn run() {
             commands::dismiss_question,
             commands::dismiss_found_linked,
         ])
-        .run(tauri::generate_context!());
-    if let Err(e) = result {
-        log::error!("Linkstone stopped: {e}");
+        .build(tauri::generate_context!());
+    match result {
+        Ok(app) => app.run(|handle, event| {
+            // Quitting the app (Cmd+Q on macOS, or the last window going) while a change
+            // runs is held the same way.
+            if let tauri::RunEvent::ExitRequested { api, code, .. } = event
+                && code.is_none()
+                && let Some(guard) = handle.try_state::<Arc<close_guard::CloseGuard>>()
+                && guard.request_close() == close_guard::Decision::Hold
+            {
+                api.prevent_exit();
+                let _ = handle.emit(
+                    close_guard::CLOSE_HELD_EVENT,
+                    close_guard::CloseHeld {
+                        closes_when_done: true,
+                    },
+                );
+            }
+        }),
+        Err(e) => log::error!("Linkstone stopped: {e}"),
     }
 }
 
