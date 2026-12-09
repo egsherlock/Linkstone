@@ -563,8 +563,14 @@ impl AppCore {
                         .map(str::to_string)
                 })
                 .collect();
+            let with_class = v
+                .accounts
+                .iter()
+                .flat_map(|a| &a.characters)
+                .filter(|c| c.class_id.is_some())
+                .count();
             text.push_str(&format!(
-                "  {}: card {card}; first run {:?}; blockers [{}]\n",
+                "  {}: card {card}; first run {:?}; blockers [{}]; characters with a class {with_class}\n",
                 v.code.code(),
                 e.status.first_run_state,
                 blockers.join(", ")

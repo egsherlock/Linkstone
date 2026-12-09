@@ -250,6 +250,12 @@ impl Chr {
         touch(&self.path.join(name), at);
         self
     }
+
+    /// The character's `config-cache.wtf` with these exact bytes, logged out at `at`.
+    pub fn config_cache(&self, content: &[u8], at: Timestamp) -> &Chr {
+        write(&self.path.join("config-cache.wtf"), content, at);
+        self
+    }
 }
 
 pub fn only_version(scan: &Scan) -> &Version {

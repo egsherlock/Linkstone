@@ -162,6 +162,21 @@ fn main() {
                 st.history.unfinished.len()
             );
             println!("    statuses: {}", counts(st.rows.iter().map(|r| r.status)));
+            // Class (CHARACTERS 8): counts only, no names.
+            let chars: Vec<_> = v.accounts.iter().flat_map(|a| &a.characters).collect();
+            let with_class = chars.iter().filter(|c| c.class_id.is_some()).count();
+            let played_without = chars
+                .iter()
+                .filter(|c| c.class_id.is_none() && matches!(c.last_played, PlayTime::Played(_)))
+                .count();
+            println!(
+                "    classes: {with_class} of {} characters have a class; {played_without} played characters have none",
+                chars.len()
+            );
+            println!(
+                "    characters per class number: {}",
+                counts(chars.iter().filter_map(|c| c.class_id))
+            );
             println!(
                 "    K-classes: {}",
                 counts(

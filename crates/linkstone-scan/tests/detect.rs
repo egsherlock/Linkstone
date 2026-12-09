@@ -879,3 +879,180 @@ fn mac_picked_folder_without_build_info() {
     assert_eq!(v.build_version, None);
     assert_eq!(v.accounts.len(), 1);
 }
+
+// ---------------------------------------------------------------- class (CHARACTERS 8)
+
+fn config(class: &str) -> Vec<u8> {
+    format!("SET lastCharacterIndex \"0\"\nSET EJLootClass \"{class}\"\nSET EJLootSpec \"0\"\n")
+        .into_bytes()
+}
+
+fn classes_of(v: &Version, account: &str) -> Vec<(String, Option<u8>)> {
+    let mut out: Vec<(String, Option<u8>)> = v
+        .account(account)
+        .unwrap()
+        .characters
+        .iter()
+        .map(|c| (c.name.clone(), c.class_id))
+        .collect();
+    out.sort();
+    out
+}
+
+/// One version with one character per value, scanned.
+fn class_scan(code: VersionCode, build: &str, values: &[&str]) -> Vec<(String, Option<u8>)> {
+    let fake = Fake::new();
+    let root = fake.root("World of Warcraft", &[(code.code(), true, build)]);
+    let v = root.version(code);
+    let a = v.account("1#1");
+    for (i, value) in values.iter().enumerate() {
+        a.character("Realm", &format!("C{i:02}"))
+            .config_cache(&config(value), ago(1 + i as i64, 0));
+    }
+    let scan = scan_root(&fake, &root);
+    classes_of(only_version(&scan), "1#1")
+}
+
+#[test]
+fn class_valid_values_per_version_family() {
+    let all: Vec<String> = (1..=13).map(|i| i.to_string()).collect();
+    let all: Vec<&str> = all.iter().map(String::as_str).collect();
+    let got = |code, build| -> Vec<Option<u8>> {
+        class_scan(code, build, &all)
+            .into_iter()
+            .map(|(_, c)| c)
+            .collect()
+    };
+    let some = |ids: &[u8]| -> Vec<Option<u8>> {
+        (1..=13u8).map(|i| ids.contains(&i).then_some(i)).collect()
+    };
+    let retail: Vec<u8> = (1..=13).collect();
+    let original = [1, 2, 3, 4, 5, 7, 8, 9, 11];
+    assert_eq!(got(VersionCode::Wow, "12.1.7.71319"), some(&retail));
+    assert_eq!(got(VersionCode::Wowt, "12.2.0.71500"), some(&retail));
+    assert_eq!(got(VersionCode::Wowf, "1.60.1.71309"), some(&original));
+    assert_eq!(
+        got(VersionCode::WowClassicEra, "1.15.9.71313"),
+        some(&original)
+    );
+    assert_eq!(
+        got(VersionCode::WowAnniversary, "2.5.6.71321"),
+        some(&original)
+    );
+    assert_eq!(
+        got(VersionCode::WowClassicTitan, "3.80.2.71312"),
+        some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 11])
+    );
+    assert_eq!(
+        got(VersionCode::WowClassic, "5.5.4.71317"),
+        some(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11])
+    );
+}
+
+#[test]
+fn class_invalid_values_give_none() {
+    let bad = [
+        "-1",
+        "0",
+        "14",
+        "15",
+        "16",
+        "999",
+        "",
+        "warrior",
+        "3.5",
+        "99999999999999999999",
+    ];
+    for (name, class) in class_scan(VersionCode::Wow, "12.1.7.71319", &bad) {
+        assert_eq!(class, None, "{name}");
+    }
+    // 12 (Demon Hunter) does not exist on Classic Era.
+    let era = class_scan(
+        VersionCode::WowClassicEra,
+        "1.15.9.71313",
+        &["12", "6", "10", "13"],
+    );
+    assert!(era.iter().all(|(_, c)| c.is_none()), "{era:?}");
+}
+
+#[test]
+fn class_last_line_wins_and_line_endings_and_spacing() {
+    let (fake, root, v) = retail();
+    let a = v.account("1#1");
+    a.character("Realm", "Twice")
+        .config_cache(b"SET EJLootClass \"9\"\nSET EJLootClass \"3\"\n", ago(1, 0));
+    a.character("Realm", "Crlf").config_cache(
+        b"SET a \"1\"\r\nSET EJLootClass \"8\"\r\nSET b \"2\"\r\n",
+        ago(2, 0),
+    );
+    a.character("Realm", "Lf")
+        .config_cache(b"SET EJLootClass \"11\"", ago(3, 0));
+    a.character("Realm", "Spaced")
+        .config_cache(b"  set   ejlootclass   \" 2 \"  \n", ago(4, 0));
+    a.character("Realm", "Missing")
+        .config_cache(b"SET EJLootSpec \"62\"\n", ago(5, 0));
+    a.character("Realm", "NoConfig").played(ago(6, 0));
+    a.character("Realm", "Binary")
+        .config_cache(&[0xff, 0x00, 0xfe, b'S', b'E', b'T'], ago(7, 0));
+    let scan = scan_root(&fake, &root);
+    let v = only_version(&scan);
+    let got = classes_of(v, "1#1");
+    let expect = [
+        ("Binary", None),
+        ("Crlf", Some(8)),
+        ("Lf", Some(11)),
+        ("Missing", None),
+        ("NoConfig", None),
+        ("Spaced", Some(2)),
+        ("Twice", Some(3)),
+    ];
+    let expect: Vec<(String, Option<u8>)> =
+        expect.iter().map(|(n, c)| (n.to_string(), *c)).collect();
+    assert_eq!(got, expect);
+}
+
+#[test]
+fn class_no_config_file_gives_none() {
+    let (fake, root, v) = retail();
+    // `played` writes an empty config-cache.wtf; a folder with only AddOns.txt has none.
+    v.account("1#1")
+        .character("Realm", "Unplayed")
+        .addons_txt(ago(1, 0));
+    let scan = scan_root(&fake, &root);
+    assert_eq!(
+        classes_of(only_version(&scan), "1#1"),
+        vec![("Unplayed".to_string(), None)]
+    );
+}
+
+#[test]
+fn class_is_not_read_through_links() {
+    let (fake, root, v) = retail();
+    let a = v.account("1#1");
+    a.character("Realm", "Real")
+        .config_cache(&config("4"), ago(1, 0));
+    // A character folder that is a link to a folder with a valid class.
+    let elsewhere = fake.path().join("Elsewhere character");
+    fs::create_dir_all(&elsewhere).unwrap();
+    write(&elsewhere.join("config-cache.wtf"), &config("5"), ago(1, 0));
+    dir_link(&fake, &elsewhere, &a.path.join("Realm").join("Linked"));
+    // A config file that is a link (a file symbolic link, where this PC allows one).
+    let target = fake.path().join("other-config.wtf");
+    write(&target, &config("8"), ago(1, 0));
+    let c = a.character("Realm", "FileLink");
+    touch(&c.path.join("layout-local.txt"), ago(2, 0));
+    #[cfg(windows)]
+    let made = std::os::windows::fs::symlink_file(&target, c.path.join("config-cache.wtf")).is_ok();
+    #[cfg(unix)]
+    let made = std::os::unix::fs::symlink(&target, c.path.join("config-cache.wtf")).is_ok();
+    let scan = scan_root(&fake, &root);
+    let got = classes_of(only_version(&scan), "1#1");
+    let class = |n: &str| got.iter().find(|(x, _)| x == n).map(|(_, c)| *c);
+    assert_eq!(class("Real"), Some(Some(4)));
+    assert_eq!(class("Linked"), Some(None), "{got:?}");
+    if made {
+        assert_eq!(class("FileLink"), Some(None), "{got:?}");
+    } else {
+        eprintln!("file symbolic links are not allowed here; that case was not run");
+    }
+}

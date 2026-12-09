@@ -289,6 +289,10 @@ pub struct Character {
     pub last_played: PlayTime,
     /// In the newest `AddOns.txt` cluster: probably still on the game's list (a hint).
     pub in_newest_addons_cluster: bool,
+    /// The game's class ID (1 Warrior to 13 Evoker), from the last `SET EJLootClass` in
+    /// the character's `config-cache.wtf`, when it is a class of this game version
+    /// (CHARACTERS 8). `None` when unknown; never guessed.
+    pub class_id: Option<u8>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

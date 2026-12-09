@@ -287,7 +287,13 @@ pub(super) fn read_accounts(
         let walk = if folder_is_link {
             AccountWalk::default()
         } else {
-            characters::walk_account(d, &inner, forever, now)
+            characters::walk_account(
+                d,
+                &inner,
+                forever,
+                characters::ClassSet::of(version.code, version.expansion),
+                now,
+            )
         };
         let addon_data = if folder_is_link {
             AddonData {

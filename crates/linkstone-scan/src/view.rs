@@ -90,6 +90,12 @@ pub struct CharacterView {
     /// Probably still on the game's own list: in the newest `AddOns.txt` cluster, or
     /// always true when the count comes from folders only.
     pub listed: bool,
+    /// The game's class ID (1 Warrior to 13 Evoker) when the character's own settings
+    /// name one valid for this version (CHARACTERS 8); absent when unknown. The
+    /// interface owns names and colours.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub class_id: Option<u8>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
@@ -561,6 +567,7 @@ pub fn character_view(account: &Account, c: &Character) -> CharacterView {
         place: c.place.as_ref().map(place_view),
         last_played: last_played(c.last_played),
         listed: probably_listed(account, c),
+        class_id: c.class_id,
     }
 }
 

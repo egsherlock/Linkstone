@@ -8,4 +8,10 @@ export type Character = { id: CharacterId, name: string, place: Place | null, la
  * Probably still on the game's own list: in the newest `AddOns.txt` cluster, or
  * always true when the count comes from folders only.
  */
-listed: boolean, };
+listed: boolean, 
+/**
+ * The game's class ID (1 Warrior to 13 Evoker) when the character's own settings
+ * name one valid for this version (CHARACTERS 8); absent when unknown. The
+ * interface owns names and colours.
+ */
+classId?: number, };
