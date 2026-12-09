@@ -30,6 +30,7 @@ use super::{
     Fs, Identity, LinkInfo, LinkKind, LinkOps, Node, PlatformError, PlatformErrorKind,
     RecreatedLink, RemovedLink, VolumeInfo, VolumeProbe,
 };
+use super::{CopiedFile, FileDigest};
 
 // Numeric constants are spelled out here rather than imported so the meaning of each
 // call is visible at the call site; values from the Windows SDK headers.
@@ -1027,6 +1028,30 @@ impl VolumeProbe for WindowsPlatform {
 // ---------------------------------------------------------------------------------------
 // Fs
 
+/// Open a plain file for reading without following a link at its last component; a
+/// link, other reparse point or folder is refused.
+fn open_plain_file(op: &'static str, path: &Path) -> Result<std::fs::File, PlatformError> {
+    let v = verbatim_path(path)?;
+    let f = OpenOptions::new()
+        .read(true)
+        // Backup semantics so a folder opens and is refused below, not as access denied.
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+        .open(&v)
+        .map_err(|e| PlatformError::from_io(op, path, &e))?;
+    let md = f
+        .metadata()
+        .map_err(|e| PlatformError::from_io(op, path, &e))?;
+    if md.file_attributes() & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY) != 0 {
+        return Err(PlatformError::new(
+            op,
+            Some(path),
+            PlatformErrorKind::BadPath,
+            None,
+        ));
+    }
+    Ok(f)
+}
+
 fn move_file(op: &'static str, from: &Path, to: &Path, flags: u32) -> Result<(), PlatformError> {
     let fz = verbatim_z(op, from)?;
     let tz = verbatim_z(op, to)?;
@@ -1255,6 +1280,28 @@ impl Fs for WindowsPlatform {
             )),
             Err(std::fs::TryLockError::Error(e)) => Err(PlatformError::from_io(OP, path, &e)),
         }
+    }
+
+    fn hash_file(&self, path: &Path) -> Result<FileDigest, PlatformError> {
+        let f = open_plain_file("hash_file", path)?;
+        super::stream("hash_file", path, f, None)
+    }
+
+    fn copy_file_fresh(&self, from: &Path, to: &Path) -> Result<CopiedFile, PlatformError> {
+        const OP: &str = "copy_file_fresh";
+        let src = open_plain_file(OP, from)?;
+        let v = verbatim_path(to)?;
+        // std creates with FILE_ATTRIBUTE_NORMAL: nothing is carried over (CP-09).
+        let mut dst = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&v)
+            .map_err(|e| PlatformError::from_io(OP, to, &e))?;
+        let digest = super::stream(OP, from, src, Some(&mut dst))?;
+        dst.sync_all()
+            .map_err(|e| PlatformError::from_io(OP, to, &e))?;
+        let identity = raw_identity(dst.as_raw_handle() as HANDLE).map_err(|c| err(OP, to, c))?;
+        Ok(CopiedFile { identity, digest })
     }
 
     fn lock_held(&self, path: &Path) -> Result<bool, PlatformError> {

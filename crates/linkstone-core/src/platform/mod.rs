@@ -207,6 +207,77 @@ pub struct RecreatedLink {
     pub resolves_to: Result<FileIdentity, i32>,
 }
 
+/// A file's SHA-256 (lower-case hex, as in restore manifests) and length.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct FileDigest {
+    pub sha256: String,
+    pub len: u64,
+}
+
+/// What [`Fs::copy_file_fresh`] wrote.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CopiedFile {
+    /// Identity of the new file (I-11 temp item).
+    pub identity: FileIdentity,
+    /// Digest of the bytes written, computed while writing.
+    pub digest: FileDigest,
+}
+
+/// Chunk size for streamed reads.
+pub const STREAM_CHUNK: usize = 1 << 20;
+
+/// Lower-case hex of a SHA-256 digest.
+pub fn digest_of(bytes: &[u8]) -> FileDigest {
+    use sha2::Digest;
+    FileDigest {
+        sha256: hex(&sha2::Sha256::digest(bytes)),
+        len: bytes.len() as u64,
+    }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut s = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        s.push(char::from(DIGITS[usize::from(b >> 4)]));
+        s.push(char::from(DIGITS[usize::from(b & 0xF)]));
+    }
+    s
+}
+
+/// Stream `src` into an optional `dst`, hashing what passes through. Shared by both
+/// implementations once each has opened its files with its own no-follow rules.
+pub(crate) fn stream(
+    op: &'static str,
+    path: &Path,
+    mut src: impl std::io::Read,
+    mut dst: Option<&mut std::fs::File>,
+) -> Result<FileDigest, PlatformError> {
+    use sha2::Digest;
+    use std::io::Write;
+    let mut hasher = sha2::Sha256::new();
+    let mut buf = vec![0u8; STREAM_CHUNK];
+    let mut len = 0u64;
+    loop {
+        let n = match src.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(PlatformError::from_io(op, path, &e)),
+        };
+        hasher.update(&buf[..n]);
+        if let Some(d) = dst.as_deref_mut() {
+            d.write_all(&buf[..n])
+                .map_err(|e| PlatformError::from_io(op, path, &e))?;
+        }
+        len += n as u64;
+    }
+    Ok(FileDigest {
+        sha256: hex(&hasher.finalize()),
+        len,
+    })
+}
+
 /// What a link removal did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RemovedLink {
@@ -419,6 +490,32 @@ pub trait Fs: Send + Sync {
             PlatformErrorKind::Unsupported,
             None,
         ))
+    }
+
+    /// SHA-256 and length of a file, read in chunks of [`STREAM_CHUNK`] so nothing is
+    /// held whole in memory (CP-05, CP-14, manifests). Never follows a link: a link,
+    /// reparse point or folder at `path` is refused with [`PlatformErrorKind::BadPath`].
+    /// The default reads the whole file through [`Fs::read_file`].
+    fn hash_file(&self, path: &Path) -> Result<FileDigest, PlatformError> {
+        Ok(digest_of(&self.read_file(path)?))
+    }
+
+    /// Copy `from` into a new file `to` in chunks: `to` must not exist (it is created
+    /// exclusively), is written with normal attributes and never by a system copy call
+    /// (CP-09), and is flushed to disk before this returns. Returns the new file's
+    /// identity and the digest of what was written, so the caller can compare it with the
+    /// source's digest without reading again (CP-05). `from` is never followed if it is a
+    /// link (refused with [`PlatformErrorKind::BadPath`]). If it fails part-way, a partial
+    /// file may be left at `to`; the caller named it, so it finds it there and removes
+    /// it with [`Fs::remove_own_file`] after reading its identity (I-11). The default
+    /// goes through [`Fs::read_file`] and [`Fs::write_new_file`].
+    fn copy_file_fresh(&self, from: &Path, to: &Path) -> Result<CopiedFile, PlatformError> {
+        let bytes = self.read_file(from)?;
+        let identity = self.write_new_file(to, &bytes)?;
+        Ok(CopiedFile {
+            identity,
+            digest: digest_of(&bytes),
+        })
     }
 }
 

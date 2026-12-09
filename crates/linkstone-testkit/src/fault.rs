@@ -22,6 +22,7 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Once};
 
+use linkstone_core::platform::{CopiedFile, FileDigest};
 use linkstone_core::platform::{
     CreatedLink, DirEntry, FileIdentity, FileInfo, FileLock, Fs, LinkKind, LinkOps, Native, Node,
     Platform, PlatformError, PlatformErrorKind, RecreatedLink, RemovedLink,
@@ -50,6 +51,8 @@ pub mod ops {
     pub const REMOVE_DIR_LINK: &str = "remove_dir_link";
     pub const LOCK_HELD: &str = "lock_held";
     pub const RECREATE_DIR_LINK: &str = "recreate_dir_link";
+    pub const HASH_FILE: &str = "hash_file";
+    pub const COPY_FILE_FRESH: &str = "copy_file_fresh";
 
     /// Operations that change the disk. Crash enumeration usually needs only these.
     pub const MUTATING: &[&str] = &[
@@ -65,6 +68,7 @@ pub mod ops {
         CREATE_DIR_LINK,
         REMOVE_DIR_LINK,
         RECREATE_DIR_LINK,
+        COPY_FILE_FRESH,
     ];
 }
 
@@ -134,6 +138,7 @@ struct State {
     log: Vec<Call>,
     rules: Vec<(Trigger, Fault)>,
     count_only: Option<Vec<&'static str>>,
+    partial_copies: Vec<(usize, PlatformErrorKind)>,
 }
 
 /// Wraps an [`Fs`] and a [`LinkOps`] with counting and fault injection.
@@ -198,6 +203,14 @@ impl FaultyPlatform {
     /// Shorthand for `inject(Trigger::Named { op, nth }, fault)`.
     pub fn inject_named(&self, op: &'static str, nth: usize, fault: Fault) {
         self.inject(Trigger::Named { op, nth }, fault);
+    }
+
+    /// Make the `nth` call (1-based) of [`Fs::copy_file_fresh`] fail part-way: the
+    /// first half of the source is written to the destination as a new file, then the
+    /// call returns `kind` (for example [`PlatformErrorKind::DiskFull`], FS-13). The
+    /// partial file is left for the caller to find (CP-04).
+    pub fn inject_partial_copy(&self, nth: usize, kind: PlatformErrorKind) {
+        self.lock().partial_copies.push((nth, kind));
     }
 
     /// Drop all rules and reset the counters and log.
@@ -367,6 +380,34 @@ impl Fs for FaultyPlatform {
     }
     fn lock_held(&self, path: &Path) -> Result<bool, PlatformError> {
         self.run(ops::LOCK_HELD, path, || self.fs.lock_held(path))
+    }
+    fn hash_file(&self, path: &Path) -> Result<FileDigest, PlatformError> {
+        self.run(ops::HASH_FILE, path, || self.fs.hash_file(path))
+    }
+    fn copy_file_fresh(&self, from: &Path, to: &Path) -> Result<CopiedFile, PlatformError> {
+        self.run(ops::COPY_FILE_FRESH, from, || {
+            let partial = {
+                let s = self.lock();
+                let nth = s.named.get(ops::COPY_FILE_FRESH).copied().unwrap_or(0);
+                s.partial_copies
+                    .iter()
+                    .find(|(n, _)| *n == nth)
+                    .map(|(_, k)| k.clone())
+            };
+            match partial {
+                Some(kind) => {
+                    let bytes = self.fs.read_file(from)?;
+                    self.fs.write_new_file(to, &bytes[..bytes.len() / 2])?;
+                    Err(PlatformError::new(
+                        ops::COPY_FILE_FRESH,
+                        Some(to),
+                        kind,
+                        None,
+                    ))
+                }
+                None => self.fs.copy_file_fresh(from, to),
+            }
+        })
     }
 }
 

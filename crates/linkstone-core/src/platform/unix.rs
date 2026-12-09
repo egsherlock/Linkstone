@@ -18,6 +18,7 @@ use super::{
     Fs, Identity, LinkInfo, LinkKind, LinkOps, Node, PlatformError, PlatformErrorKind,
     RecreatedLink, RemovedLink, VolumeInfo, VolumeProbe,
 };
+use super::{CopiedFile, FileDigest};
 
 /// The real Unix platform.
 #[derive(Debug, Default, Clone, Copy)]
@@ -427,6 +428,31 @@ fn rename_exclusive(from: &Path, to: &Path) -> Result<(), PlatformError> {
     Ok(())
 }
 
+/// Open a plain file for reading; O_NOFOLLOW refuses a symlink at the last component.
+fn open_plain_file(op: &'static str, path: &Path) -> Result<std::fs::File, PlatformError> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let f = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)
+        .map_err(|e| match e.raw_os_error() {
+            Some(libc::ELOOP) => {
+                PlatformError::new(op, Some(path), PlatformErrorKind::BadPath, None)
+            }
+            _ => io_err(op, path, &e),
+        })?;
+    let md = f.metadata().map_err(|e| io_err(op, path, &e))?;
+    if !md.is_file() {
+        return Err(PlatformError::new(
+            op,
+            Some(path),
+            PlatformErrorKind::BadPath,
+            None,
+        ));
+    }
+    Ok(f)
+}
+
 fn fsync_dir(path: &Path) -> Result<(), PlatformError> {
     let d = std::fs::File::open(path).map_err(|e| io_err("sync_dir", path, &e))?;
     d.sync_all().map_err(|e| io_err("sync_dir", path, &e))
@@ -644,6 +670,30 @@ impl Fs for UnixPlatform {
             )),
             Err(std::fs::TryLockError::Error(e)) => Err(io_err(OP, path, &e)),
         }
+    }
+
+    fn hash_file(&self, path: &Path) -> Result<FileDigest, PlatformError> {
+        let f = open_plain_file("hash_file", path)?;
+        super::stream("hash_file", path, f, None)
+    }
+
+    fn copy_file_fresh(&self, from: &Path, to: &Path) -> Result<CopiedFile, PlatformError> {
+        const OP: &str = "copy_file_fresh";
+        super::require_plain_absolute(OP, to)?;
+        let src = open_plain_file(OP, from)?;
+        let mut dst = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(to)
+            .map_err(|e| io_err(OP, to, &e))?;
+        let digest = super::stream(OP, from, src, Some(&mut dst))?;
+        dst.sync_all().map_err(|e| io_err(OP, to, &e))?;
+        let md = dst.metadata().map_err(|e| io_err(OP, to, &e))?;
+        fsync_dir(parent_of(OP, to)?)?;
+        Ok(CopiedFile {
+            identity: ident(&md),
+            digest,
+        })
     }
 
     fn lock_held(&self, path: &Path) -> Result<bool, PlatformError> {

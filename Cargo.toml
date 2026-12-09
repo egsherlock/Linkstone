@@ -61,3 +61,7 @@ lto = true
 opt-level = "s"
 panic = "abort"
 strip = true
+
+# Hashing a 120 MB settings folder takes 10 s unoptimised and 0.5 s optimised.
+[profile.dev.package.sha2]
+opt-level = 3
