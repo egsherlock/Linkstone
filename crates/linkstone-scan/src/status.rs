@@ -12,6 +12,7 @@ use linkstone_core::platform::{Fs, Platform};
 use linkstone_core::restore::sha256_hex;
 use linkstone_core::walk;
 use serde::Serialize;
+use ts_rs::TS;
 
 use crate::checks::{Checks, provider_name};
 use crate::detect::{Account, SettingsTree, Version};
@@ -21,8 +22,9 @@ use crate::propose::{self, ExistingSharing, Include, IncludeReason, Proposal};
 use crate::settings::Preferences;
 use crate::watch::{self, Thing, WatchReport};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
+#[ts(rename = "AccountStatus")]
 pub enum Status {
     Main,
     Linked,
@@ -65,23 +67,25 @@ pub enum Reason {
     CouldNotRead,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
+#[ts(rename = "AccountCondition")]
 pub enum Condition {
     NotLinked,
     Changed,
     Broken,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
+#[ts(rename = "AccountNote")]
 pub enum Note {
     CopiesKeepChangingBack,
     OwnAddonSettings,
     TimesReset,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub enum LinkThing {
     AddonSettings,
@@ -129,7 +133,7 @@ pub enum LookOnlyReason {
     MainUnusable,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub enum AccountQuestion {
     LinkBroke,
@@ -285,7 +289,7 @@ pub fn card_actions(card: &Card) -> Vec<CardAction> {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub enum FirstRunState {
     NeedsPick,

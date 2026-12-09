@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="1.75 1.75 28.5 28.5" fill="none">
+  <!--
+    Linkstone mark: two holed stones, linked. The stone on the left passes over
+    the gold one at the top crossing and under it at the bottom one; each gap
+    is cut with a mask, so the mark also works in a single colour (set both
+    strokes to one colour).
+  -->
+  <defs>
+    <clipPath id="ls-upper"><rect x="0" y="0" width="32" height="15.5" /></clipPath>
+    <clipPath id="ls-lower"><rect x="0" y="16.5" width="32" height="15.5" /></clipPath>
+    <mask id="ls-cut-gold" maskUnits="userSpaceOnUse" x="0" y="0" width="32" height="32">
+      <rect width="32" height="32" fill="#fff" />
+      <rect x="3.5" y="7" width="16" height="13" rx="5.5" stroke="#000" stroke-width="6.25" clip-path="url(#ls-upper)" />
+    </mask>
+    <mask id="ls-cut-stone" maskUnits="userSpaceOnUse" x="0" y="0" width="32" height="32">
+      <rect width="32" height="32" fill="#fff" />
+      <rect x="12.5" y="12" width="16" height="13" rx="5.5" stroke="#000" stroke-width="6.25" clip-path="url(#ls-lower)" />
+    </mask>
+  </defs>
+  <rect x="3.5" y="7" width="16" height="13" rx="5.5" stroke="#b9c1cf" stroke-width="3.25" mask="url(#ls-cut-stone)" />
+  <rect x="12.5" y="12" width="16" height="13" rx="5.5" stroke="#e3b45a" stroke-width="3.25" mask="url(#ls-cut-gold)" />
+</svg>

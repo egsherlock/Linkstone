@@ -1,21 +1,22 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { AnimatePresence, LayoutGroup, motion } from 'motion/react';
+import { AnimatePresence, motion } from 'motion/react';
 import { CircleAlert, Info } from 'lucide-react';
 import type { AccountPlan, AccountView, Blocker, LinkSet, MainProposal, Plan, VersionDetail } from '../api/types';
 import { useApp } from '../state/app';
-import { Footer, FooterNote, FocusedLayout, ScreenTitle, VersionEyebrow } from '../components/Layout';
+import { Footer, FooterNote, FocusedLayout, ScreenTitle, StepFooter, VersionEyebrow } from '../components/Layout';
 import { Button, TextButton } from '../components/Button';
 import { Switch } from '../components/Switch';
 import { Expander } from '../components/Expander';
 import { InlineNote } from '../components/Notice';
 import { AccountCard } from '../components/Account';
+import { RadioMark } from '../components/RadioMark';
 import { SafePanel } from '../components/SafePanel';
 import { accountIsOld, compareAccountsByPlay, displayNames } from '../logic/accounts';
 import { losesLine, summaryLine, thingOrder } from '../logic/loses';
 import { groupByLogin } from '../logic/groups';
 import { labelOf } from '../logic/versions';
 import { reasonText, t, thingHint, thingLabel, thingName } from '../text/en';
-import { stepVariants, tr } from '../ui/motion';
+import { tr } from '../ui/motion';
 import type { Job } from './jobs';
 
 export type FirstRunStep = 'pick' | 'review' | 'change';
@@ -76,43 +77,33 @@ export function FirstRun({
   if (!detail || !proposal || !mainId) return <FocusedLayout>{null}</FocusedLayout>;
 
   return (
-    <AnimatePresence mode="popLayout" custom={dir} initial={false}>
-      <motion.div
-        key={step}
-        custom={dir}
-        variants={stepVariants}
-        initial="enter"
-        animate="center"
-        exit="exit"
-        className="h-full"
-      >
-        {step === 'pick' ? (
-          <Pick
-            detail={detail}
-            proposal={proposal}
-            picked={mainId}
-            onPick={setMainId}
-            notice={notice ?? null}
-            onContinue={() => go('review')}
-            onLater={async () => {
-              await backend.putOffFirstRun({ versionId });
-              onLater();
-            }}
-          />
-        ) : (
-          <Review
-            detail={detail}
-            mainId={mainId}
-            scope={scope}
-            takeOver={takeOver}
-            openChange={initialStep === 'change'}
-            onBack={scope ? (onCancel ?? onLater) : () => go('pick')}
-            backLabel={scope ? t.cancel : t.back}
-            onStart={onStart}
-          />
-        )}
-      </motion.div>
-    </AnimatePresence>
+    <FocusedLayout step={step} dir={dir}>
+      {step === 'pick' ? (
+        <Pick
+          detail={detail}
+          proposal={proposal}
+          picked={mainId}
+          onPick={setMainId}
+          notice={notice ?? null}
+          onContinue={() => go('review')}
+          onLater={async () => {
+            await backend.putOffFirstRun({ versionId });
+            onLater();
+          }}
+        />
+      ) : (
+        <Review
+          detail={detail}
+          mainId={mainId}
+          scope={scope}
+          takeOver={takeOver}
+          openChange={initialStep === 'change'}
+          onBack={scope ? (onCancel ?? onLater) : () => go('pick')}
+          backLabel={scope ? t.cancel : t.back}
+          onStart={onStart}
+        />
+      )}
+    </FocusedLayout>
   );
 }
 
@@ -184,8 +175,8 @@ function Pick({
   };
 
   return (
-    <FocusedLayout
-      footer={
+    <>
+      <StepFooter>
         <Footer
           left={
             <Button variant="quiet" className="-ml-3" onClick={onLater}>
@@ -198,8 +189,7 @@ function Pick({
             </Button>
           }
         />
-      }
-    >
+      </StepFooter>
       {notice && (
         <div className="rise-in mb-5 flex items-center gap-3 rounded-[var(--radius-card)] border border-line-strong bg-raised px-4 py-2.5 text-[14px]">
           <Info size={16} className="shrink-0 text-ink-2" aria-hidden="true" />
@@ -226,7 +216,7 @@ function Pick({
         )}
       </div>
       {/* The note follows the pick and stays in view above the footer, however long the list (FLOW 6.4). */}
-      <div className="sticky bottom-0 -mx-6 mt-2 bg-gradient-to-t from-canvas from-70% to-transparent px-6 pt-5 pb-3">
+      <div className={`sticky bottom-0 -mx-6 bg-gradient-to-t from-canvas from-70% to-transparent px-6 ${note ? 'mt-2 pt-5 pb-3' : ''}`}>
         <AnimatePresence mode="wait" initial={false}>
           {note && (
             <motion.div key={note.text} initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={tr.state}>
@@ -236,7 +226,7 @@ function Pick({
         </AnimatePresence>
       </div>
       {safe && <SafePanel onClose={() => setSafe(false)} />}
-    </FocusedLayout>
+    </>
   );
 }
 
@@ -265,21 +255,7 @@ function PickCard({ account, name, selected, onSelect, index }: { account: Accou
         selected ? 'border-accent bg-raised' : 'border-line bg-surface hover:border-line-strong hover:bg-hover'
       }`}
     >
-      <AccountCard
-        account={account}
-        name={name}
-        now={now()}
-        lead={
-          <span
-            aria-hidden="true"
-            className={`mt-[3px] flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-full border transition-colors duration-150 ${
-              selected ? 'border-accent' : 'border-line-hover'
-            }`}
-          >
-            <span className={`h-2.5 w-2.5 rounded-full bg-accent transition-[opacity,transform] duration-200 ${selected ? 'scale-100 opacity-100' : 'scale-60 opacity-0'}`} />
-          </span>
-        }
-      />
+      <AccountCard account={account} name={name} now={now()} lead={<RadioMark selected={selected} />} />
     </button>
   );
 }
@@ -329,6 +305,10 @@ function Review({
   const [link, setLink] = useState<LinkSet>(settings.link);
   const [plan, setPlan] = useState<Plan | null>(null);
   const [include, setInclude] = useState<Record<string, boolean>>({});
+  // Which group a row sits in is decided once, when the plan arrives: turning a
+  // switch never moves the row under the pointer (DIRECTION ruling 7).
+  const [startedOn, setStartedOn] = useState<Set<string>>(() => new Set());
+  const listRef = useRef<HTMLUListElement>(null);
   const [answers, setAnswers] = useState<Record<string, 'replace' | 'skip'>>({});
   const [blockers, setBlockers] = useState<Blocker[]>([]);
   const [busy, setBusy] = useState(false);
@@ -349,7 +329,9 @@ function Review({
       .then((p) => {
         if (!live) return;
         setPlan(p);
-        setInclude(Object.fromEntries(others.map((a) => [a.id, scope ? true : p.accounts.find((x) => x.accountId === a.id)?.leftOutReason === null])));
+        const first = Object.fromEntries(others.map((a) => [a.id, scope ? true : p.accounts.find((x) => x.accountId === a.id)?.leftOutReason === null]));
+        setInclude(first);
+        setStartedOn(new Set(others.filter((a) => first[a.id]).map((a) => a.id)));
         setBlockers(p.blockers);
       });
     return () => {
@@ -367,10 +349,11 @@ function Review({
     return () => window.clearInterval(id);
   }, [backend, detail.version.id]);
 
-  if (!plan) return <FocusedLayout>{null}</FocusedLayout>;
+  if (!plan) return null;
   const planOf = (id: string): AccountPlan | undefined => plan.accounts.find((a) => a.accountId === id);
   const on = others.filter((a) => include[a.id]);
-  const offList = others.filter((a) => !include[a.id]);
+  const firstList = others.filter((a) => startedOn.has(a.id));
+  const offList = others.filter((a) => !startedOn.has(a.id));
   const unanswered = on.find((a) => planOf(a.id)?.notes.some((n) => n.kind === 'readOnly') && !answers[a.id]);
   const nothingOn = !thingOrder.some((x) => link[x]);
   const hard = blockers.filter((b) => b.kind !== 'gameRunning' && b.kind !== 'battleNetUpdating');
@@ -403,7 +386,9 @@ function Review({
       takeOver,
     };
     const final = await backend.buildPlan(req);
-    onStart({ versionId: detail.version.id, kind: 'link', plan: final, req, firstRun: !scope });
+    // The run carries on from this list (MOTION.md 2): it starts where these rows are now.
+    const top = listRef.current?.getBoundingClientRect().top;
+    onStart({ versionId: detail.version.id, kind: 'link', plan: final, req, firstRun: !scope, continued: top === undefined ? undefined : { listTop: top, dropped: firstList.filter((a) => !include[a.id]).map((a) => a.id), detail } });
   };
 
   const row = (a: AccountView) => (
@@ -424,8 +409,8 @@ function Review({
   );
 
   return (
-    <FocusedLayout
-      footer={
+    <>
+      <StepFooter>
         <Footer
           onEscape={onBack}
           left={
@@ -442,8 +427,7 @@ function Review({
             </Button>
           }
         />
-      }
-    >
+      </StepFooter>
       <VersionEyebrow code={detail.version.code} label={version} />
       <ScreenTitle>{t.reviewTitle}</ScreenTitle>
       <p className="mt-2 max-w-[62ch] text-[15px] leading-relaxed text-ink-2">
@@ -471,31 +455,27 @@ function Review({
         ) : null;
       })}
 
-      <LayoutGroup>
-        <ul className="mt-5 flex flex-col gap-2">
-          <AnimatePresence initial={false}>
-            {on.map((a) => (
-              <motion.li key={a.id} layout="position" layoutId={`review-${a.id}`} transition={tr.move}>
-                {row(a)}
-              </motion.li>
-            ))}
-          </AnimatePresence>
+      {firstList.length > 0 && (
+        <ul ref={listRef} className="mt-5 overflow-hidden rounded-[var(--radius-card)] border border-line bg-surface">
+          {firstList.map((a, i) => (
+            <li key={a.id} className={i > 0 ? 'border-t border-line' : ''}>
+              {row(a)}
+            </li>
+          ))}
         </ul>
-        {offList.length > 0 && (
-          <motion.div layout="position" transition={tr.move} className="mt-5">
-            <Expander label={t.notLinking(offList.length)} defaultOpen={offList.length <= 3}>
-              <ul className="flex flex-col gap-2 pt-2">
-                {offList.map((a) => (
-                  <motion.li key={a.id} layout="position" layoutId={`review-${a.id}`} transition={tr.move}>
-                    {row(a)}
-                  </motion.li>
-                ))}
-              </ul>
-            </Expander>
-          </motion.div>
-        )}
-      </LayoutGroup>
-    </FocusedLayout>
+      )}
+      {offList.length > 0 && (
+        <Expander className="mt-5" label={t.notLinking(offList.length)} defaultOpen={offList.length <= 3}>
+          <ul className="mt-2 overflow-hidden rounded-[var(--radius-card)] border border-line">
+            {offList.map((a, i) => (
+              <li key={a.id} className={i > 0 ? 'border-t border-line' : ''}>
+                {row(a)}
+              </li>
+            ))}
+          </ul>
+        </Expander>
+      )}
+    </>
   );
 }
 
@@ -533,7 +513,7 @@ function ReviewRow({
       if (n.kind === 'differentLogin') lines.push(<Warn key="dl">{t.differentLoginRow}</Warn>);
       if (n.kind === 'takesOverOtherTool') lines.push(<p key="to" className="text-ink-2">{t.takesOverOtherTool}</p>);
     }
-  } else if (plan?.leftOutReason || !on) {
+  } else {
     lines.push(
       <p key="why" className="text-ink-3">
         {reasonText[plan?.leftOutReason ?? 'turnedOff']}
@@ -542,21 +522,19 @@ function ReviewRow({
   }
   const readOnly = on ? notes.find((n) => n.kind === 'readOnly') : undefined;
   return (
-    <div className={`rounded-[var(--radius-card)] border px-4 py-3 transition-colors duration-200 ${on ? 'border-line bg-surface' : 'border-line/70 bg-transparent'}`}>
-      <div className="flex gap-5">
-        <div className={`min-w-0 flex-1 ${on ? '' : 'opacity-75'}`}>
-          <AccountCard
-            account={account}
-            name={name}
-            now={now()}
-            under={lines.length > 0 && <div className="mt-2 flex flex-col gap-1 text-[13px] leading-snug">{lines}</div>}
-          />
-        </div>
-        <label className="flex h-6 shrink-0 cursor-pointer items-center gap-2.5 text-[13px] text-ink-2">
-          {t.linkToggle}
-          <Switch hideLabel label={`${t.linkToggle} ${name}`} checked={on} onChange={onToggle} />
-        </label>
-      </div>
+    <div className={`px-4 py-3 transition-colors duration-200 ${on ? '' : 'bg-canvas'}`}>
+      <AccountCard
+          account={account}
+          name={name}
+          now={now()}
+          under={lines.length > 0 && <div className="mt-1 flex flex-col gap-1 text-[13px] leading-5">{lines}</div>}
+          right={
+            <label className="flex h-[22px] shrink-0 cursor-pointer items-center gap-2.5 text-[13px] text-ink-2">
+              {t.linkToggle}
+              <Switch hideLabel label={`${t.linkToggle} ${name}`} checked={on} onChange={onToggle} />
+            </label>
+          }
+        />
       {readOnly && readOnly.kind === 'readOnly' && (
         <div ref={questionRef} className="mt-3 flex items-center gap-4 border-t border-line pt-3">
           <p className="flex min-w-0 flex-1 items-start gap-2.5 text-[13px] leading-snug text-ink">

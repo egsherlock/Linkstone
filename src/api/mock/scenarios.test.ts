@@ -23,7 +23,11 @@ describe.each(scenarioNames)('scenario %s', (name) => {
       expect(toneSeverity[card.tone], `${where}: card "${card.sentence}" is rosier than its rows ${rows.join(', ')}`).toBeGreaterThanOrEqual(worstSeverity(rows));
       expect([...rows].sort(), `${where}: the rail must use the same statuses as the rows`).toEqual([...v.statuses].sort());
       if (d.card.kind === 'lookOnly') {
-        expect(rows.every((s) => s === 'notChecked'), `${where}: look-only rows must all be Not checked`).toBe(true);
+        // CLARITY fix 1: the main's row always says Main; every other row is Not checked.
+        expect(
+          d.accounts.every((a, i) => rows[i] === (a.isMain ? 'main' : 'notChecked')),
+          `${where}: look-only rows must be Main for the main and Not checked for the rest`,
+        ).toBe(true);
       } else if (d.main !== null) {
         expect(rows.filter((s) => s === 'main').length, `${where}: a set-up version has exactly one Main`).toBe(1);
       } else {

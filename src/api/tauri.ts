@@ -1,10 +1,17 @@
-// The real backend: thin typed wrappers around Tauri commands. Not exercised
-// yet (there is no Rust side); command names and argument shapes are the ones
-// in src/api/CONTRACT.md.
+// The real backend: one typed wrapper per Tauri command. Command names, argument names
+// and shapes are those of src/api/CONTRACT.md (Tauri maps camelCase keys to the Rust
+// arguments' snake_case). A rejected call rejects with the command's UiError.
 import { Channel, invoke } from '@tauri-apps/api/core';
+import type { CommandName } from '../bindings/commands';
 import type { Backend, OnProgress } from './backend';
 import type { ProgressEvent } from './types';
 
+/** `invoke` restricted to the command names the Rust side registers. */
+function call<T>(command: CommandName, args?: Record<string, unknown>): Promise<T> {
+  return invoke<T>(command, args);
+}
+
+/** A channel per long operation (ARCHITECTURE 4.5): ordered progress events. */
 function channel(onProgress: OnProgress): Channel<ProgressEvent> {
   const ch = new Channel<ProgressEvent>();
   ch.onmessage = onProgress;
@@ -12,33 +19,35 @@ function channel(onProgress: OnProgress): Channel<ProgressEvent> {
 }
 
 export class TauriBackend implements Backend {
-  appInfo: Backend['appInfo'] = () => invoke('app_info');
-  recoverPending: Backend['recoverPending'] = () => invoke('recover_pending');
-  scan: Backend['scan'] = (req) => invoke('scan', req);
-  versionDetail: Backend['versionDetail'] = (req) => invoke('version_detail', req);
-  listCharacters: Backend['listCharacters'] = (req) => invoke('list_characters', req);
-  proposeMain: Backend['proposeMain'] = (req) => invoke('propose_main', req);
-  setMain: Backend['setMain'] = (req) => invoke('set_main', req);
-  putOffFirstRun: Backend['putOffFirstRun'] = (req) => invoke('put_off_first_run', req);
-  buildPlan: Backend['buildPlan'] = (req) => invoke('build_plan', { req });
-  blockers: Backend['blockers'] = (req) => invoke('blockers', req);
-  applyPlan: Backend['applyPlan'] = (req, onProgress) =>
-    invoke('apply_plan', { ...req, onProgress: channel(onProgress) });
-  cancelWaiting: Backend['cancelWaiting'] = (req) => invoke('cancel_waiting', req);
-  history: Backend['history'] = (req) => invoke('history', req);
-  previewUndo: Backend['previewUndo'] = (req) => invoke('preview_undo', req);
-  undo: Backend['undo'] = (req, onProgress) => invoke('undo', { ...req, onProgress: channel(onProgress) });
+  appInfo: Backend['appInfo'] = () => call('app_info');
+  recoverPending: Backend['recoverPending'] = () => call('recover_pending');
+  scan: Backend['scan'] = (req) => call('scan', req);
+  versionDetail: Backend['versionDetail'] = (req) => call('version_detail', req);
+  listCharacters: Backend['listCharacters'] = (req) => call('list_characters', req);
+  proposeMain: Backend['proposeMain'] = (req) => call('propose_main', req);
+  setMain: Backend['setMain'] = (req) => call('set_main', req);
+  putOffFirstRun: Backend['putOffFirstRun'] = (req) => call('put_off_first_run', req);
+  buildPlan: Backend['buildPlan'] = (req) => call('build_plan', { req });
+  blockers: Backend['blockers'] = (req) => call('blockers', req);
+  applyPlan: Backend['applyPlan'] = (req, onProgress) => call('apply_plan', { ...req, onProgress: channel(onProgress) });
+  cancelWaiting: Backend['cancelWaiting'] = (req) => call('cancel_waiting', req);
+  history: Backend['history'] = (req) => call('history', req);
+  previewUndo: Backend['previewUndo'] = (req) => call('preview_undo', req);
+  undo: Backend['undo'] = (req, onProgress) => call('undo', { ...req, onProgress: channel(onProgress) });
   backupEverything: Backend['backupEverything'] = (req, onProgress) =>
-    invoke('backup_everything', { ...req, onProgress: channel(onProgress) });
-  getSettings: Backend['getSettings'] = () => invoke('get_settings');
-  setSettings: Backend['setSettings'] = (settings) => invoke('set_settings', { settings });
-  setAccountPrefs: Backend['setAccountPrefs'] = (req) => invoke('set_account_prefs', req);
-  pickFolder: Backend['pickFolder'] = () => invoke('pick_folder');
-  openRestorePoint: Backend['openRestorePoint'] = (req) => invoke('open_restore_point', req);
-  revealVersionFolder: Backend['revealVersionFolder'] = (req) => invoke('reveal_version_folder', req);
-  openSystemSettings: Backend['openSystemSettings'] = (req) => invoke('open_system_settings', req);
-  copyReport: Backend['copyReport'] = () => invoke('copy_report');
-  setUpdateNotice: Backend['setUpdateNotice'] = (req) => invoke('set_update_notice', req);
-  dismissQuestion: Backend['dismissQuestion'] = (req) => invoke('dismiss_question', req);
-  dismissFoundLinked: Backend['dismissFoundLinked'] = (req) => invoke('dismiss_found_linked', req);
+    call('backup_everything', { ...req, onProgress: channel(onProgress) });
+  getSettings: Backend['getSettings'] = () => call('get_settings');
+  setSettings: Backend['setSettings'] = (settings) => call('set_settings', { settings });
+  // The Rust side reads a missing nickname as "leave it" and a blank one as "clear it";
+  // null cannot be told apart from missing there, so null travels as "".
+  setAccountPrefs: Backend['setAccountPrefs'] = ({ nickname, ...rest }) =>
+    call('set_account_prefs', nickname === undefined ? rest : { ...rest, nickname: nickname ?? '' });
+  pickFolder: Backend['pickFolder'] = () => call('pick_folder');
+  openRestorePoint: Backend['openRestorePoint'] = (req) => call('open_restore_point', req);
+  revealVersionFolder: Backend['revealVersionFolder'] = (req) => call('reveal_version_folder', req);
+  openSystemSettings: Backend['openSystemSettings'] = (req) => call('open_system_settings', req);
+  copyReport: Backend['copyReport'] = () => call('copy_report');
+  setUpdateNotice: Backend['setUpdateNotice'] = (req) => call('set_update_notice', req);
+  dismissQuestion: Backend['dismissQuestion'] = (req) => call('dismiss_question', req);
+  dismissFoundLinked: Backend['dismissFoundLinked'] = (req) => call('dismiss_found_linked', req);
 }

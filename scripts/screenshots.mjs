@@ -192,6 +192,10 @@ async function capture(path) {
 }
 
 await send('Page.enable');
+// Warm up: the first load of a fresh profile compiles every module, which can
+// outlast a shot's budget and leave a blank capture.
+await send('Page.navigate', { url: `${BASE}?scenario=linked&shots=1` });
+await sleep(4000);
 let count = 0;
 for (const size of SIZES) {
   await send('Emulation.setDeviceMetricsOverride', { width: size.w, height: size.h, deviceScaleFactor: 1, mobile: false });

@@ -1,0 +1,15 @@
+---
+source: crates/linkstone-scan/tests/view_and_report.rs
+expression: proposals
+---
+[
+  {
+    "accountId": "987654321#1",
+    "reason": "alreadyLinked",
+    "linkedTo": "987654321#1"
+  },
+  {
+    "accountId": "987654321#1",
+    "reason": "mostPlayed"
+  }
+]

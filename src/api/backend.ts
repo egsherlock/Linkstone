@@ -1,3 +1,4 @@
+import type { BuildPlanRequest } from '../bindings/BuildPlanRequest';
 import type {
   AccountId,
   AppInfo,
@@ -6,12 +7,10 @@ import type {
   Character,
   HistoryId,
   HistoryResult,
-  LinkSet,
   MainProposal,
   PickFolderResult,
   Plan,
   PlanId,
-  PlanKind,
   ProgressEvent,
   RecoveryReport,
   ScanResult,
@@ -23,23 +22,8 @@ import type {
 
 export type OnProgress = (event: ProgressEvent) => void;
 
-export interface BuildPlanRequest {
-  versionId: VersionId;
-  kind: PlanKind;
-  /** link: the accounts the user has switched on. */
-  include: AccountId[];
-  link: LinkSet;
-  /** link: the main the user picked on "Which account is your main?". */
-  main?: AccountId;
-  /** changeMain: the account that becomes the main. */
-  newMain?: AccountId;
-  /** changeMain: whose addon settings every account uses. */
-  winner?: 'current' | 'newMainsOwn';
-  /** Read-only files the user chose to leave as they are. */
-  skipReadOnly?: AccountId[];
-  /** "Let Linkstone manage this": accounts whose other tool's link Linkstone replaces. */
-  takeOver?: AccountId[];
-}
+/** `build_plan`'s request, generated from the Rust type like every shape in ./types. */
+export type { BuildPlanRequest };
 
 /** One method per Rust command. Names and shapes: src/api/CONTRACT.md. */
 export interface Backend {

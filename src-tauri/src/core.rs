@@ -1,0 +1,613 @@
+//! Everything the commands do, without Tauri, so tests can run the same handlers the
+//! window calls against fake installs in temp folders.
+//!
+//! Phase 1 is look-only: game folders are read through [`ReadOnlyFs`] and
+//! [`ReadOnlyLinks`], which refuse every change, and the only writes are Linkstone's own
+//! preferences through [`ScopedFs`], which refuses anything outside the app data folder.
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use jiff::Timestamp;
+use linkstone_core::model::{AccountId, VersionId};
+use linkstone_core::platform::{Fs, Platform};
+use linkstone_scan::checks::{self, CheckOptions, Checks, SessionProbe, SyncRoot};
+use linkstone_scan::detect::{self, PickedFolder, Scan, Version};
+use linkstone_scan::report::{self, ReportContext};
+use linkstone_scan::settings::{self, LoadState, Preferences};
+use linkstone_scan::status::{self, Card, Reason, StatusInput, VersionStatus};
+use linkstone_scan::view::{
+    self, BlockerView, CharacterView, MainProposalView, ScanResult, VersionDetail, ViewContext,
+};
+use linkstone_scan::{Locations, ScanOptions};
+
+use crate::app_prefs::{self, AppPrefs, DismissedQuestion};
+use crate::guard::{ReadOnlyFs, ReadOnlyLinks, ScopedFs};
+use crate::history;
+use crate::wire::{
+    AppInfo, HistoryResult, PickFolderResult, PickOutcome, PlatformName, RecoveryReport, Settings,
+    UiError,
+};
+
+/// How the core is put together. The app builds one from the real machine; tests build
+/// one from a fake install.
+pub struct CoreConfig {
+    /// Linkstone's own data folder: preferences and logs only.
+    pub app_dir: PathBuf,
+    /// Every `product.db` to read.
+    pub product_dbs: Vec<PathBuf>,
+    /// The real platform. The core wraps it so that game folders are only ever read.
+    pub platform: Platform,
+    pub session: Arc<dyn SessionProbe>,
+    pub sync_roots: Vec<SyncRoot>,
+    /// Replaced by `%USERPROFILE%` or `~` in the report.
+    pub user_profile: Option<PathBuf>,
+    pub app_version: String,
+    pub webview_version: Option<String>,
+    pub run_from_zip: bool,
+}
+
+struct State {
+    prefs: Preferences,
+    app: AppPrefs,
+    /// The one scan result kept between calls, refreshed on demand.
+    scan: Option<Arc<Scan>>,
+    /// The last save of preferences failed.
+    prefs_read_only: bool,
+}
+
+pub struct AppCore {
+    /// Read-only: every change is refused.
+    platform: Platform,
+    /// Writes only inside `app_dir`.
+    prefs_fs: ScopedFs,
+    app_dir: PathBuf,
+    product_dbs: Vec<PathBuf>,
+    session: Arc<dyn SessionProbe>,
+    sync_roots: Vec<SyncRoot>,
+    user_profile: Option<PathBuf>,
+    app_version: String,
+    webview_version: Option<String>,
+    run_from_zip: bool,
+    state: Mutex<State>,
+    /// One detection at a time.
+    scanning: Mutex<()>,
+}
+
+/// A version with its evaluation and live checks.
+struct Evaluated {
+    status: VersionStatus,
+    checks: Checks,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    // A panic aborts the process (release profile), so a poisoned lock only happens in
+    // tests; the data is still the last consistent value.
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn no_version(id: &str) -> UiError {
+    UiError::unknown(format!("no version with id {id}"))
+}
+
+fn no_account(id: &str) -> UiError {
+    UiError::unknown(format!("no account with id {id}"))
+}
+
+impl AppCore {
+    pub fn new(config: CoreConfig) -> AppCore {
+        let real_fs: Arc<dyn Fs> = config.platform.fs.clone();
+        let mut platform = config.platform;
+        platform.fs = Arc::new(ReadOnlyFs(real_fs.clone()));
+        platform.links = Arc::new(ReadOnlyLinks(platform.links.clone()));
+        let prefs_fs = ScopedFs::new(real_fs, config.app_dir.clone());
+
+        let (prefs, load_state) = settings::load(&prefs_fs, &config.app_dir);
+        if !matches!(load_state, LoadState::Ok | LoadState::Missing) {
+            log::warn!("preferences: {load_state:?}");
+        }
+        let app = app_prefs::load(&prefs_fs, &config.app_dir);
+        // The data folder must be usable; if it cannot even be created, say so in the
+        // interface (AP-02) and carry on with defaults.
+        let prefs_read_only = app_prefs::create_dirs(&prefs_fs, &config.app_dir).is_err();
+        AppCore {
+            platform,
+            prefs_fs,
+            app_dir: config.app_dir,
+            product_dbs: config.product_dbs,
+            session: config.session,
+            sync_roots: config.sync_roots,
+            user_profile: config.user_profile,
+            app_version: config.app_version,
+            webview_version: config.webview_version,
+            run_from_zip: config.run_from_zip,
+            state: Mutex::new(State {
+                prefs,
+                app,
+                scan: None,
+                prefs_read_only,
+            }),
+            scanning: Mutex::new(()),
+        }
+    }
+
+    /// The platform the core reads game folders through (read-only).
+    pub fn platform(&self) -> &Platform {
+        &self.platform
+    }
+
+    pub fn app_dir(&self) -> &Path {
+        &self.app_dir
+    }
+
+    fn now(&self) -> Timestamp {
+        self.platform.clock.now()
+    }
+
+    // -----------------------------------------------------------------------------------
+    // Scanning and evaluating
+
+    /// Detect every install again and keep the result.
+    fn detect(&self) -> Arc<Scan> {
+        let _one = lock(&self.scanning);
+        let (known, forever) = {
+            let st = lock(&self.state);
+            (
+                st.prefs.known_install_paths(),
+                st.prefs.forever_servers.clone(),
+            )
+        };
+        let locations = Locations {
+            product_dbs: self.product_dbs.clone(),
+            extra_roots: known,
+            preferences_dir: Some(self.app_dir.clone()),
+        };
+        let options = ScanOptions {
+            now: self.now(),
+            forever_servers: forever.clone(),
+        };
+        let scan = Arc::new(detect::scan(&self.platform, &locations, &options));
+        let mut st = lock(&self.state);
+        if scan.forever_servers != forever {
+            st.prefs.forever_servers = scan.forever_servers.clone();
+            self.save_prefs(&mut st);
+        }
+        st.scan = Some(scan.clone());
+        scan
+    }
+
+    /// The kept scan, or a fresh one when there is none yet.
+    fn current_scan(&self) -> Arc<Scan> {
+        let kept = lock(&self.state).scan.clone();
+        kept.unwrap_or_else(|| self.detect())
+    }
+
+    fn checks(&self, version: &Version) -> Checks {
+        checks::blockers(
+            &self.platform,
+            version,
+            &CheckOptions {
+                sync_roots: &self.sync_roots,
+                session: self.session.as_ref(),
+                need_bytes: None,
+            },
+        )
+    }
+
+    /// The preferences as evaluation sees them: with "Include old accounts" on, accounts
+    /// left out only for not being played for a year count as switched on.
+    fn evaluate(&self, version: &Version, prefs: &Preferences, include_old: bool) -> Evaluated {
+        let checks = self.checks(version);
+        let now = self.now();
+        let run = |p: &Preferences| {
+            status::evaluate(
+                &self.platform,
+                version,
+                &StatusInput {
+                    prefs: p,
+                    checks: &checks,
+                    now,
+                },
+            )
+        };
+        let first = run(prefs);
+        let old: Vec<AccountId> = first
+            .rows
+            .iter()
+            .filter(|r| r.reason == Some(Reason::NotPlayedForAYear))
+            .map(|r| r.account.clone())
+            .collect();
+        let status = if include_old && !old.is_empty() {
+            let mut p = prefs.clone();
+            let vp = p.version_mut(&version.id);
+            for id in old {
+                let a = vp.account_mut(&id);
+                if a.include.is_none() {
+                    a.include = Some(true);
+                }
+            }
+            run(&p)
+        } else {
+            first
+        };
+        Evaluated { status, checks }
+    }
+
+    fn snapshot(&self) -> (Preferences, AppPrefs) {
+        let st = lock(&self.state);
+        (st.prefs.clone(), st.app.clone())
+    }
+
+    fn find_version<'a>(&self, scan: &'a Scan, id: &str) -> Result<&'a Version, UiError> {
+        scan.version(id).ok_or_else(|| no_version(id))
+    }
+
+    /// The version from the kept scan; if it is not there, detect again once (a folder
+    /// may have been added since).
+    fn version(&self, id: &str) -> Result<(Arc<Scan>, usize), UiError> {
+        let index = |s: &Scan| s.versions().position(|v| v.id.0 == id);
+        let scan = self.current_scan();
+        if let Some(i) = index(&scan) {
+            return Ok((scan, i));
+        }
+        let scan = self.detect();
+        index(&scan)
+            .map(|i| (scan, i))
+            .ok_or_else(|| no_version(id))
+    }
+
+    fn with_version<T>(
+        &self,
+        id: &str,
+        f: impl FnOnce(&Version) -> Result<T, UiError>,
+    ) -> Result<T, UiError> {
+        let (scan, i) = self.version(id)?;
+        let v = scan.versions().nth(i).ok_or_else(|| no_version(id))?;
+        f(v)
+    }
+
+    // -----------------------------------------------------------------------------------
+    // Preferences
+
+    fn save_prefs(&self, st: &mut State) {
+        let result = settings::save(&self.prefs_fs, &self.app_dir, &st.prefs)
+            .map_err(|e| e.to_string())
+            .and_then(|()| {
+                app_prefs::save(&self.prefs_fs, &self.app_dir, &st.app).map_err(|e| e.to_string())
+            });
+        match result {
+            Ok(()) => st.prefs_read_only = false,
+            Err(e) => {
+                log::error!("preferences could not be saved: {e}");
+                st.prefs_read_only = true;
+            }
+        }
+    }
+
+    fn update_prefs(&self, f: impl FnOnce(&mut Preferences, &mut AppPrefs)) -> Result<(), UiError> {
+        let mut st = lock(&self.state);
+        let st = &mut *st;
+        f(&mut st.prefs, &mut st.app);
+        self.save_prefs(st);
+        Ok(())
+    }
+
+    // -----------------------------------------------------------------------------------
+    // Commands that only read
+
+    pub fn app_info(&self) -> AppInfo {
+        AppInfo {
+            version: self.app_version.clone(),
+            platform: if cfg!(target_os = "macos") {
+                PlatformName::Macos
+            } else {
+                PlatformName::Windows
+            },
+            webview_version: self.webview_version.clone(),
+            run_from_zip: self.run_from_zip,
+            preferences_read_only: lock(&self.state).prefs_read_only,
+        }
+    }
+
+    /// Phase 1 runs no recovery: nothing here ever writes a journal. A version whose
+    /// journal has an unfinished operation shows the look-only "waiting to tidy" card.
+    pub fn recover_pending(&self) -> RecoveryReport {
+        RecoveryReport::default()
+    }
+
+    pub fn scan(&self, force: bool) -> ScanResult {
+        let scan = if force {
+            self.detect()
+        } else {
+            self.current_scan()
+        };
+        let (prefs, app) = self.snapshot();
+        let ctx = ViewContext {
+            now: self.now(),
+            prefs: &prefs,
+            show_hidden_versions: app.show_hidden_versions,
+        };
+        let evaluate = |v: &Version| {
+            let e = self.evaluate(v, &prefs, app.include_old_accounts);
+            (e.status, Some(e.checks))
+        };
+        view::scan_result(&scan, &evaluate, &ctx)
+    }
+
+    pub fn version_detail(&self, version_id: &str) -> Result<VersionDetail, UiError> {
+        let (prefs, app) = self.snapshot();
+        self.with_version(version_id, |v| {
+            let e = self.evaluate(v, &prefs, app.include_old_accounts);
+            let ctx = ViewContext {
+                now: self.now(),
+                prefs: &prefs,
+                show_hidden_versions: app.show_hidden_versions,
+            };
+            Ok(view::version_detail(
+                v,
+                &e.status,
+                Some(&e.checks),
+                &ctx,
+                app.found_linked_dismissed.contains(version_id),
+            ))
+        })
+    }
+
+    pub fn list_characters(
+        &self,
+        version_id: &str,
+        account_id: &str,
+    ) -> Result<Vec<CharacterView>, UiError> {
+        self.with_version(version_id, |v| {
+            let acc = v
+                .account(account_id)
+                .ok_or_else(|| no_account(account_id))?;
+            Ok(view::character_list(acc))
+        })
+    }
+
+    pub fn propose_main(&self, version_id: &str) -> Result<MainProposalView, UiError> {
+        let (prefs, app) = self.snapshot();
+        self.with_version(version_id, |v| {
+            let e = self.evaluate(v, &prefs, app.include_old_accounts);
+            view::main_proposal(v, &e.status)
+                .ok_or_else(|| UiError::unknown("no account in this version can be the main"))
+        })
+    }
+
+    pub fn blockers(&self, version_id: &str) -> Result<Vec<BlockerView>, UiError> {
+        self.with_version(version_id, |v| Ok(view::blockers(&self.checks(v))))
+    }
+
+    pub fn history(&self, version_id: Option<&str>) -> Result<HistoryResult, UiError> {
+        let scan = self.current_scan();
+        let versions: Vec<&Version> = match version_id {
+            Some(id) => vec![self.find_version(&scan, id)?],
+            None => scan.versions().collect(),
+        };
+        let fs = self.platform.fs.as_ref();
+        let mut result = HistoryResult::default();
+        for v in versions {
+            result.entries.extend(history::entries(fs, v));
+            result.older_backups += v
+                .accounts
+                .iter()
+                .map(|a| a.older_settings_backups)
+                .sum::<u32>();
+        }
+        Ok(result)
+    }
+
+    pub fn get_settings(&self) -> Settings {
+        let st = lock(&self.state);
+        Settings {
+            link: st.app.link,
+            show_hidden_versions: st.app.show_hidden_versions,
+            include_old_accounts: st.app.include_old_accounts,
+            tell_me_after_update: st.prefs.update_notice,
+            update_notice_offered: st.prefs.update_notice_offered,
+        }
+    }
+
+    pub fn copy_report(&self) -> String {
+        let scan = self.current_scan();
+        let mut text = report::copy_report(
+            &scan,
+            &ReportContext {
+                now: self.now(),
+                app_version: self.app_version.clone(),
+                user_profile: self.user_profile.clone(),
+            },
+        );
+        let (prefs, app) = self.snapshot();
+        text.push_str("\nCards (look-only build):\n");
+        for v in scan.versions() {
+            let e = self.evaluate(v, &prefs, app.include_old_accounts);
+            let card = match &e.status.card {
+                Card::LookOnly { reason, .. } => format!("lookOnly ({reason:?})"),
+                Card::AccountQuestion { question, .. } => format!("accountQuestion ({question:?})"),
+                other => other.kind_name().to_string(),
+            };
+            let blockers: Vec<String> = view::blockers(&e.checks)
+                .iter()
+                .filter_map(|b| {
+                    serde_json::to_value(b)
+                        .ok()?
+                        .get("kind")?
+                        .as_str()
+                        .map(str::to_string)
+                })
+                .collect();
+            text.push_str(&format!(
+                "  {}: card {card}; first run {:?}; blockers [{}]\n",
+                v.code.code(),
+                e.status.first_run_state,
+                blockers.join(", ")
+            ));
+        }
+        if lock(&self.state).prefs_read_only {
+            text.push_str("Preferences could not be saved on this PC.\n");
+        }
+        text
+    }
+
+    /// The version folder, for "Show the Retail folder". Only ever opened, never written.
+    pub fn version_folder(&self, version_id: &str) -> Result<PathBuf, UiError> {
+        self.with_version(version_id, |v| Ok(v.path.clone()))
+    }
+
+    /// The restore point folder of a history entry, for "Show in File Explorer".
+    pub fn restore_point_folder(&self, history_id: &str) -> Result<PathBuf, UiError> {
+        let scan = self.current_scan();
+        let fs = self.platform.fs.as_ref();
+        scan.versions()
+            .find_map(|v| history::restore_point_path(fs, v, history_id))
+            .ok_or_else(|| UiError::unknown(format!("no restore point for {history_id}")))
+    }
+
+    // -----------------------------------------------------------------------------------
+    // Commands that write Linkstone's own preferences only
+
+    /// Saves the settings and returns what was saved. "Tell me after a game update"
+    /// changes only through `set_update_notice`, which phase 1 does not offer.
+    pub fn set_settings(&self, settings: Settings) -> Settings {
+        let _ = self.update_prefs(|_, app| {
+            app.link = settings.link;
+            app.show_hidden_versions = settings.show_hidden_versions;
+            app.include_old_accounts = settings.include_old_accounts;
+        });
+        self.get_settings()
+    }
+
+    /// `nickname`: `None` leaves it; blank clears it. `include`: `None` leaves it.
+    pub fn set_account_prefs(
+        &self,
+        version_id: &str,
+        account_id: &str,
+        nickname: Option<String>,
+        include: Option<bool>,
+    ) -> Result<(), UiError> {
+        self.with_version(version_id, |v| {
+            v.account(account_id)
+                .map(|_| ())
+                .ok_or_else(|| no_account(account_id))
+        })?;
+        let vid = VersionId(version_id.to_string());
+        let aid = AccountId(account_id.to_string());
+        self.update_prefs(|prefs, _| {
+            let a = prefs.version_mut(&vid).account_mut(&aid);
+            if let Some(n) = nickname {
+                let n = n.trim();
+                a.nickname = (!n.is_empty()).then(|| n.to_string());
+            }
+            if let Some(i) = include {
+                a.include = Some(i);
+            }
+        })
+    }
+
+    pub fn put_off_first_run(&self, version_id: &str) -> Result<(), UiError> {
+        self.with_version(version_id, |_| Ok(()))?;
+        let vid = VersionId(version_id.to_string());
+        self.update_prefs(|prefs, _| prefs.version_mut(&vid).first_run_put_off = true)
+    }
+
+    /// First run only: records the chosen main in preferences. Once a main is in place,
+    /// a different one goes through `build_plan` with `changeMain`.
+    pub fn set_main(
+        &self,
+        version_id: &str,
+        account_id: &str,
+        _accept_warning: bool,
+    ) -> Result<(), UiError> {
+        let (prefs, app) = self.snapshot();
+        self.with_version(version_id, |v| {
+            let acc = v
+                .account(account_id)
+                .ok_or_else(|| no_account(account_id))?;
+            if acc.folder_is_link {
+                return Err(UiError::unknown(
+                    "this account's folder is shared by another tool and cannot be the main",
+                ));
+            }
+            let e = self.evaluate(v, &prefs, app.include_old_accounts);
+            match &e.status.main {
+                Some(m) if m.0 != account_id => Err(UiError::unknown(
+                    "a main is already in place; change it through a plan",
+                )),
+                _ => Ok(()),
+            }
+        })?;
+        let vid = VersionId(version_id.to_string());
+        self.update_prefs(|prefs, _| {
+            let vp = prefs.version_mut(&vid);
+            vp.main = Some(account_id.to_string());
+            vp.first_run_put_off = false;
+        })
+    }
+
+    /// "Not now" or "Leave it" on the version's account question. For `outsideFolder` the
+    /// account is switched off (it stays not linked), which the evaluation honours; the
+    /// others are recorded.
+    pub fn dismiss_question(&self, version_id: &str) -> Result<(), UiError> {
+        let (prefs, app) = self.snapshot();
+        let card = self.with_version(version_id, |v| {
+            Ok(self
+                .evaluate(v, &prefs, app.include_old_accounts)
+                .status
+                .card)
+        })?;
+        let Card::AccountQuestion {
+            question,
+            account_id,
+            ..
+        } = card
+        else {
+            return Ok(());
+        };
+        let vid = VersionId(version_id.to_string());
+        self.update_prefs(|prefs, app| {
+            if question == status::AccountQuestion::OutsideFolder {
+                prefs.version_mut(&vid).account_mut(&account_id).include = Some(false);
+            }
+            let list = app
+                .dismissed_questions
+                .entry(version_id.to_string())
+                .or_default();
+            let entry = DismissedQuestion {
+                question: question.into(),
+                account_id: account_id.0.clone(),
+            };
+            if !list.contains(&entry) {
+                list.push(entry);
+            }
+        })
+    }
+
+    pub fn dismiss_found_linked(&self, version_id: &str) -> Result<(), UiError> {
+        self.with_version(version_id, |_| Ok(()))?;
+        self.update_prefs(|_, app| {
+            app.found_linked_dismissed.insert(version_id.to_string());
+        })
+    }
+
+    /// "Find it myself": a folder the user picked in the native dialog. Only read, and
+    /// remembered as a place to look when it is inside a WoW install.
+    pub fn add_picked_folder(&self, path: &Path) -> PickFolderResult {
+        let display = path.to_string_lossy().into_owned();
+        match detect::resolve_picked_folder(&self.platform, path) {
+            PickedFolder::Root(root) => {
+                let _ = self.update_prefs(|prefs, _| prefs.add_known_install(&root));
+                self.detect();
+                PickFolderResult {
+                    path: Some(root.to_string_lossy().into_owned()),
+                    result: PickOutcome::Root,
+                }
+            }
+            PickedFolder::NotWow => PickFolderResult {
+                path: Some(display),
+                result: PickOutcome::NotWow,
+            },
+        }
+    }
+}

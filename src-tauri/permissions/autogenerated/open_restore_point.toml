@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-open-restore-point"
+description = "Enables the open_restore_point command without any pre-configured scope."
+commands.allow = ["open_restore_point"]
+
+[[permission]]
+identifier = "deny-open-restore-point"
+description = "Denies the open_restore_point command without any pre-configured scope."
+commands.deny = ["open_restore_point"]

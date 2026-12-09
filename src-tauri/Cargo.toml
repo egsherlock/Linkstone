@@ -1,0 +1,48 @@
+[package]
+name = "linkstone-app"
+description = "Linkstone's app: the window, the commands and their state. Thin: detection is linkstone-scan, changes are linkstone-engine."
+version.workspace = true
+edition.workspace = true
+# Tauri 2.13 needs 1.92 and the dialog plugin 1.94; the other crates keep the workspace's.
+rust-version = "1.94"
+publish.workspace = true
+default-run = "linkstone"
+
+[lib]
+name = "linkstone_app"
+path = "src/lib.rs"
+
+[[bin]]
+name = "linkstone"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[build-dependencies]
+tauri-build.workspace = true
+
+[dependencies]
+linkstone-core.workspace = true
+linkstone-scan.workspace = true
+tauri.workspace = true
+tauri-plugin-single-instance.workspace = true
+tauri-plugin-log.workspace = true
+tauri-plugin-opener.workspace = true
+tauri-plugin-dialog.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+jiff.workspace = true
+log.workspace = true
+ts-rs.workspace = true
+sysinfo.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[dev-dependencies]
+linkstone-testkit.workspace = true
+tempfile.workspace = true

@@ -4,7 +4,7 @@
 import type { AccountStatus, AccountView, VersionCard, VersionSummary } from '../api/types';
 
 export interface VersionState {
-  /** Linkstone can only look: every row is "Not checked". */
+  /** Linkstone can only look: every row but the main's is "Not checked". */
   lookOnly: boolean;
   /** A main has been chosen. Without one, nothing is linked yet. */
   hasMain: boolean;
@@ -19,8 +19,9 @@ export function accountStatus(
   a: Pick<AccountView, 'isMain' | 'include' | 'conditions' | 'isNew'>,
   v: VersionState,
 ): AccountStatus {
-  if (v.lookOnly) return 'notChecked';
+  // The main's row always says Main, in every state (CLARITY fix 1); the others are not checked when Linkstone can only look.
   if (a.isMain) return 'main';
+  if (v.lookOnly) return 'notChecked';
   if (!v.hasMain) return 'notLinked';
   if (a.conditions.includes('broken')) return 'needsFixing';
   if (!a.include) return a.isNew ? 'newNotLinked' : 'notLinked';

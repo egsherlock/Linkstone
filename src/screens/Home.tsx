@@ -138,7 +138,7 @@ function Rail({
   const item = (active: boolean) =>
     `press relative isolate flex w-full items-center gap-3 rounded-[var(--radius-control)] px-2.5 text-left ${active ? 'text-ink' : 'text-ink-2 hover:bg-hover hover:text-ink'}`;
   return (
-    <nav aria-label={t.versions} className="flex w-[240px] shrink-0 flex-col border-r border-line bg-rail max-[940px]:w-[216px]">
+    <nav aria-label={t.versions} className="flex w-[260px] shrink-0 flex-col border-r border-line bg-rail max-[940px]:w-[236px]">
       <div className="flex h-14 shrink-0 items-center px-5">
         <AppMark />
       </div>
@@ -153,13 +153,16 @@ function Rail({
                 type="button"
                 aria-current={active ? 'page' : undefined}
                 onClick={() => onSelect(v.id)}
-                className={`${item(active)} group min-h-[44px] py-2`}
+                className={`${item(active)} group min-h-[44px] py-[7px]`}
                 title={dot ? t.railNeeds(labelOf(v), card.sentence) : undefined}
               >
                 {active && pill}
                 <VersionIcon code={v.code} size={child ? 24 : 28} />
+                {/* Long names wrap to a second line under themselves, never under the icon (FLOW 3.1). */}
                 <span className={`min-w-0 flex-1 leading-[18px] font-medium ${child ? 'text-[13px]' : 'text-[14px]'}`}>{labelOf(v)}</span>
-                <StatusDot dot={dot} />
+                <span className="flex w-2 shrink-0 justify-center">
+                  <StatusDot dot={dot} />
+                </span>
                 {dot && <span className="sr-only">{card.sentence}</span>}
               </button>
             </li>
@@ -252,6 +255,12 @@ export function VersionPage({
   const state = versionState(detail.card, detail.main);
   const statusOf = (a: AccountView) => accountStatus(a, state);
   const opened = detail.accounts.find((a) => a.id === open) ?? null;
+  // A short plain headline; anything after its first sentence goes under it in normal weight.
+  const split = card.detail ? null : splitHeadline(card.sentence);
+  const head = split ? split.head : card.sentence;
+  const rest = split ? split.rest : card.detail;
+  // Buttons sit at the card's right; under the message, at its right, when the message runs long or has a how-to.
+  const stacked = !!card.how || head.length + (rest?.length ?? 0) + (card.meta?.length ?? 0) > (card.secondary ? 90 : 140);
 
   const act = async (action: CardAction, accountId?: string) => {
     if (action === 'checkAgain') {
@@ -308,35 +317,36 @@ export function VersionPage({
       )}
 
       <section aria-labelledby="version-title" className={`mt-5 rounded-[var(--radius-card)] border bg-surface ${toneBorder[card.tone]}`}>
-        <div className={`flex gap-x-4 gap-y-3 px-5 py-4 ${card.secondary ? 'flex-col' : 'items-center'}`}>
-          <div className="flex min-w-0 flex-1 items-start gap-4">
-          <span className="shrink-0 pt-px" aria-hidden="true">
-            {toneIcon[card.tone]}
-          </span>
-          <div className="min-w-0 flex-1" role="status">
-            <p className="text-[15px] leading-snug font-medium text-ink">{card.sentence}</p>
-            {card.meta && (
-              <p className="mt-1 flex flex-wrap items-center gap-x-2 text-[13px] leading-snug text-ink-2">
-                {checking ? (
-                  <span className="fade-in inline-flex items-center gap-1.5">
-                    <Spinner size={12} />
-                    {t.checking}
-                  </span>
-                ) : (
-                  <span>{card.meta}</span>
-                )}
-                {card.checkAgain && !checking && (
-                  <>
-                    <span className="text-ink-3" aria-hidden="true">
-                      ·
+        <div className={`flex gap-x-6 gap-y-4 px-5 py-4 ${stacked ? 'flex-col' : 'items-center'}`}>
+          <div className="flex min-w-0 flex-1 items-start gap-3.5">
+            <span className="shrink-0 pt-px" aria-hidden="true">
+              {toneIcon[card.tone]}
+            </span>
+            <div className="min-w-0 flex-1" role="status">
+              <p className="text-[15px] leading-[22px] font-medium text-ink">{head}</p>
+              {rest && <p className="mt-1 max-w-[64ch] text-[14px] leading-[21px] text-ink-2">{rest}</p>}
+              {card.meta && (
+                <p className="mt-1 flex flex-wrap items-center gap-x-2 text-[13px] leading-5 text-ink-2">
+                  {checking ? (
+                    <span className="fade-in inline-flex items-center gap-1.5">
+                      <Spinner size={12} />
+                      {t.checking}
                     </span>
-                    <TextButton onClick={() => void act('checkAgain')}>{t.checkAgain}</TextButton>
-                  </>
-                )}
-              </p>
-            )}
-            {card.how && <p className="mt-1.5 text-[13px] leading-snug text-ink-2">{card.how}</p>}
-          </div>
+                  ) : (
+                    <span>{card.meta}</span>
+                  )}
+                  {card.checkAgain && !checking && (
+                    <>
+                      <span className="text-ink-3" aria-hidden="true">
+                        ·
+                      </span>
+                      <TextButton onClick={() => void act('checkAgain')}>{t.checkAgain}</TextButton>
+                    </>
+                  )}
+                </p>
+              )}
+              {card.how && <p className="mt-2 max-w-[64ch] text-[13px] leading-5 text-ink-2">{card.how}</p>}
+            </div>
           </div>
           {(card.primary || card.secondary) && (
             <div className="flex shrink-0 items-center justify-end gap-2">
@@ -407,6 +417,12 @@ export function VersionPage({
       )}
     </div>
   );
+}
+
+/** "It looks like X. Your old ones... Link again?" -> headline "It looks like X", then the rest. */
+function splitHeadline(sentence: string): { head: string; rest?: string } {
+  const m = /^(.+?)\.\s+([A-Z].*)$/.exec(sentence);
+  return m ? { head: m[1], rest: m[2] } : { head: sentence.replace(/\.$/, '') };
 }
 
 function AccountRow({

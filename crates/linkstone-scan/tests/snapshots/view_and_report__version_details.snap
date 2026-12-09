@@ -1,0 +1,362 @@
+---
+source: crates/linkstone-scan/tests/view_and_report.rs
+expression: details
+---
+[
+  {
+    "version": {
+      "id": "<version id>",
+      "code": "wow",
+      "expansion": null,
+      "oldInstall": false,
+      "lastPlayed": "2026-12-08T12:00:00Z",
+      "playedAccountCount": 3,
+      "firstRunState": "needsPick",
+      "card": {
+        "kind": "notSetUp"
+      },
+      "statuses": [
+        "notLinked",
+        "notLinked",
+        "linked",
+        "notLinked"
+      ],
+      "gameRunning": false,
+      "battleNetBusy": false
+    },
+    "main": null,
+    "accounts": [
+      {
+        "id": "987654321#1",
+        "licenceName": "WoW1",
+        "licenceIndex": 1,
+        "oldStyle": false,
+        "folder": "987654321#1",
+        "nickname": null,
+        "loginGroup": {
+          "kind": "yours"
+        },
+        "lastPlayed": {
+          "kind": "at",
+          "when": "2026-12-08T12:00:00Z"
+        },
+        "characterCount": 6,
+        "characterCountSource": "folders",
+        "topCharacters": [
+          {
+            "id": "Argent Dawn/Thunderhoof",
+            "name": "Thunderhoof",
+            "place": {
+              "kind": "realm",
+              "name": "Argent Dawn"
+            },
+            "lastPlayed": {
+              "kind": "at",
+              "when": "2026-12-08T12:00:00Z"
+            },
+            "listed": true
+          },
+          {
+            "id": "Silvermoon/Mistweave",
+            "name": "Mistweave",
+            "place": {
+              "kind": "realm",
+              "name": "Silvermoon"
+            },
+            "lastPlayed": {
+              "kind": "at",
+              "when": "2026-05-22T12:00:00Z"
+            },
+            "listed": true
+          },
+          {
+            "id": "Kazzak/Embervale",
+            "name": "Embervale",
+            "place": {
+              "kind": "realm",
+              "name": "Kazzak"
+            },
+            "lastPlayed": {
+              "kind": "at",
+              "when": "2025-11-03T12:00:00Z"
+            },
+            "listed": true
+          }
+        ],
+        "realmSummary": {
+          "kind": "many"
+        },
+        "oldCharacterCount": 3,
+        "leftoverFolderCount": 0,
+        "isMain": false,
+        "include": true,
+        "isNew": false,
+        "conditions": [],
+        "reason": null,
+        "ownThings": [],
+        "uses": [],
+        "broken": [],
+        "notes": [],
+        "addonDataSize": "normal"
+      },
+      {
+        "id": "987654321#3",
+        "licenceName": "WoW3",
+        "licenceIndex": 3,
+        "oldStyle": false,
+        "folder": "987654321#3",
+        "nickname": "Raid alt",
+        "loginGroup": {
+          "kind": "yours"
+        },
+        "lastPlayed": {
+          "kind": "at",
+          "when": "2026-11-26T12:00:00Z"
+        },
+        "characterCount": 3,
+        "characterCountSource": "gameList",
+        "topCharacters": [
+          {
+            "id": "Silvermoon/Fennwick",
+            "name": "Fennwick",
+            "place": {
+              "kind": "realm",
+              "name": "Silvermoon"
+            },
+            "lastPlayed": {
+              "kind": "at",
+              "when": "2026-11-26T12:00:00Z"
+            },
+            "listed": true
+          },
+          {
+            "id": "Silvermoon/Lunarae",
+            "name": "Lunarae",
+            "place": {
+              "kind": "realm",
+              "name": "Silvermoon"
+            },
+            "lastPlayed": {
+              "kind": "at",
+              "when": "2026-11-25T12:00:00Z"
+            },
+            "listed": true
+          },
+          {
+            "id": "Silvermoon/Brisketh",
+            "name": "Brisketh",
+            "place": {
+              "kind": "realm",
+              "name": "Silvermoon"
+            },
+            "lastPlayed": {
+              "kind": "at",
+              "when": "2026-11-24T12:00:00Z"
+            },
+            "listed": true
+          }
+        ],
+        "realmSummary": {
+          "kind": "single",
+          "place": {
+            "kind": "realm",
+            "name": "Silvermoon"
+          }
+        },
+        "oldCharacterCount": 0,
+        "leftoverFolderCount": 0,
+        "isMain": false,
+        "include": true,
+        "isNew": false,
+        "conditions": [],
+        "reason": null,
+        "ownThings": [],
+        "uses": [
+          "addonSettings"
+        ],
+        "broken": [],
+        "notes": [],
+        "addonDataSize": "normal"
+      },
+      {
+        "id": "987654321#4",
+        "licenceName": "WoW4",
+        "licenceIndex": 4,
+        "oldStyle": false,
+        "folder": "987654321#4",
+        "nickname": null,
+        "loginGroup": {
+          "kind": "yours"
+        },
+        "lastPlayed": {
+          "kind": "notOnThisPc"
+        },
+        "characterCount": 0,
+        "characterCountSource": "folders",
+        "topCharacters": [],
+        "realmSummary": {
+          "kind": "none"
+        },
+        "oldCharacterCount": 0,
+        "leftoverFolderCount": 0,
+        "isMain": false,
+        "include": true,
+        "isNew": false,
+        "conditions": [],
+        "reason": null,
+        "ownThings": [],
+        "uses": [],
+        "broken": [],
+        "notes": [],
+        "addonDataSize": "none"
+      },
+      {
+        "id": "OLDLOGIN",
+        "licenceName": "OLDLOGIN",
+        "licenceIndex": 1,
+        "oldStyle": true,
+        "folder": "OLDLOGIN",
+        "nickname": null,
+        "loginGroup": {
+          "kind": "legacy"
+        },
+        "lastPlayed": {
+          "kind": "at",
+          "when": "2024-06-22T12:00:00Z"
+        },
+        "characterCount": 1,
+        "characterCountSource": "folders",
+        "topCharacters": [
+          {
+            "id": "Kazzak/Ancient",
+            "name": "Ancient",
+            "place": {
+              "kind": "realm",
+              "name": "Kazzak"
+            },
+            "lastPlayed": {
+              "kind": "at",
+              "when": "2024-06-22T12:00:00Z"
+            },
+            "listed": true
+          }
+        ],
+        "realmSummary": {
+          "kind": "single",
+          "place": {
+            "kind": "realm",
+            "name": "Kazzak"
+          }
+        },
+        "oldCharacterCount": 1,
+        "leftoverFolderCount": 0,
+        "isMain": false,
+        "include": false,
+        "isNew": false,
+        "conditions": [],
+        "reason": "differentLogin",
+        "ownThings": [],
+        "uses": [],
+        "broken": [],
+        "notes": [],
+        "addonDataSize": "none"
+      }
+    ],
+    "card": {
+      "kind": "notSetUp"
+    },
+    "drive": "<drive>",
+    "showFoundLinkedNote": false
+  },
+  {
+    "version": {
+      "id": "<version id>",
+      "code": "wowf",
+      "expansion": null,
+      "oldInstall": false,
+      "lastPlayed": "2026-12-06T12:00:00Z",
+      "playedAccountCount": 1,
+      "firstRunState": "needsPick",
+      "card": {
+        "kind": "onlyOneAccount"
+      },
+      "statuses": [
+        "notLinked"
+      ],
+      "gameRunning": false,
+      "battleNetBusy": false
+    },
+    "main": null,
+    "accounts": [
+      {
+        "id": "987654321#1",
+        "licenceName": "WoW1",
+        "licenceIndex": 1,
+        "oldStyle": false,
+        "folder": "987654321#1",
+        "nickname": null,
+        "loginGroup": {
+          "kind": "yours"
+        },
+        "lastPlayed": {
+          "kind": "at",
+          "when": "2026-12-06T12:00:00Z"
+        },
+        "characterCount": 2,
+        "characterCountSource": "gameList",
+        "topCharacters": [
+          {
+            "id": "93/Ashwin-Thorne",
+            "name": "Ashwin Thorne",
+            "place": {
+              "kind": "playstyle",
+              "value": "pvp"
+            },
+            "lastPlayed": {
+              "kind": "at",
+              "when": "2026-12-06T12:00:00Z"
+            },
+            "listed": true
+          },
+          {
+            "id": "93/Mara-Vell",
+            "name": "Mara Vell",
+            "place": {
+              "kind": "playstyle",
+              "value": "pvp"
+            },
+            "lastPlayed": {
+              "kind": "at",
+              "when": "2026-12-04T12:00:00Z"
+            },
+            "listed": true
+          }
+        ],
+        "realmSummary": {
+          "kind": "single",
+          "place": {
+            "kind": "playstyle",
+            "value": "pvp"
+          }
+        },
+        "oldCharacterCount": 0,
+        "leftoverFolderCount": 0,
+        "isMain": false,
+        "include": true,
+        "isNew": false,
+        "conditions": [],
+        "reason": null,
+        "ownThings": [],
+        "uses": [],
+        "broken": [],
+        "notes": [],
+        "addonDataSize": "none"
+      }
+    ],
+    "card": {
+      "kind": "onlyOneAccount"
+    },
+    "drive": "<drive>",
+    "showFoundLinkedNote": false
+  }
+]

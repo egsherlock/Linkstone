@@ -1,38 +1,76 @@
-//! What the interface reads (FLOW section 9 with the CHARACTERS refinements). Separate from
-//! the internal types so the internal ones can keep lossless paths and richer states.
-//! Times are RFC 3339 in UTC; the interface does the wording (FLOW 4.6). Names follow
-//! `src/api/types.ts` as of 2026-12-09 where it is more specific than FLOW.
+//! What the interface reads: the exact shapes of `src/api/CONTRACT.md` (`ScanResult`,
+//! `VersionSummary`, `VersionDetail`, `AccountView`, `Character`, `MainProposal`,
+//! `Blocker`...). Separate from the internal types so those can keep lossless paths and
+//! richer states. Every type here derives `ts_rs::TS`; the app crate writes them to
+//! `src/bindings/` and a test there fails when the committed bindings are stale.
+//!
+//! Where the internal evaluation knows more than the contract can carry, this module maps
+//! it onto the nearest contract value and says so beside the mapping. Times are RFC 3339 in
+//! UTC; the interface does the wording.
+
+use std::cmp::Ordering;
 
 use jiff::Timestamp;
 use serde::Serialize;
+use ts_rs::TS;
 
 use linkstone_core::model::{AccountId, VersionId};
 
-use crate::checks::{BattleNetState, Checks};
+use crate::checks::{Blocker, Checks};
 use crate::codes::{Expansion, Playstyle, VersionCode};
 use crate::detect::{
-    Account, Character, CountSource, LinkedPart, Place, PlayTime, RealmSummary, Scan, SettingsTree,
-    Version,
+    Account, Character, CountSource, Place, PlayTime, RealmSummary, Scan, Version,
 };
-use crate::propose::{
-    self, AddonDataSize, ExistingSharing, LoginGroup, MainWarning, Proposal, ProposalReason,
-};
+use crate::propose::{self, AddonDataSize, ExistingSharing, LoginGroup, Proposal, ProposalReason};
 use crate::settings::Preferences;
 pub use crate::status::FirstRunState;
-use crate::status::{Card, CardAction, Condition, LinkThing, Note, Reason, Status, VersionStatus};
+use crate::status::{
+    AccountQuestion, Card, Condition, LinkThing, LookOnlyReason, Note, Reason, Status,
+    VersionStatus,
+};
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+// ---------------------------------------------------------------------------------------
+// Names the contract gives to plain strings. TypeScript only: the Rust side keeps the
+// core's own id types, and fields point at these with `#[ts(as = ...)]`.
+
+/// `VersionId`: opaque, stable for the life of the install.
+#[derive(TS)]
+#[ts(rename = "VersionId")]
+pub struct VersionIdTs(pub String);
+
+/// `AccountId`: opaque, stable for the life of the install.
+#[derive(TS)]
+#[ts(rename = "AccountId")]
+pub struct AccountIdTs(pub String);
+
+/// `CharacterId`: folder-based, stable.
+#[derive(TS)]
+#[ts(rename = "CharacterId")]
+pub struct CharacterIdTs(pub String);
+
+/// `Time`: an ISO 8601 time with offset.
+#[derive(TS)]
+#[ts(rename = "Time")]
+pub struct TimeTs(pub String);
+
+// ---------------------------------------------------------------------------------------
+// Characters
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
 #[serde(tag = "kind", rename_all = "camelCase")]
+#[ts(rename = "Place")]
 pub enum PlaceView {
     Realm { name: String },
     Playstyle { value: Playstyle },
 }
 
 /// The three outcomes of CHARACTERS 2.3.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
 #[serde(tag = "kind", rename_all = "camelCase")]
+#[ts(rename = "LastPlayed")]
 pub enum LastPlayedView {
     At {
+        #[ts(as = "TimeTs")]
         when: String,
     },
     NotOnThisPc,
@@ -40,9 +78,11 @@ pub enum LastPlayedView {
     Unknown,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
+#[ts(rename = "Character")]
 pub struct CharacterView {
+    #[ts(as = "CharacterIdTs")]
     pub id: String,
     pub name: String,
     pub place: Option<PlaceView>,
@@ -52,30 +92,35 @@ pub struct CharacterView {
     pub listed: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
 #[serde(tag = "kind", rename_all = "camelCase")]
+#[ts(rename = "RealmSummary")]
 pub enum RealmSummaryView {
     Single { place: PlaceView },
     Many,
     None,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+// ---------------------------------------------------------------------------------------
+// Accounts
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
 #[serde(tag = "kind", rename_all = "camelCase")]
+#[ts(rename = "LoginGroup")]
 pub enum LoginGroupView {
     Yours,
     Other { n: u32 },
     Legacy,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub enum CountSourceView {
     GameList,
     Folders,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub enum AddonDataSizeView {
     None,
@@ -83,122 +128,379 @@ pub enum AddonDataSizeView {
     Normal,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+/// The contract's `StatusReason`. The evaluation's extra `couldNotRead` (K9) has no
+/// contract value: such a row is sent with no reason and the `notLinked` condition, so it
+/// reads "Not linked" and never claims more than is known.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
+#[ts(rename = "StatusReason")]
+pub enum StatusReasonView {
+    TurnedOff,
+    DifferentLogin,
+    NotPlayedForAYear,
+    SetUpByAnotherTool,
+    ManagedByAnotherProgram,
+    UnsupportedFolderSetting,
+    OutsideFolder,
+    LinkBroke,
+    GameUpdateUnlinked,
+    PlayedWhileUnlinked,
+    OldCopy,
+    LinkedThroughAnother,
+    DriveNotConnected,
+}
+
+impl StatusReasonView {
+    pub fn from_reason(r: Reason) -> Option<StatusReasonView> {
+        use StatusReasonView as V;
+        Some(match r {
+            Reason::TurnedOff => V::TurnedOff,
+            Reason::DifferentLogin => V::DifferentLogin,
+            Reason::NotPlayedForAYear => V::NotPlayedForAYear,
+            Reason::SetUpByAnotherTool => V::SetUpByAnotherTool,
+            Reason::ManagedByAnotherProgram => V::ManagedByAnotherProgram,
+            Reason::UnsupportedFolderSetting => V::UnsupportedFolderSetting,
+            Reason::OutsideFolder => V::OutsideFolder,
+            Reason::LinkBroke => V::LinkBroke,
+            Reason::GameUpdateUnlinked => V::GameUpdateUnlinked,
+            Reason::PlayedWhileUnlinked => V::PlayedWhileUnlinked,
+            Reason::OldCopy => V::OldCopy,
+            Reason::LinkedThroughAnother => V::LinkedThroughAnother,
+            Reason::DriveNotConnected => V::DriveNotConnected,
+            Reason::CouldNotRead => return None,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(rename = "AccountView")]
 pub struct AccountView {
+    #[ts(as = "AccountIdTs")]
     pub id: AccountId,
+    /// The name the game shows at login: "WoW2", or an old-style account's own name in
+    /// capitals.
     pub licence_name: String,
     pub licence_index: u32,
-    /// The old-style account name, for Details only. Null for numbered folders.
-    pub legacy_name: Option<String>,
+    /// The folder is a name, not `<number>#<n>`.
+    pub old_style: bool,
     /// Details panel only.
     pub folder: String,
     pub nickname: Option<String>,
     pub login_group: LoginGroupView,
     pub last_played: LastPlayedView,
-    /// "Unknown" times on this account came from a bulk copy or restore; say so once.
-    pub bulk_reset_suspected: bool,
     pub character_count: u32,
+    #[ts(inline)]
     pub character_count_source: CountSourceView,
-    /// Folders beyond the game's list: "Older characters on this PC (n)".
-    pub leftover_folder_count: u32,
+    /// Up to three (CONTRACT `topCharacters`).
     pub top_characters: Vec<CharacterView>,
     pub realm_summary: RealmSummaryView,
-    /// Played over a year ago, for the folded group's count.
+    /// Listed characters played over a year ago, for the folded group's count.
     pub old_character_count: u32,
-    pub addon_data_size: AddonDataSizeView,
+    /// Folders beyond the game's list: "Older characters on this PC (n)".
+    pub leftover_folder_count: u32,
     /// True only for a saved main.
     pub is_main: bool,
     /// Against the saved main, or the proposal before one is saved.
     pub include: bool,
     /// A licence that appeared since the last link.
     pub is_new: bool,
-    /// From the same evaluation as the version's card ([`crate::status`]).
-    pub status: Status,
+    /// From the same evaluation as the version's card.
     pub conditions: Vec<Condition>,
-    pub reason: Option<Reason>,
+    pub reason: Option<StatusReasonView>,
     pub own_things: Vec<LinkThing>,
     pub uses: Vec<LinkThing>,
     pub broken: Vec<LinkThing>,
     pub notes: Vec<Note>,
+    #[ts(inline)]
+    pub addon_data_size: AddonDataSizeView,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+// ---------------------------------------------------------------------------------------
+// Versions, cards, blockers
+
+/// The contract's `LookOnlyReason`. The evaluation's two extra reasons map onto the
+/// nearest contract one: `mainLinkedToAccount` (the main uses another account's addon
+/// settings, EX-08) becomes `twoMains` with both accounts, and `mainUnusable` (the main's
+/// folder is a link, a file, another program's or unreadable) becomes `mainFolderMissing`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
-pub enum MainWarningView {
-    NoCharacters,
-    LittleAddonData,
-    OthersShareAnother,
+#[ts(rename = "LookOnlyReason")]
+pub enum LookOnlyReasonView {
+    SafeMode,
+    OtherWindowsUser,
+    MovedByAnotherTool,
+    RestorePointsMoved,
+    OtherWindow,
+    HistoryDamaged,
+    NewerHistory,
+    ProgramFilesNoPermission,
+    MainKeptOutside,
+    MainFolderMissing,
+    TwoMains,
+    UnsupportedDrive,
+    CloudFolder,
+    WaitingToTidy,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+impl From<LookOnlyReason> for LookOnlyReasonView {
+    fn from(r: LookOnlyReason) -> Self {
+        use LookOnlyReasonView as V;
+        match r {
+            LookOnlyReason::SafeMode => V::SafeMode,
+            LookOnlyReason::OtherWindowsUser => V::OtherWindowsUser,
+            LookOnlyReason::MovedByAnotherTool => V::MovedByAnotherTool,
+            LookOnlyReason::RestorePointsMoved => V::RestorePointsMoved,
+            LookOnlyReason::OtherWindow => V::OtherWindow,
+            LookOnlyReason::HistoryDamaged => V::HistoryDamaged,
+            LookOnlyReason::NewerHistory => V::NewerHistory,
+            LookOnlyReason::ProgramFilesNoPermission => V::ProgramFilesNoPermission,
+            LookOnlyReason::MainKeptOutside => V::MainKeptOutside,
+            LookOnlyReason::MainFolderMissing | LookOnlyReason::MainUnusable => {
+                V::MainFolderMissing
+            }
+            LookOnlyReason::TwoMains | LookOnlyReason::MainLinkedToAccount => V::TwoMains,
+            LookOnlyReason::UnsupportedDrive => V::UnsupportedDrive,
+            LookOnlyReason::CloudFolder => V::CloudFolder,
+            LookOnlyReason::WaitingToTidy => V::WaitingToTidy,
+        }
+    }
+}
+
+/// The contract's `VersionCard`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+#[ts(rename = "VersionCard")]
+pub enum VersionCardView {
+    Linked {
+        count: u32,
+        #[ts(as = "TimeTs")]
+        checked_at: String,
+    },
+    PatchUnlinked {
+        count: u32,
+        #[ts(as = "Vec<AccountIdTs>")]
+        account_ids: Vec<AccountId>,
+    },
+    SmallFix {
+        count: u32,
+        #[ts(as = "Vec<AccountIdTs>")]
+        account_ids: Vec<AccountId>,
+    },
+    MainChanged {
+        things: Vec<LinkThing>,
+        count: u32,
+    },
+    NewAccount {
+        #[ts(as = "AccountIdTs")]
+        account_id: AccountId,
+    },
+    NotLinked {
+        count: u32,
+    },
+    NotSetUp,
+    SettingsReset,
+    NeverPlayed,
+    OnlyOneAccount,
+    AccountQuestion {
+        question: AccountQuestion,
+        #[ts(as = "AccountIdTs")]
+        account_id: AccountId,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        drive: Option<String>,
+    },
+    LookOnly {
+        reason: LookOnlyReasonView,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[ts(optional, as = "Option<Vec<AccountIdTs>>")]
+        account_ids: Option<Vec<AccountId>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        cloud_service: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        linkstone_version: Option<String>,
+    },
+}
+
+impl From<&Card> for VersionCardView {
+    fn from(c: &Card) -> Self {
+        use VersionCardView as V;
+        match c.clone() {
+            Card::Linked { count, checked_at } => V::Linked { count, checked_at },
+            Card::PatchUnlinked { count, account_ids } => V::PatchUnlinked { count, account_ids },
+            Card::SmallFix { count, account_ids } => V::SmallFix { count, account_ids },
+            Card::MainChanged { things, count } => V::MainChanged { things, count },
+            Card::NewAccount { account_id } => V::NewAccount { account_id },
+            Card::NotLinked { count } => V::NotLinked { count },
+            Card::NotSetUp => V::NotSetUp,
+            Card::SettingsReset => V::SettingsReset,
+            Card::NeverPlayed => V::NeverPlayed,
+            Card::OnlyOneAccount => V::OnlyOneAccount,
+            Card::AccountQuestion {
+                question,
+                account_id,
+                drive,
+            } => V::AccountQuestion {
+                question,
+                account_id,
+                drive,
+            },
+            Card::LookOnly {
+                reason,
+                account_ids,
+                cloud_service,
+                linkstone_version,
+            } => V::LookOnly {
+                reason: reason.into(),
+                account_ids,
+                cloud_service,
+                linkstone_version,
+            },
+        }
+    }
+}
+
+/// The contract's `Blocker`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+#[ts(rename = "Blocker")]
+pub enum BlockerView {
+    GameRunning,
+    BattleNetUpdating,
+    UnsupportedDrive,
+    CloudFolder,
+    MovedByAnotherTool,
+    RestorePointsMoved,
+    OtherWindowsUser,
+    OtherWindow,
+    NotEnoughSpace {
+        drive: String,
+        #[ts(type = "number")]
+        needed_bytes: u64,
+        #[ts(type = "number")]
+        free_bytes: u64,
+    },
+}
+
+impl From<&Blocker> for BlockerView {
+    fn from(b: &Blocker) -> Self {
+        use BlockerView as V;
+        match b {
+            Blocker::GameRunning => V::GameRunning,
+            Blocker::BattleNetUpdating => V::BattleNetUpdating,
+            Blocker::UnsupportedDrive => V::UnsupportedDrive,
+            // The service's name travels on the look-only card (`cloudService`).
+            Blocker::CloudFolder { .. } => V::CloudFolder,
+            Blocker::MovedByAnotherTool => V::MovedByAnotherTool,
+            Blocker::RestorePointsMoved => V::RestorePointsMoved,
+            Blocker::OtherWindowsUser => V::OtherWindowsUser,
+            Blocker::OtherWindow => V::OtherWindow,
+            Blocker::NotEnoughSpace {
+                drive,
+                needed_bytes,
+                free_bytes,
+            } => V::NotEnoughSpace {
+                drive: drive.clone(),
+                needed_bytes: *needed_bytes,
+                free_bytes: *free_bytes,
+            },
+        }
+    }
+}
+
+/// Every blocker in the checks, in the contract's shape.
+pub fn blockers(checks: &Checks) -> Vec<BlockerView> {
+    checks.blockers.iter().map(BlockerView::from).collect()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct VersionSummary {
+    #[ts(as = "VersionIdTs")]
+    pub id: VersionId,
+    pub code: VersionCode,
+    /// Classic and its test realm only, from the build; null when unknown.
+    pub expansion: Option<Expansion>,
+    pub old_install: bool,
+    #[ts(as = "Option<TimeTs>")]
+    pub last_played: Option<String>,
+    pub played_account_count: u32,
+    pub first_run_state: FirstRunState,
+    pub card: VersionCardView,
+    /// Every account's status, for the rail dot; the same as the rows.
+    pub statuses: Vec<Status>,
+    pub game_running: bool,
+    /// Always false today: there is no reliable signal yet (LK-04).
+    pub battle_net_busy: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct VersionDetail {
+    pub version: VersionSummary,
+    #[ts(as = "Option<AccountIdTs>")]
+    pub main: Option<AccountId>,
+    /// Licence order: this login's accounts, then each other login, then old-style
+    /// accounts whose login is unknown; never sorted by status.
+    pub accounts: Vec<AccountView>,
+    pub card: VersionCardView,
+    /// The drive letter holding the version (`C:`), or empty when there is none.
+    pub drive: String,
+    pub show_found_linked_note: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanResult {
+    pub versions: Vec<VersionSummary>,
+    pub hidden_old_installs: u32,
+    pub not_found: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub enum ProposalReasonView {
     AlreadyLinked,
     MostPlayed,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
+#[ts(rename = "MainProposal")]
 pub struct MainProposalView {
+    #[ts(as = "AccountIdTs")]
     pub account_id: AccountId,
+    #[ts(inline)]
     pub reason: ProposalReasonView,
     /// Accounts are already linked to this one.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional, as = "Option<AccountIdTs>")]
     pub linked_to: Option<AccountId>,
     /// Two mains found: the two most recently played, newest first.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub two_mains: Option<[AccountId; 2]>,
-    /// The warning for this account if picked (also from `propose::check_main`).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub warning: Option<MainWarningView>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub alternative: Option<AccountId>,
+    #[ts(optional, as = "Option<(AccountIdTs, AccountIdTs)>")]
+    pub two_mains: Option<(AccountId, AccountId)>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct VersionView {
-    pub id: VersionId,
-    pub code: VersionCode,
-    pub folder: String,
-    pub build_version: Option<String>,
-    pub expansion: Option<Expansion>,
-    pub old_install: bool,
-    pub never_launched: bool,
-    /// `WTF`, `Account` or the version folder is a link: look only (EX-10).
-    pub moved_by_another_tool: bool,
-    pub last_played: Option<String>,
-    pub played_account_count: u32,
-    pub first_run_state: FirstRunState,
-    pub card: Card,
-    /// The card's buttons, quieter first (DIRECTION ruling 10).
-    pub actions: Vec<CardAction>,
-    /// Every account's status, for the rail dot; the same as the rows.
-    pub statuses: Vec<Status>,
-    pub game_running: bool,
-    /// Always false today: no reliable signal (LK-04); see `battle_net_state`.
-    pub battle_net_busy: bool,
-    pub battle_net_state: BattleNetState,
-    /// The saved main (or the journal's, if preferences were lost); null before first run,
-    /// when `proposal` is preselected.
-    pub main: Option<AccountId>,
-    pub proposal: Option<MainProposalView>,
-    pub accounts: Vec<AccountView>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ScanView {
-    pub versions: Vec<VersionView>,
-    pub hidden_old_installs: u32,
-    pub not_found: bool,
-}
+// ---------------------------------------------------------------------------------------
+// Building the views
 
 /// Inputs beyond the scan and the evaluation.
 pub struct ViewContext<'a> {
     pub now: Timestamp,
     pub prefs: &'a Preferences,
+    /// Settings "Show hidden versions": old installs are listed too.
+    pub show_hidden_versions: bool,
 }
 
 fn time(t: Option<Timestamp>) -> Option<String> {
@@ -245,28 +547,72 @@ pub fn character_view(account: &Account, c: &Character) -> CharacterView {
     }
 }
 
-/// The full list for the details panel, newest first (`list_characters`).
+/// `list_characters` order: dated first, newest first; then unknown; then not on this
+/// PC; ties by name, A to Z, ignoring case.
+fn list_order(a: &Character, b: &Character) -> Ordering {
+    let rank = |p: PlayTime| match p {
+        PlayTime::Played(_) => 0,
+        PlayTime::Unknown(_) => 1,
+        PlayTime::NotPlayedHere => 2,
+    };
+    rank(a.last_played)
+        .cmp(&rank(b.last_played))
+        .then_with(|| b.last_played.time().cmp(&a.last_played.time()))
+        .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        .then_with(|| a.id.cmp(&b.id))
+}
+
+/// The full list for the details panel (`list_characters`), in the contract's order.
 pub fn character_list(account: &Account) -> Vec<CharacterView> {
-    account
+    let mut chars: Vec<&Character> = account.characters.iter().collect();
+    chars.sort_by(|a, b| list_order(a, b));
+    chars
+        .into_iter()
+        .map(|c| character_view(account, c))
+        .collect()
+}
+
+/// CONTRACT `topCharacters`: up to three; listed characters only when any are listed;
+/// dated or unknown first, newest first; characters not played on this PC only when the
+/// account has no other kind.
+pub fn top_characters(account: &Account) -> Vec<CharacterView> {
+    let mut pool: Vec<&Character> = account
         .characters
         .iter()
+        .filter(|c| probably_listed(account, c))
+        .collect();
+    if pool.is_empty() {
+        pool = account.characters.iter().collect();
+    }
+    pool.sort_by(|a, b| list_order(a, b));
+    let played: Vec<&Character> = pool
+        .iter()
+        .copied()
+        .filter(|c| !matches!(c.last_played, PlayTime::NotPlayedHere))
+        .collect();
+    let chosen = if played.is_empty() { pool } else { played };
+    chosen
+        .into_iter()
+        .take(3)
         .map(|c| character_view(account, c))
         .collect()
 }
 
 pub fn proposal_view(version: &Version, p: &Proposal) -> MainProposalView {
     let two_mains = match &p.existing {
-        ExistingSharing::Split(ids) => {
+        ExistingSharing::Split(ids) if ids.len() >= 2 => {
             let mut ids: Vec<&AccountId> = ids.iter().collect();
             ids.sort_by_key(|id| {
                 std::cmp::Reverse(version.account(&id.0).and_then(|a| a.last_played.time()))
             });
-            Some([ids[0].clone(), ids[1].clone()])
+            Some((ids[0].clone(), ids[1].clone()))
         }
         _ => None,
     };
     MainProposalView {
-        account_id: p.account_id.clone(),
+        account_id: two_mains
+            .as_ref()
+            .map_or_else(|| p.account_id.clone(), |(first, _)| first.clone()),
         reason: match p.reason {
             ProposalReason::AlreadyShared => ProposalReasonView::AlreadyLinked,
             ProposalReason::MostPlayed => ProposalReasonView::MostPlayed,
@@ -276,139 +622,201 @@ pub fn proposal_view(version: &Version, p: &Proposal) -> MainProposalView {
             _ => None,
         },
         two_mains,
-        warning: p.warning.map(warning_view),
-        alternative: p.alternative.clone(),
     }
 }
 
-pub fn warning_view(w: MainWarning) -> MainWarningView {
-    match w {
-        MainWarning::NoCharacters => MainWarningView::NoCharacters,
-        MainWarning::LittleAddonData => MainWarningView::LittleAddonData,
-        MainWarning::OthersShareAnother => MainWarningView::OthersShareAnother,
+/// The proposal for the pick screen: a saved main is proposed as itself.
+pub fn main_proposal(version: &Version, status: &VersionStatus) -> Option<MainProposalView> {
+    if let Some(main) = &status.main {
+        return Some(MainProposalView {
+            account_id: main.clone(),
+            reason: ProposalReasonView::AlreadyLinked,
+            linked_to: Some(main.clone()),
+            two_mains: None,
+        });
     }
+    status.proposal.as_ref().map(|p| proposal_view(version, p))
 }
 
-/// One version for the interface, from the scan and one evaluation ([`crate::status`]),
-/// with the live checks when the caller has them.
-pub fn version_view(
+/// Sort key for licence order (CONTRACT `VersionDetail.accounts`).
+fn licence_order(group: LoginGroupView, acc: &Account) -> (u32, u32, String) {
+    let g = match group {
+        LoginGroupView::Yours => 0,
+        LoginGroupView::Other { n } => n,
+        LoginGroupView::Legacy => u32::MAX,
+    };
+    (
+        g,
+        acc.licence_index,
+        acc.folder_name.to_string_lossy().to_lowercase(),
+    )
+}
+
+fn account_view(
+    version: &Version,
+    acc: &Account,
+    status: &VersionStatus,
+    group: LoginGroupView,
+    ctx: &ViewContext<'_>,
+) -> Option<AccountView> {
+    let row = status.row(&acc.id)?;
+    let prefs = ctx.prefs.version(&version.id);
+    let (count, source) = acc.character_count();
+    let old_style = acc.legacy_name.is_some();
+    let reason = row.reason.and_then(StatusReasonView::from_reason);
+    let mut conditions = row.conditions.clone();
+    // A row the evaluation could not read (K9) is sent as "not linked" (see
+    // `StatusReasonView`), never as linked.
+    if row.reason == Some(Reason::CouldNotRead) && !conditions.contains(&Condition::NotLinked) {
+        conditions.push(Condition::NotLinked);
+    }
+    Some(AccountView {
+        id: acc.id.clone(),
+        licence_name: if old_style {
+            acc.licence_name.to_uppercase()
+        } else {
+            acc.licence_name.clone()
+        },
+        licence_index: acc.licence_index,
+        old_style,
+        folder: acc.folder_name.to_string_lossy().into_owned(),
+        nickname: prefs
+            .and_then(|p| p.account(&acc.id))
+            .and_then(|a| a.nickname.clone()),
+        login_group: group,
+        last_played: last_played(acc.last_played),
+        character_count: count,
+        character_count_source: match source {
+            CountSource::GameList => CountSourceView::GameList,
+            CountSource::Folders => CountSourceView::Folders,
+        },
+        top_characters: top_characters(acc),
+        realm_summary: match acc.realm_summary() {
+            RealmSummary::Single(p) => RealmSummaryView::Single {
+                place: place_view(&p),
+            },
+            RealmSummary::Many => RealmSummaryView::Many,
+            RealmSummary::None => RealmSummaryView::None,
+        },
+        old_character_count: acc.old_character_count(ctx.now),
+        leftover_folder_count: acc.older_folder_count(),
+        is_main: row.is_main,
+        include: row.include,
+        is_new: row.is_new,
+        conditions,
+        reason,
+        own_things: row.own_things.clone(),
+        uses: row.uses.clone(),
+        broken: row.broken.clone(),
+        notes: row.notes.clone(),
+        addon_data_size: match propose::addon_data_size(version, acc) {
+            AddonDataSize::None => AddonDataSizeView::None,
+            AddonDataSize::Little => AddonDataSizeView::Little,
+            AddonDataSize::Normal => AddonDataSizeView::Normal,
+        },
+    })
+}
+
+/// Every account of a version in licence order.
+pub fn account_views(
     version: &Version,
     status: &VersionStatus,
-    checks: Option<&Checks>,
     ctx: &ViewContext<'_>,
-) -> VersionView {
-    let prefs = ctx.prefs.version(&version.id);
+) -> Vec<AccountView> {
     let effective = status
         .main
         .clone()
         .or_else(|| status.proposal.as_ref().map(|p| p.account_id.clone()));
     let groups = propose::login_groups(version, effective.as_ref());
-
-    let accounts = version
+    let mut rows: Vec<(LoginGroupView, &Account)> = version
         .accounts
         .iter()
-        .filter_map(|acc| {
-            let row = status.row(&acc.id)?;
-            let (count, source) = acc.character_count();
-            Some(AccountView {
-                id: acc.id.clone(),
-                licence_name: acc.licence_name.clone(),
-                licence_index: acc.licence_index,
-                legacy_name: acc.legacy_name.clone(),
-                folder: acc.folder_name.to_string_lossy().into_owned(),
-                nickname: prefs
-                    .and_then(|p| p.account(&acc.id))
-                    .and_then(|a| a.nickname.clone()),
-                login_group: match groups.get(&acc.id) {
-                    Some(LoginGroup::Other(n)) => LoginGroupView::Other { n: *n },
-                    Some(LoginGroup::Legacy) => LoginGroupView::Legacy,
-                    _ => LoginGroupView::Yours,
-                },
-                last_played: last_played(acc.last_played),
-                bulk_reset_suspected: acc.bulk_reset_suspected,
-                character_count: count,
-                character_count_source: match source {
-                    CountSource::GameList => CountSourceView::GameList,
-                    CountSource::Folders => CountSourceView::Folders,
-                },
-                leftover_folder_count: acc.older_folder_count(),
-                top_characters: acc
-                    .top_characters()
-                    .into_iter()
-                    .map(|c| character_view(acc, c))
-                    .collect(),
-                realm_summary: match acc.realm_summary() {
-                    RealmSummary::Single(p) => RealmSummaryView::Single {
-                        place: place_view(&p),
-                    },
-                    RealmSummary::Many => RealmSummaryView::Many,
-                    RealmSummary::None => RealmSummaryView::None,
-                },
-                old_character_count: acc.old_character_count(ctx.now),
-                addon_data_size: match propose::addon_data_size(version, acc) {
-                    AddonDataSize::None => AddonDataSizeView::None,
-                    AddonDataSize::Little => AddonDataSizeView::Little,
-                    AddonDataSize::Normal => AddonDataSizeView::Normal,
-                },
-                is_main: row.is_main,
-                include: row.include,
-                is_new: row.is_new,
-                status: row.status,
-                conditions: row.conditions.clone(),
-                reason: row.reason,
-                own_things: row.own_things.clone(),
-                uses: row.uses.clone(),
-                broken: row.broken.clone(),
-                notes: row.notes.clone(),
-            })
+        .map(|acc| {
+            let group = match groups.get(&acc.id) {
+                Some(LoginGroup::Other(n)) => LoginGroupView::Other { n: *n },
+                Some(LoginGroup::Legacy) => LoginGroupView::Legacy,
+                _ => LoginGroupView::Yours,
+            };
+            (group, acc)
         })
         .collect();
+    rows.sort_by_key(|(g, a)| licence_order(*g, a));
+    rows.into_iter()
+        .filter_map(|(g, acc)| account_view(version, acc, status, g, ctx))
+        .collect()
+}
 
-    VersionView {
+/// One version's summary, from the scan and one evaluation ([`crate::status`]), with the
+/// live checks when the caller has them.
+pub fn version_summary(
+    version: &Version,
+    status: &VersionStatus,
+    checks: Option<&Checks>,
+) -> VersionSummary {
+    VersionSummary {
         id: version.id.clone(),
         code: version.code,
-        folder: version.folder_name.to_string_lossy().into_owned(),
-        build_version: version.build_version.clone(),
         expansion: version.expansion,
         old_install: version.old_install,
-        never_launched: version.settings == SettingsTree::NeverLaunched,
-        moved_by_another_tool: matches!(
-            version.settings,
-            SettingsTree::Linked(LinkedPart::VersionFolder | LinkedPart::Wtf | LinkedPart::Account)
-        ) || checks.is_some_and(|c| c.moved_by_another_tool),
         last_played: time(version.last_played()),
         played_account_count: version.played_account_count() as u32,
         first_run_state: status.first_run_state,
-        card: status.card.clone(),
-        actions: status.actions.clone(),
+        card: VersionCardView::from(&status.card),
         statuses: status.rows.iter().map(|r| r.status).collect(),
         game_running: checks.is_some_and(|c| c.game.running),
         battle_net_busy: false,
-        battle_net_state: checks.map_or(BattleNetState::Unknown, |c| c.battle_net),
-        main: status.main.clone(),
-        proposal: status.proposal.as_ref().map(|p| proposal_view(version, p)),
-        accounts,
     }
 }
 
-/// Every version, in the left rail's order; old installs included and flagged.
+/// One version for its page. `found_linked_dismissed`: the user pressed "Got it" on the
+/// one-time "already linked" note.
+pub fn version_detail(
+    version: &Version,
+    status: &VersionStatus,
+    checks: Option<&Checks>,
+    ctx: &ViewContext<'_>,
+    found_linked_dismissed: bool,
+) -> VersionDetail {
+    let summary = version_summary(version, status, checks);
+    VersionDetail {
+        main: status.main.clone(),
+        accounts: account_views(version, status, ctx),
+        card: summary.card.clone(),
+        drive: checks.map(|c| c.drive.drive.clone()).unwrap_or_default(),
+        show_found_linked_note: status.first_run_state
+            == FirstRunState::AlreadyLinkedNothingToDecide
+            && !found_linked_dismissed,
+        version: summary,
+    }
+}
+
+/// Every visible version, in the left rail's order. Old installs are listed only when the
+/// user asked to see them; otherwise they are counted in `hiddenOldInstalls`.
 /// `evaluate` gives each version's evaluation and, optionally, its live checks.
-pub fn scan_view(
+pub fn scan_result(
     scan: &Scan,
     evaluate: &dyn Fn(&Version) -> (VersionStatus, Option<Checks>),
     ctx: &ViewContext<'_>,
-) -> ScanView {
-    let mut versions: Vec<VersionView> = scan
+) -> ScanResult {
+    let mut shown: Vec<&Version> = scan
         .versions()
-        .map(|v| {
-            let (status, checks) = evaluate(v);
-            version_view(v, &status, checks.as_ref(), ctx)
-        })
+        .filter(|v| ctx.show_hidden_versions || !v.old_install)
         .collect();
-    versions.sort_by_key(|v| (v.old_install, v.code.rail_order()));
-    ScanView {
-        versions,
-        hidden_old_installs: scan.hidden_old_installs() as u32,
+    shown.sort_by_key(|v| (v.old_install, v.code.rail_order()));
+    let hidden = if ctx.show_hidden_versions {
+        0
+    } else {
+        scan.hidden_old_installs() as u32
+    };
+    ScanResult {
+        versions: shown
+            .into_iter()
+            .map(|v| {
+                let (status, checks) = evaluate(v);
+                version_summary(v, &status, checks.as_ref())
+            })
+            .collect(),
+        hidden_old_installs: hidden,
         not_found: scan.not_found(),
     }
 }

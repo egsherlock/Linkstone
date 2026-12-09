@@ -94,9 +94,12 @@ export function Details({
         {p.muted && <span className="text-[14px] font-normal text-ink-3">{p.muted}</span>}
       </h2>
       <p className="mt-0.5 text-[13px] text-ink-2">{playedWords(account.lastPlayed, now())}</p>
-      <div className="mt-3">
-        <StatusLabel status={status} reason={account.reason ? reasonText[account.reason] : null} align="left" />
-      </div>
+      {/* The main's panel says what a main is just below; a lone "Main" here would only repeat it. */}
+      {status !== 'main' && (
+        <div className="mt-3">
+          <StatusLabel status={status} reason={account.reason ? reasonText[account.reason] : null} align="left" />
+        </div>
+      )}
       {notes.length > 0 && <p className="mt-2 text-[13px] leading-snug text-ink-2">{notes[0]}</p>}
       {notes.slice(1).map((n) => (
         <p key={n} className="mt-1.5 text-[13px] leading-snug text-ink-2">

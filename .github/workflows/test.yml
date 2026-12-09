@@ -1,0 +1,93 @@
+# Every push and pull request (ARCHITECTURE 8.1). Actions are pinned by commit; the comment
+# beside each names the release it was on 2026-12-09.
+name: test
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 5 * * 1" # weekly, for the macOS job
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows:
+    # The app's platform: every Rust and web gate, real junctions, and the exe itself.
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: No recursive delete and no launching programs in Rust
+        shell: bash
+        run: |
+          if grep -rnE 'remove_dir_all|process::Command' crates src-tauri/src --include=*.rs; then
+            echo "remove_dir_all or process::Command found (CLAUDE.md hard rules)"; exit 1
+          fi
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Rust tests (fake installs in temp folders only; real junctions)
+        run: cargo test --workspace
+      - name: TypeScript bindings are up to date
+        run: git diff --exit-code src/bindings
+      - run: npm run typecheck
+      - run: npm run lint
+      - run: npm run test
+      - run: npm run build
+      - name: Build the portable exe
+        run: npm run app:build
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linkstone-exe
+          path: target/release/linkstone.exe
+          retention-days: 7
+
+  linux:
+    # The Unix platform code (symlinks, statfs) in the core, the test kit and detection.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo fmt --all --check
+      # The app crate needs WebKitGTK on Linux, which is not a target: it is left out here.
+      - run: cargo clippy --workspace --exclude linkstone-app --all-targets -- -D warnings
+      - run: cargo test -p linkstone-core -p linkstone-testkit -p linkstone-scan
+
+  deny:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2
+        with:
+          command: check
+
+  macos:
+    # Build check, with real symlinks in the core tests. Weekly, on tags and by hand, to
+    # save minutes (ARCHITECTURE 8.3).
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/')
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo check --workspace --all-targets
+      - run: cargo test -p linkstone-core -p linkstone-testkit -p linkstone-scan

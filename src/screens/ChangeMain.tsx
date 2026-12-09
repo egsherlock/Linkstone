@@ -1,16 +1,15 @@
 import { useEffect, useMemo, useState } from 'react';
-import { AnimatePresence, motion } from 'motion/react';
 import type { AccountView, Plan, VersionDetail } from '../api/types';
 import { useApp } from '../state/app';
-import { Footer, FooterNote, FocusedLayout, ScreenTitle, VersionEyebrow } from '../components/Layout';
+import { Footer, FooterNote, FocusedLayout, ScreenTitle, StepFooter, VersionEyebrow } from '../components/Layout';
 import { Button, TextButton } from '../components/Button';
 import { InlineNote } from '../components/Notice';
 import { AccountCard } from '../components/Account';
+import { RadioMark } from '../components/RadioMark';
 import { accountStatus, versionState } from '../logic/status';
 import { compareAccountsByPlay, displayNames } from '../logic/accounts';
 import { labelOf } from '../logic/versions';
 import { t } from '../text/en';
-import { stepVariants } from '../ui/motion';
 import type { Job } from './jobs';
 
 /** Change main (FLOW 5.4): pick, then confirm, then the run. */
@@ -81,7 +80,7 @@ export function ChangeMain({
       onEscape={onCancel}
       left={
         !picked ? (
-          <FooterNote tone="answer">{t.pickFirst}</FooterNote>
+          <FooterNote tone="hint">{t.pickFirst}</FooterNote>
         ) : needsFixing ? (
           <FooterNote tone="answer">
             {t.changeMainRefused(name)}{' '}
@@ -125,16 +124,16 @@ export function ChangeMain({
   );
 
   return (
-    <AnimatePresence mode="popLayout" custom={dir} initial={false}>
-      <motion.div key={step} custom={dir} variants={stepVariants} initial="enter" animate="center" exit="exit" className="h-full">
+    <FocusedLayout step={step} dir={dir}>
         {step === 'pick' ? (
-          <FocusedLayout footer={pickFooter}>
+          <>
+            <StepFooter>{pickFooter}</StepFooter>
             <VersionEyebrow code={detail.version.code} label={version} />
             <ScreenTitle>{t.changeMainTitle}</ScreenTitle>
             {mainName && <p className="mt-2 text-[15px] text-ink-2">{t.changeMainNow(mainName)}</p>}
             <div role="radiogroup" aria-label={t.changeMainTitle} className="mt-6 flex flex-col gap-2">
-              {candidates.map((a) => (
-                <Choice key={a.id} account={a} name={nameOf(a.id)} selected={a.id === pick} onSelect={() => setPick(a.id)} now={now()} />
+              {candidates.map((a, i) => (
+                <Choice key={a.id} account={a} name={nameOf(a.id)} selected={a.id === pick} focusable={a.id === pick || (!picked && i === 0)} onSelect={() => setPick(a.id)} now={now()} />
               ))}
             </div>
             {picked && needsFixing && (
@@ -147,9 +146,10 @@ export function ChangeMain({
                 </Button>
               </div>
             )}
-          </FocusedLayout>
+          </>
         ) : (
-          <FocusedLayout footer={confirmFooter}>
+          <>
+            <StepFooter>{confirmFooter}</StepFooter>
             <VersionEyebrow code={detail.version.code} label={version} />
             <ScreenTitle>{t.confirmTitle(name)}</ScreenTitle>
             {mainSettingsMissing ? (
@@ -176,33 +176,34 @@ export function ChangeMain({
               <p className="mt-3 max-w-[60ch] text-[15px] leading-relaxed text-ink">{t.changeMainSimple(name)}</p>
             )}
             <p className="mt-6 text-[13px] text-ink-2">{t.footerBackedUp}</p>
-          </FocusedLayout>
+          </>
         )}
-      </motion.div>
-    </AnimatePresence>
+    </FocusedLayout>
   );
 }
 
-function Choice({ account, name, selected, onSelect, now }: { account: AccountView; name: string; selected: boolean; onSelect: () => void; now: Date }) {
+function Choice({ account, name, selected, focusable, onSelect, now }: { account: AccountView; name: string; selected: boolean; focusable: boolean; onSelect: () => void; now: Date }) {
   return (
     <button
       type="button"
       role="radio"
       aria-checked={selected}
-      tabIndex={selected ? 0 : -1}
+      tabIndex={focusable ? 0 : -1}
       onClick={onSelect}
-      className={`press w-full rounded-[var(--radius-card)] border px-4 py-3 text-left ${selected ? 'border-accent bg-raised' : 'border-line bg-surface hover:border-line-strong hover:bg-hover'}`}
+      onKeyDown={(e) => {
+        if (!['ArrowDown', 'ArrowRight', 'ArrowUp', 'ArrowLeft'].includes(e.key)) return;
+        e.preventDefault();
+        const all = [...(e.currentTarget.closest('[role=radiogroup]')?.querySelectorAll<HTMLButtonElement>('[role=radio]') ?? [])];
+        const i = all.indexOf(e.currentTarget);
+        const next = all[(i + (e.key === 'ArrowDown' || e.key === 'ArrowRight' ? 1 : all.length - 1)) % all.length];
+        next?.focus();
+        next?.click();
+      }}
+      className={`group press w-full rounded-[var(--radius-card)] border px-4 py-3 text-left [&:active:not(:disabled)]:scale-[0.99] ${
+        selected ? 'border-accent bg-raised' : 'border-line bg-surface hover:border-line-strong hover:bg-hover'
+      }`}
     >
-      <AccountCard
-        account={account}
-        name={name}
-        now={now}
-        lead={
-          <span aria-hidden="true" className={`mt-[3px] flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-full border ${selected ? 'border-accent' : 'border-line-hover'}`}>
-            <span className={`h-2.5 w-2.5 rounded-full bg-accent transition-[opacity,transform] duration-200 ${selected ? 'scale-100 opacity-100' : 'scale-60 opacity-0'}`} />
-          </span>
-        }
-      />
+      <AccountCard account={account} name={name} now={now} lead={<RadioMark selected={selected} />} />
     </button>
   );
 }

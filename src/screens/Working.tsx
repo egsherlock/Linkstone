@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useReducer, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type ReactNode } from 'react';
+import { animate } from 'motion/react';
 import { BellRing, Gamepad2, Repeat2, Users } from 'lucide-react';
 import type { AccountView, ApplyResult, FinishNote, ProgressEvent, UiError, VersionDetail } from '../api/types';
 import { useApp } from '../state/app';
@@ -9,16 +10,18 @@ import { Expander } from '../components/Expander';
 import { LinkMark } from '../components/AppMark';
 import { RowGlyph } from '../components/RowGlyph';
 import { CopyReportButton } from '../components/CopyReport';
-import { AccountRowText } from '../components/Account';
+import { AccountCard } from '../components/Account';
+import { losesLine } from '../logic/loses';
 import { initialProgress, nothingStarted, progressReducer } from '../logic/progress';
 import { present, type Phase } from '../logic/presenter';
 import { displayNames } from '../logic/accounts';
 import { errorText, needsReport } from '../logic/errors';
 import { labelOf } from '../logic/versions';
-import { joinList, t, thingName } from '../text/en';
+import { joinList, reasonText, t, thingName } from '../text/en';
 import { Modal } from '../components/Dialog';
 import { UndoConfirmBody } from './UndoConfirm';
 import { jobAccounts, type Job } from './jobs';
+import { ease } from '../ui/motion';
 
 const clock = () => performance.now();
 
@@ -77,7 +80,11 @@ export function Working({
   const [startAt, setStartAt] = useState(() => clock());
   const [frozen, setFrozen] = useState<Record<string, Phase>>({});
   const [tick, setTick] = useState(() => clock());
-  const [detail, setDetail] = useState<VersionDetail | null>(null);
+  const continued = job.kind !== 'undo' ? job.continued : undefined;
+  const [detail, setDetail] = useState<VersionDetail | null>(continued?.detail ?? null);
+  // Carried on from the review: its extra lines and switched-off rows show for a moment, then close.
+  const [settled, setSettled] = useState(!continued);
+  const listRef = useRef<HTMLUListElement>(null);
   const [after, setAfter] = useState<VersionDetail | null>(null);
   const [refused, setRefused] = useState<UiError | null>(null);
   const [result, setResult] = useState<ApplyResult | null>(null);
@@ -132,6 +139,26 @@ export function Working({
     void backend.versionDetail({ versionId: job.versionId }).then(setDetail);
     void run();
   }, [backend, job.versionId, run]);
+
+  // The review becomes this screen (MOTION.md 2): the list starts where the
+  // review's list was and slides to its place as the space above closes.
+  useLayoutEffect(() => {
+    const el = listRef.current;
+    if (!continued || !el) return;
+    const dy = Math.max(-240, Math.min(240, continued.listTop - el.getBoundingClientRect().top));
+    const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    const close = window.setTimeout(() => setSettled(true), 120);
+    if (Math.abs(dy) < 1) return () => window.clearTimeout(close);
+    el.style.transform = `translateY(${dy}px)`;
+    const ctl = animate(el, { y: [dy, 0] }, { duration: reduced ? 0 : 0.22, delay: 0.12, ease: ease.inOut });
+    return () => {
+      window.clearTimeout(close);
+      ctl.stop();
+      el.style.transform = '';
+    };
+    // Once, on arrival.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const presented = useMemo(() => present({ progress, startAt, frozen }, tick), [progress, startAt, frozen, tick]);
 
@@ -323,13 +350,13 @@ export function Working({
         {refused ? (
           <div className="rise-in">
             <h1 className="text-[24px] leading-tight font-semibold tracking-[-0.012em] text-ink">{t.nothingWasChanged}</h1>
-            <p className="mt-3 max-w-[60ch] text-[15px] leading-relaxed text-ink">
+            <p className="mt-3 max-w-[60ch] text-[15px] leading-relaxed text-ink-2">
               {refused.code === 'ransomwareProtection' ? t.ransomware : errorText(refused, nameOf(ids[0] ?? ''), verb)}
             </p>
             {refused.code === 'ransomwareProtection' && (
               <>
                 <p className="mt-2 max-w-[60ch] text-[14px] leading-relaxed text-ink-2">{t.ransomwareHow}</p>
-                <Button className="mt-4" size="sm" onClick={() => void backend.openSystemSettings({ page: 'ransomwareProtection' })}>
+                <Button className="mt-5" onClick={() => void backend.openSystemSettings({ page: 'ransomwareProtection' })}>
                   {t.openWindowsSecurity}
                 </Button>
               </>
@@ -338,7 +365,7 @@ export function Working({
         ) : (
           <>
             <div className="flex items-center gap-3">
-              {celebrate && <LinkMark size={26} />}
+              {celebrate && <LinkMark size={30} />}
               <h1 key={finished ? 'f' : 'r'} className="rise-in text-[24px] leading-tight font-semibold tracking-[-0.012em] text-ink" aria-live="polite">
                 {headline}
               </h1>
@@ -352,30 +379,104 @@ export function Working({
               </div>
             )}
 
-            {!finished && (
-              <div className="mt-5 flex items-center gap-4">
-                <div
-                  className="relative h-1.5 flex-1 overflow-hidden rounded-full bg-raised"
-                  role="progressbar"
-                  aria-valuemin={0}
-                  aria-valuemax={total}
-                  aria-valuenow={doneCount}
-                  aria-label={t.progressOf(doneCount, total)}
-                >
-                  <div className="bar-fill absolute inset-0 rounded-full bg-ink-2" style={{ transform: `scaleX(${presented.progress})` }} />
+            {/* The bar's space closes as the finished state arrives, so the rows below never jump (MOTION.md 3). */}
+            <div className="reveal" data-open={!finished}>
+              <div>
+                <div className="flex items-center gap-4 pt-5">
                   <div
-                    className="bar-fill absolute inset-0 rounded-full bg-ok transition-opacity duration-200"
-                    style={{ transform: `scaleX(${presented.progress})`, opacity: barDone ? 1 : 0 }}
-                  />
+                    className="relative h-1.5 flex-1 overflow-hidden rounded-full bg-raised"
+                    role="progressbar"
+                    aria-valuemin={0}
+                    aria-valuemax={total}
+                    aria-valuenow={doneCount}
+                    aria-label={t.progressOf(doneCount, total)}
+                  >
+                    <div className="bar-fill absolute inset-0 rounded-full bg-ink-2" style={{ transform: `scaleX(${presented.progress})` }} />
+                    <div
+                      className="bar-fill absolute inset-0 rounded-full bg-ok transition-opacity duration-200"
+                      style={{ transform: `scaleX(${presented.progress})`, opacity: barDone ? 1 : 0 }}
+                    />
+                  </div>
+                  <span key={doneCount} className="fade-in w-14 shrink-0 text-right text-[13px] text-ink-2 tabular-nums">
+                    {t.progressOf(doneCount, total)}
+                  </span>
                 </div>
-                <span key={doneCount} className="fade-in w-14 shrink-0 text-right text-[13px] text-ink-2 tabular-nums">
-                  {t.progressOf(doneCount, total)}
-                </span>
               </div>
-            )}
+            </div>
+
+            <ul ref={listRef} className="mt-5 overflow-hidden rounded-[var(--radius-card)] border border-line bg-surface" aria-label={runTitle}>
+              {[...progress.order, ...(continued?.dropped ?? [])].map((id, i) => {
+                const dropped = !progress.order.includes(id);
+                const row = presented.rows[id] ?? { phase: 'waiting', since: 0 };
+                const a = accountOf(id);
+                const active = id === activeId;
+                const error = progress.rows[id]?.error;
+                const word = dropped ? '' : stepWord(row.phase, job.kind);
+                const plan = job.kind !== 'undo' ? job.plan.accounts.find((x) => x.accountId === id) : undefined;
+                // The review's line under each row, kept for a moment so the row does not change shape at once.
+                const carried = continued && job.kind !== 'undo' ? (dropped ? reasonText.turnedOff : plan ? losesLine(plan.loses, job.req.link) : null) : null;
+                const body = (
+                  <div className="px-4 py-3">
+                    {a ? (
+                      <AccountCard
+                        account={a}
+                        name={nameOf(id)}
+                        now={now()}
+                        under={
+                          carried && (
+                            <div className="reveal" data-open={!settled}>
+                              <div>
+                                <p className="pt-1 text-[13px] leading-5 text-ink-2">{carried}</p>
+                              </div>
+                            </div>
+                          )
+                        }
+                        right={
+                          <span className="flex h-[22px] w-[150px] shrink-0 items-center justify-end gap-2.5 text-[13px] font-medium">
+                            {word && (
+                              <span
+                                key={word}
+                                className={`rise-in ${row.phase === 'done' ? 'text-ok-ink' : row.phase === 'failed' ? 'text-bad-ink' : row.phase === 'waiting' ? 'text-ink-3' : 'text-ink'}`}
+                              >
+                                {word}
+                              </span>
+                            )}
+                            {!dropped && <RowGlyph phase={row.phase} />}
+                          </span>
+                        }
+                      />
+                    ) : (
+                      <span className="block h-[42px] text-[15px] font-semibold text-ink-2">{nameOf(id)}</span>
+                    )}
+                    {row.slow && <p className="fade-in pt-1 text-[12px] text-ink-3">{t.largeBackup}</p>}
+                    {row.phase === 'failed' && error && (
+                      <div className="rise-in pt-3">
+                        <Notice tone="bad">
+                          <span className="block">{errorText(error, nameOf(id), verb)}</span>
+                          <span className="mt-1 block text-[13px] text-ink-2">{t.putBack}</span>
+                        </Notice>
+                      </div>
+                    )}
+                  </div>
+                );
+                return (
+                  <li
+                    key={id}
+                    ref={(el) => {
+                      rowRefs.current[id] = el;
+                    }}
+                    className={`${continued ? '' : 'lift-in'} ${dropped ? 'reveal' : ''} transition-colors duration-200 ${active ? 'bg-raised' : ''} ${i > 0 ? 'border-t border-line' : ''}`}
+                    data-open={dropped ? !settled : undefined}
+                    style={{ animationDelay: continued ? undefined : `${Math.min(i, 5) * 40}ms`, contentVisibility: progress.order.length > 20 ? 'auto' : undefined }}
+                  >
+                    {dropped ? <div>{body}</div> : body}
+                  </li>
+                );
+              })}
+            </ul>
 
             {finished && !anyFailed && tips.length > 0 && (
-              <ul className="mt-5 flex max-w-[62ch] flex-col gap-2.5 text-[14px] leading-snug text-ink-2">
+              <ul className="mt-5 flex flex-col gap-1.5 text-[13px] leading-5 text-ink-2">
                 {tips.map((tip, i) => (
                   <li key={i} className="rise-in flex gap-3" style={{ animationDelay: `${360 + i * 60}ms` }}>
                     <span className="mt-[2px] shrink-0 text-ink-3" aria-hidden="true">
@@ -396,12 +497,12 @@ export function Working({
               </Expander>
             )}
             {finished && !anyFailed && offer !== 'hidden' && doneCount > 0 && (
-              <div className="rise-in mt-5 flex items-center gap-4 rounded-[var(--radius-card)] border border-line bg-surface px-4 py-3" style={{ animationDelay: '540ms' }}>
-                <BellRing size={16} className="shrink-0 text-ink-2" aria-hidden="true" />
-                <div className="min-w-0 flex-1">
-                  <p className="text-[14px] font-medium text-ink">{t.offerTitle}</p>
-                  <p className="text-[13px] text-ink-2">{offer === 'on' ? t.offerOn : t.offerBody()}</p>
-                </div>
+              <div className="rise-in mt-5 flex items-center gap-3 border-t border-line pt-4" style={{ animationDelay: '540ms' }}>
+                <BellRing size={16} className="shrink-0 text-ink-3" aria-hidden="true" />
+                <p className="min-w-0 flex-1 text-[13px] leading-5 text-ink-2">
+                  <span className="text-ink">{t.offerTitle}</span>
+                  <span className="block">{offer === 'on' ? t.offerOn : t.offerBody()}</span>
+                </p>
                 {offer === 'show' && (
                   <Button
                     size="sm"
@@ -416,50 +517,6 @@ export function Working({
                 )}
               </div>
             )}
-
-            <ul
-              className={`mt-6 overflow-hidden rounded-[var(--radius-card)] border border-line ${finished && !anyFailed ? 'opacity-90' : ''}`}
-              aria-label={runTitle}
-            >
-              {progress.order.map((id, i) => {
-                const row = presented.rows[id] ?? { phase: 'waiting', since: 0 };
-                const a = accountOf(id);
-                const active = id === activeId;
-                const error = progress.rows[id].error;
-                return (
-                  <li
-                    key={id}
-                    ref={(el) => {
-                      rowRefs.current[id] = el;
-                    }}
-                    className={`lift-in transition-colors duration-200 ${active ? 'bg-raised' : 'bg-surface'} ${i > 0 ? 'border-t border-line' : ''}`}
-                    style={{ animationDelay: `${Math.min(i, 5) * 40}ms`, contentVisibility: progress.order.length > 20 ? 'auto' : undefined }}
-                  >
-                    <div className="flex h-14 items-center gap-4 px-4">
-                      {a ? <AccountRowText account={a} name={nameOf(id)} now={now()} withPlayed={false} /> : <span className="flex-1 text-ink-2">{nameOf(id)}</span>}
-                      <span className="flex w-[150px] shrink-0 items-center justify-end gap-2.5 text-[13px] font-medium">
-                        <span
-                          key={stepWord(row.phase, job.kind)}
-                          className={`rise-in ${row.phase === 'done' ? 'text-ok-ink' : row.phase === 'failed' ? 'text-bad-ink' : row.phase === 'waiting' ? 'text-ink-3' : 'text-ink'}`}
-                        >
-                          {stepWord(row.phase, job.kind)}
-                        </span>
-                        <RowGlyph phase={row.phase} />
-                      </span>
-                    </div>
-                    {row.slow && <p className="fade-in -mt-2 px-4 pb-2 text-[12px] text-ink-3">{t.largeBackup}</p>}
-                    {row.phase === 'failed' && error && (
-                      <div className="rise-in px-4 pb-3">
-                        <Notice tone="bad">
-                          <span className="block">{errorText(error, nameOf(id), verb)}</span>
-                          <span className="mt-1 block text-[13px] text-ink-2">{t.putBack}</span>
-                        </Notice>
-                      </div>
-                    )}
-                  </li>
-                );
-              })}
-            </ul>
           </>
         )}
       </div>

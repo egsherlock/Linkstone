@@ -8,10 +8,13 @@
     "build": "tsc -b && vite build",
     "typecheck": "tsc -b --noEmit",
     "preview": "vite preview",
-    "lint": "eslint .",
+    "lint": "eslint . --ignore-pattern target/ --ignore-pattern src-tauri/gen/",
     "test": "vitest run",
     "test:watch": "vitest",
-    "shots": "node scripts/screenshots.mjs"
+    "shots": "node scripts/screenshots.mjs",
+    "tauri": "tauri",
+    "app:dev": "tauri dev",
+    "app:build": "tauri build --no-bundle"
   },
   "dependencies": {
     "@fontsource-variable/cinzel": "5.3.1",
@@ -24,6 +27,7 @@
   "devDependencies": {
     "@eslint/js": "9.39.5",
     "@tailwindcss/vite": "4.3.5",
+    "@tauri-apps/cli": "2.13.0",
     "@testing-library/react": "16.3.3",
     "@testing-library/user-event": "14.6.14",
     "@types/node": "24.19.4",

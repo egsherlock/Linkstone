@@ -1,5 +1,8 @@
-import { useEffect, useRef, type ReactNode } from 'react';
-import { CircleAlert, Clock, ShieldCheck } from 'lucide-react';
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
+import { AnimatePresence, motion, useIsPresent } from 'motion/react';
+import { CircleAlert, Clock, Info, ShieldCheck } from 'lucide-react';
+import { stepVariants } from '../ui/motion';
 import type { VersionCode } from '../api/types';
 import { AppMark } from './AppMark';
 import { VersionIcon } from './VersionIcon';
@@ -7,22 +10,58 @@ import { VersionIcon } from './VersionIcon';
 /** Width of the content column on full-window screens; the footer aligns to it. */
 const COLUMN = 'mx-auto w-full max-w-[680px] px-6';
 
+const FooterSlot = createContext<HTMLElement | null>(null);
+
 /**
  * One-question screens: first run, linking, change main. The mark at the top
- * and the footer bar never move between steps; only the body changes.
+ * and the footer bar never move between steps; only the body changes
+ * (MOTION.md 2). With `step`, the body slides between steps and each step
+ * puts its buttons in the still footer through `StepFooter`.
  */
-export function FocusedLayout({ children, footer, center }: { children: ReactNode; footer?: ReactNode; center?: boolean }) {
+export function FocusedLayout({
+  children,
+  footer,
+  center,
+  step,
+  dir = 1,
+}: {
+  children: ReactNode;
+  footer?: ReactNode;
+  center?: boolean;
+  /** The current step's name: a change slides the body forward (dir 1) or back (dir -1). */
+  step?: string;
+  dir?: number;
+}) {
+  const [slot, setSlot] = useState<HTMLDivElement | null>(null);
+  const column = <div className={`${COLUMN} ${center ? 'flex min-h-full flex-col justify-center pb-16' : 'pt-4 pb-8'}`}>{children}</div>;
   return (
     <div className="flex h-full flex-col bg-canvas">
       <header className="flex h-14 shrink-0 items-center px-6">
         <AppMark />
       </header>
-      <main className="relative min-h-0 flex-1 overflow-y-auto overflow-x-hidden" data-scroll-body>
-        <div className={`${COLUMN} ${center ? 'flex min-h-full flex-col justify-center pb-16' : 'pt-4 pb-8'}`}>{children}</div>
+      <main className="relative min-h-0 flex-1 overflow-x-hidden overflow-y-auto" data-scroll-body>
+        {step === undefined ? (
+          column
+        ) : (
+          <AnimatePresence mode="popLayout" custom={dir} initial={false}>
+            <motion.div key={step} custom={dir} variants={stepVariants} initial="enter" animate="center" exit="exit">
+              <FooterSlot.Provider value={slot}>{column}</FooterSlot.Provider>
+            </motion.div>
+          </AnimatePresence>
+        )}
       </main>
       {footer}
+      <div ref={setSlot} className="contents" />
     </div>
   );
+}
+
+/** A step's footer, drawn in its layout's still footer bar; a step on its way out gives up the bar at once. */
+export function StepFooter({ children }: { children: ReactNode }) {
+  const slot = useContext(FooterSlot);
+  const present = useIsPresent();
+  if (!slot || !present) return null;
+  return createPortal(children, slot);
 }
 
 const isTyping = (el: Element | null) =>
@@ -82,12 +121,14 @@ const noteIcon = {
   safe: <ShieldCheck size={16} className="shrink-0 text-ink-2" aria-hidden="true" />,
   wait: <Clock size={16} className="shrink-0 text-ink-2" aria-hidden="true" />,
   answer: <CircleAlert size={16} className="shrink-0 text-warn" aria-hidden="true" />,
+  // Why the main button is off when nothing is wrong yet ("Pick an account first."): no alarm colour.
+  hint: <Info size={16} className="shrink-0 text-ink-3" aria-hidden="true" />,
 } as const;
 
 /** The far-left line of a footer: reassurance (shield), waiting (clock), or "answer first" (amber). Never in a box. */
 export function FooterNote({ tone, children, onClick }: { tone: keyof typeof noteIcon; children: ReactNode; onClick?: () => void }) {
   const body = (
-    <span className="flex items-center gap-2.5 text-[13px] leading-snug text-ink">
+    <span className={`flex items-center gap-2.5 text-[13px] leading-snug ${tone === 'hint' ? 'text-ink-2' : 'text-ink'}`}>
       {noteIcon[tone]}
       <span className="min-w-0 max-w-[360px]">{children}</span>
     </span>

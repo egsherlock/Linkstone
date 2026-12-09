@@ -1,0 +1,189 @@
+//! Linkstone's app crate: the window, the commands and their state. Thin by design: the
+//! work is in `linkstone-scan` (detection, statuses, preferences, report) and, from
+//! phase 2, `linkstone-engine` (changes, recovery, history).
+//!
+//! Phase 1 (this build) only reads game folders: see [`guard`].
+
+#![deny(unsafe_code)]
+
+pub mod app_prefs;
+pub mod bindings;
+pub mod command_names;
+pub mod commands;
+pub mod core;
+pub mod guard;
+pub mod history;
+pub mod probes;
+mod webview;
+pub mod wire;
+
+use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use linkstone_core::platform::Platform;
+use linkstone_scan::checks;
+use linkstone_scan::detect::default_product_db_paths;
+use tauri::{Manager, WebviewWindowBuilder};
+use tauri_plugin_log::{RotationStrategy, Target, TargetKind};
+
+use crate::core::{AppCore, CoreConfig};
+use crate::probes::{CachedProcesses, CachedSession};
+
+/// Explorer runs an exe opened inside a zip from a temporary copy in a folder named after
+/// the zip (`Temp1_Linkstone.zip`).
+pub fn run_from_zip(exe: &Path) -> bool {
+    exe.components().any(|c| match c {
+        Component::Normal(n) => n
+            .to_str()
+            .is_some_and(|s| s.to_ascii_lowercase().ends_with(".zip")),
+        _ => false,
+    })
+}
+
+fn user_profile() -> Option<PathBuf> {
+    std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from)
+}
+
+/// The real machine's core: real platform, real probes, the app data folder.
+fn real_core(app_dir: PathBuf, version: String, webview_version: Option<String>) -> AppCore {
+    let processes = Arc::new(CachedProcesses::new(Duration::from_millis(1500)));
+    AppCore::new(CoreConfig {
+        app_dir,
+        product_dbs: default_product_db_paths(),
+        platform: Platform::native(processes),
+        session: Arc::new(CachedSession::new(Duration::from_secs(30))),
+        sync_roots: checks::known_sync_roots(),
+        user_profile: user_profile(),
+        app_version: version,
+        webview_version,
+        run_from_zip: std::env::current_exe().is_ok_and(|p| run_from_zip(&p)),
+    })
+}
+
+/// Starts the app. Returns when the window has closed.
+pub fn run() {
+    // `--check` is the sign-in check of the update notice (ARCHITECTURE 6.8). The
+    // look-only build never registers it; if it is passed anyway, do nothing.
+    if std::env::args().any(|a| a == "--check") {
+        return;
+    }
+
+    let result = tauri::Builder::default()
+        // First, so a second launch only focuses this window (ARCHITECTURE 5).
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            if args.iter().any(|a| a == "--check") {
+                return;
+            }
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.unminimize();
+                let _ = w.show();
+                let _ = w.set_focus();
+            }
+        }))
+        .plugin(
+            tauri_plugin_log::Builder::new()
+                .clear_targets()
+                .target(Target::new(TargetKind::LogDir {
+                    file_name: Some("linkstone".into()),
+                }))
+                .level(log::LevelFilter::Info)
+                .max_file_size(512 * 1024)
+                .rotation_strategy(RotationStrategy::KeepOne)
+                .build(),
+        )
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
+        .setup(|app| {
+            log::info!(
+                "Linkstone {} starting on {}",
+                app.package_info().version,
+                webview::os_description()
+            );
+            // WebView2 first, before any window (ARCHITECTURE 3.2).
+            let webview_version = match tauri::webview_version() {
+                Ok(v) => v,
+                Err(e) => {
+                    webview::explain_missing(&e.to_string());
+                    app.handle().exit(0);
+                    return Ok(());
+                }
+            };
+            let app_dir = app.path().app_local_data_dir()?;
+            let core = real_core(
+                app_dir,
+                app.package_info().version.to_string(),
+                Some(webview_version),
+            );
+            app.manage(Arc::new(core));
+
+            // The window is hidden until the page has rendered and shows itself; this
+            // only makes sure it appears if the page never gets that far.
+            let config = app
+                .config()
+                .app
+                .windows
+                .iter()
+                .find(|w| w.label == "main")
+                .cloned()
+                .ok_or("the main window is missing from tauri.conf.json")?;
+            let window = WebviewWindowBuilder::from_config(app.handle(), &config)?.build()?;
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_secs(5));
+                if !window.is_visible().unwrap_or(true) {
+                    log::warn!("the page did not show the window; showing it");
+                    let _ = window.show();
+                }
+            });
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::app_info,
+            commands::recover_pending,
+            commands::scan,
+            commands::version_detail,
+            commands::list_characters,
+            commands::propose_main,
+            commands::set_main,
+            commands::put_off_first_run,
+            commands::build_plan,
+            commands::blockers,
+            commands::apply_plan,
+            commands::cancel_waiting,
+            commands::history,
+            commands::preview_undo,
+            commands::undo,
+            commands::backup_everything,
+            commands::get_settings,
+            commands::set_settings,
+            commands::set_account_prefs,
+            commands::pick_folder,
+            commands::open_restore_point,
+            commands::reveal_version_folder,
+            commands::open_system_settings,
+            commands::copy_report,
+            commands::set_update_notice,
+            commands::dismiss_question,
+            commands::dismiss_found_linked,
+        ])
+        .run(tauri::generate_context!());
+    if let Err(e) = result {
+        log::error!("Linkstone stopped: {e}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zip_detection() {
+        assert!(run_from_zip(Path::new(
+            r"C:\Users\X\AppData\Local\Temp\Temp1_Linkstone.zip\linkstone.exe"
+        )));
+        assert!(run_from_zip(Path::new("/tmp/Linkstone.ZIP/linkstone")));
+        assert!(!run_from_zip(Path::new(
+            r"C:\Games\Linkstone\linkstone.exe"
+        )));
+    }
+}

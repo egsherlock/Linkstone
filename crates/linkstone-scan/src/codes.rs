@@ -3,9 +3,10 @@
 //! (DIRECTION ruling 12), and Forever's ruleset IDs (CHARACTERS 3.3).
 
 use serde::{Deserialize, Serialize};
+use ts_rs::TS;
 
 /// A World of Warcraft product code. Serialised as the code itself (`"wow"`, `"wowf"`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, TS)]
 pub enum VersionCode {
     #[serde(rename = "wow")]
     Wow,
@@ -175,8 +176,9 @@ impl VersionCode {
 
 /// The expansion a Classic build belongs to, from the build's major version; serialised
 /// as the interface's `ClassicExpansion` key (the wording lives in `src/text/en.ts`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
+#[ts(rename = "ClassicExpansion")]
 pub enum Expansion {
     Classic,
     BurningCrusade,
@@ -206,7 +208,7 @@ impl Expansion {
 }
 
 /// A Forever ruleset, as FLOW section 9 serialises it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub enum Playstyle {
     Pve,

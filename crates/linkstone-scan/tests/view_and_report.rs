@@ -107,12 +107,32 @@ fn version_views_snapshot() {
     let ctx = ViewContext {
         now: now(),
         prefs: &prefs,
+        show_hidden_versions: false,
     };
-    let mut views = view::scan_view(&scan, &evaluate, &ctx);
-    for v in &mut views.versions {
+    let mut result = view::scan_result(&scan, &evaluate, &ctx);
+    for v in &mut result.versions {
         v.id = VersionId("<version id>".into());
     }
-    insta::assert_json_snapshot!(views);
+    insta::assert_json_snapshot!(result);
+
+    let details: Vec<view::VersionDetail> = scan
+        .versions()
+        .map(|v| {
+            let (st, found) = evaluate(v);
+            let mut d = view::version_detail(v, &st, found.as_ref(), &ctx, false);
+            d.version.id = VersionId("<version id>".into());
+            // The temp folder's drive letter differs between machines and systems.
+            d.drive = "<drive>".into();
+            d
+        })
+        .collect();
+    insta::assert_json_snapshot!("version_details", details);
+
+    let proposals: Vec<_> = scan
+        .versions()
+        .map(|v| view::main_proposal(v, &evaluate(v).0))
+        .collect();
+    insta::assert_json_snapshot!("main_proposals", proposals);
 
     let acc = scan
         .versions()

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-reveal-version-folder"
+description = "Enables the reveal_version_folder command without any pre-configured scope."
+commands.allow = ["reveal_version_folder"]
+
+[[permission]]
+identifier = "deny-reveal-version-folder"
+description = "Denies the reveal_version_folder command without any pre-configured scope."
+commands.deny = ["reveal_version_folder"]

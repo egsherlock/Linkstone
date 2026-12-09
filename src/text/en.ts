@@ -389,6 +389,73 @@ export const t = {
         return "Waiting to finish last time's change."; // CLARITY fix 1
     }
   },
+  // A look-only card in two parts (new wording, owner has not reviewed): a short plain
+  // headline, then the detail in normal weight. Together they say what lookOnly() says.
+  lookOnlyTitle: (reason: LookOnlyReason, version: string, names: string[]): string => {
+    const [a = 'WoW1'] = names;
+    switch (reason) {
+      case 'safeMode':
+        return 'Linkstone was interrupted last time';
+      case 'otherWindowsUser':
+        return 'Linkstone is running as a different Windows user';
+      case 'movedByAnotherTool':
+        return `${version}'s settings were moved by another tool`;
+      case 'restorePointsMoved':
+        return "Linkstone's backup folder has moved";
+      case 'otherWindow':
+        return 'Linkstone is open in another window';
+      case 'historyDamaged':
+        return "Linkstone's record of past changes is damaged";
+      case 'newerHistory':
+        return 'A newer Linkstone was used here';
+      case 'programFilesNoPermission':
+        return "Windows won't let Linkstone change this folder";
+      case 'mainKeptOutside':
+        return `Can't link to ${a}'s addon settings`;
+      case 'mainFolderMissing':
+        return `${a}'s addon settings folder is missing`;
+      case 'twoMains':
+        return 'Your accounts are linked to two different mains';
+      case 'unsupportedDrive':
+      case 'cloudFolder':
+        return "Can't link accounts here";
+      case 'waitingToTidy':
+        return "Waiting to finish last time's change";
+    }
+  },
+  lookOnlyBody: (reason: LookOnlyReason, version: string, names: string[], extra: { cloud?: string; newer?: string }): string | null => {
+    const [a = 'WoW1', b = 'WoW3'] = names;
+    switch (reason) {
+      case 'safeMode':
+        return `It couldn't tidy up ${version} on its own. Your game works as normal.`;
+      case 'otherWindowsUser':
+        return 'Close it and open it normally to make changes.';
+      case 'movedByAnotherTool':
+        return 'Linkstone only works with them inside the game folder.';
+      case 'restorePointsMoved':
+        return `Put the ${version} backup folder back in the game folder to make changes.`;
+      case 'otherWindow':
+        return `It's already working on ${version} there.`;
+      case 'historyDamaged':
+        return 'Your settings and game are fine.';
+      case 'newerHistory':
+        return extra.newer ? `Update Linkstone to ${extra.newer} or later to make changes.` : 'Update Linkstone to make changes.';
+      case 'programFilesNoPermission':
+        return 'Usually this is because WoW is set to run as administrator.';
+      case 'mainKeptOutside':
+        return `They're kept in a folder outside the game, set up by another tool. Pick another main, or undo that setup first.`;
+      case 'mainFolderMissing':
+        return 'Pick another main or bring back a backup.';
+      case 'twoMains':
+        return `${a} and ${b} are both set up as a main. Pick one. The other's addon settings are kept and can be brought back.`;
+      case 'unsupportedDrive':
+        return `WoW is on a ${driveWord()} that doesn't allow it.`;
+      case 'cloudFolder':
+        return extra.cloud ? `WoW is inside your ${extra.cloud} folder, which keeps copies of everything in it.` : 'WoW is in a folder that a cloud service keeps copies of.';
+      case 'waitingToTidy':
+        return null;
+    }
+  },
   // The how-to under a look-only card (CLARITY fix 2), where the way out is outside Linkstone.
   lookOnlyHow: (reason: LookOnlyReason, version: string, names: string[]): string | null => {
     const [a = 'WoW1'] = names;
@@ -617,6 +684,9 @@ export function allStrings(): string[] {
   ];
   for (const r of reasons) {
     out.push(t.lookOnly(r, 'Retail', sample, { cloud: 'OneDrive', newer: '0.3.0' }));
+    out.push(t.lookOnlyTitle(r, 'Retail', sample));
+    const body = t.lookOnlyBody(r, 'Retail', sample, { cloud: 'OneDrive', newer: '0.3.0' });
+    if (body) out.push(body);
     const how = t.lookOnlyHow(r, 'Retail', sample);
     if (how) out.push(how);
   }

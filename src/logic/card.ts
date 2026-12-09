@@ -27,6 +27,8 @@ export interface CardView {
   tone: Tone;
   /** The headline. */
   sentence: string;
+  /** The rest of the message, in normal weight under the headline. */
+  detail?: string;
   /** Under the headline: what is at stake, or when it was checked. */
   meta?: string;
   /** A short how-to when the way out is outside Linkstone (CLARITY fix 2). */
@@ -172,7 +174,8 @@ export function cardView(card: VersionCard, ctx: CardContext): CardView {
       const names = (card.accountIds ?? []).map(ctx.nameOf);
       return {
         tone: lookOnlyTone[card.reason],
-        sentence: t.lookOnly(card.reason, ctx.versionLabel, names, { cloud: card.cloudService, newer: card.linkstoneVersion }),
+        sentence: t.lookOnlyTitle(card.reason, ctx.versionLabel, names),
+        detail: t.lookOnlyBody(card.reason, ctx.versionLabel, names, { cloud: card.cloudService, newer: card.linkstoneVersion }) ?? undefined,
         how: t.lookOnlyHow(card.reason, ctx.versionLabel, names) ?? undefined,
         ...lookOnlyButtons(card.reason, ctx.versionLabel),
       };

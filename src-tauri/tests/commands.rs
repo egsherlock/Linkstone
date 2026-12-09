@@ -1,0 +1,884 @@
+//! Command-level tests: the same handlers the window calls (`AppCore`, and the command
+//! functions for the ones not yet available), against fake installs built by
+//! `linkstone-testkit` in temp folders. Every result is checked against CONTRACT.md's field
+//! lists, and every test ends by checking that nothing in the fake game folder changed.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use linkstone_app::core::{AppCore, CoreConfig};
+use linkstone_app::wire::{
+    BuildPlanRequest, ErrorCode, LinkSet, PickOutcome, PlanKind, Settings, UiError,
+};
+use linkstone_core::platform::Platform;
+use linkstone_scan::checks::{FixedSession, Session};
+use linkstone_testkit::{FakeInstall, FakeProcesses, Snapshot, Version};
+use serde_json::{Value, json};
+
+// ---------------------------------------------------------------------------------------
+// Fixtures
+
+const LOGIN: &str = "123456789";
+
+struct Fixture {
+    install: FakeInstall,
+    retail: Version,
+    /// Linkstone's data folder for this test (a separate temp folder).
+    app_dir: tempfile::TempDir,
+    processes: Arc<FakeProcesses>,
+    before: Snapshot,
+}
+
+impl Fixture {
+    /// Retail with WoW1 (two characters), WoW2 (one) and WoW3 (none).
+    fn retail() -> Fixture {
+        Self::build(|v| {
+            let one = v.add_account(format!("{LOGIN}#1"));
+            one.add_character("Silvermoon", "Thunderhoof");
+            one.add_character("Kazzak", "Mistweave");
+            let two = v.add_account(format!("{LOGIN}#2"));
+            two.add_character("Silvermoon", "Embervale");
+            v.add_account(format!("{LOGIN}#3"));
+        })
+    }
+
+    fn build(setup: impl FnOnce(&Version)) -> Fixture {
+        let install = FakeInstall::new();
+        // Battle.net's build file names Retail as installed, so it is not an old install.
+        std::fs::write(
+            install.root().join(".build.info"),
+            "Branch!STRING:0|Active!DEC:1|Build Key!HEX:16|CDN Key!HEX:16|Version!STRING:0|Product!STRING:0
+             eu|1|0123|4567|12.1.7.71319|wow
+",
+        )
+        .expect("write .build.info");
+        let retail = install.version("_retail_", "wow", "Wow.exe");
+        setup(&retail);
+        let before = Snapshot::take(install.root());
+        Fixture {
+            install,
+            retail,
+            app_dir: tempfile::tempdir().expect("temp app folder"),
+            processes: Arc::new(FakeProcesses::new()),
+            before,
+        }
+    }
+
+    fn app_dir(&self) -> PathBuf {
+        self.app_dir.path().join("io.example.linkstone")
+    }
+
+    /// A core over the fake install, as a fresh start of the app would build it.
+    fn core(&self) -> AppCore {
+        AppCore::new(CoreConfig {
+            app_dir: self.app_dir(),
+            product_dbs: Vec::new(),
+            platform: Platform::native(self.processes.clone()),
+            session: Arc::new(FixedSession(Session {
+                elevated: Some(false),
+                same_user_as_shell: Some(true),
+            })),
+            sync_roots: Vec::new(),
+            user_profile: None,
+            app_version: "0.1.0-test".into(),
+            webview_version: Some("131.0.0.0".into()),
+            run_from_zip: false,
+        })
+    }
+
+    /// A core that already knows the install, as after "Find it myself".
+    fn core_with_install(&self) -> AppCore {
+        let core = self.core();
+        let picked = core.add_picked_folder(self.install.root());
+        assert_eq!(picked.result, PickOutcome::Root, "{picked:?}");
+        core
+    }
+
+    fn retail_id(&self, core: &AppCore) -> String {
+        let scan = core.scan(false);
+        scan.versions
+            .iter()
+            .find(|v| v.code == linkstone_scan::VersionCode::Wow)
+            .expect("Retail is found")
+            .id
+            .0
+            .clone()
+    }
+
+    /// Nothing under the fake game folder changed.
+    fn assert_game_untouched(&self) {
+        let after = Snapshot::take(self.install.root());
+        let diff = self.before.diff(&after);
+        assert!(diff.is_empty(), "the game folder changed: {diff:#?}");
+    }
+}
+
+fn account(n: u32) -> String {
+    format!("{LOGIN}#{n}")
+}
+
+// ---------------------------------------------------------------------------------------
+// Contract shapes (CONTRACT.md "Types")
+
+fn to_json<T: serde::Serialize>(value: &T) -> Value {
+    serde_json::to_value(value).expect("serialises")
+}
+
+/// `value` is an object whose keys are all of `required` plus any of `optional`.
+fn assert_shape(what: &str, value: &Value, required: &[&str], optional: &[&str]) {
+    let obj = value
+        .as_object()
+        .unwrap_or_else(|| panic!("{what} is not an object: {value}"));
+    for k in required {
+        assert!(obj.contains_key(*k), "{what} lacks `{k}`: {value}");
+    }
+    for k in obj.keys() {
+        assert!(
+            required.contains(&k.as_str()) || optional.contains(&k.as_str()),
+            "{what} has `{k}`, which the contract does not: {value}"
+        );
+    }
+}
+
+const VERSION_SUMMARY: &[&str] = &[
+    "id",
+    "code",
+    "expansion",
+    "oldInstall",
+    "lastPlayed",
+    "playedAccountCount",
+    "firstRunState",
+    "card",
+    "statuses",
+    "gameRunning",
+    "battleNetBusy",
+];
+
+const ACCOUNT_VIEW: &[&str] = &[
+    "id",
+    "licenceName",
+    "licenceIndex",
+    "oldStyle",
+    "folder",
+    "nickname",
+    "loginGroup",
+    "lastPlayed",
+    "characterCount",
+    "characterCountSource",
+    "topCharacters",
+    "realmSummary",
+    "oldCharacterCount",
+    "leftoverFolderCount",
+    "isMain",
+    "include",
+    "isNew",
+    "conditions",
+    "reason",
+    "ownThings",
+    "uses",
+    "broken",
+    "notes",
+    "addonDataSize",
+];
+
+const CHARACTER: &[&str] = &["id", "name", "place", "lastPlayed", "listed"];
+
+fn assert_character(c: &Value) {
+    assert_shape("Character", c, CHARACTER, &[]);
+    let lp = c["lastPlayed"]["kind"].as_str().unwrap();
+    assert!(["at", "notOnThisPc", "unknown"].contains(&lp), "{c}");
+}
+
+fn assert_summary(v: &Value) {
+    assert_shape("VersionSummary", v, VERSION_SUMMARY, &[]);
+    assert!(v["card"]["kind"].is_string());
+    assert!(v["statuses"].is_array());
+}
+
+fn assert_detail(d: &Value) {
+    assert_shape(
+        "VersionDetail",
+        d,
+        &[
+            "version",
+            "main",
+            "accounts",
+            "card",
+            "drive",
+            "showFoundLinkedNote",
+        ],
+        &[],
+    );
+    assert_summary(&d["version"]);
+    assert_eq!(d["card"], d["version"]["card"]);
+    for a in d["accounts"].as_array().unwrap() {
+        assert_shape("AccountView", a, ACCOUNT_VIEW, &[]);
+        for c in a["topCharacters"].as_array().unwrap() {
+            assert_character(c);
+        }
+        assert!(a["topCharacters"].as_array().unwrap().len() <= 3);
+    }
+}
+
+fn assert_ui_error(e: &UiError, code: ErrorCode) {
+    assert_eq!(e.code, code, "{e:?}");
+    assert_shape(
+        "UiError",
+        &to_json(e),
+        &["code"],
+        &["program", "drive", "neededBytes", "freeBytes", "detail"],
+    );
+}
+
+// ---------------------------------------------------------------------------------------
+// The self-check: the five reads the window needs first, on a fake install
+
+#[test]
+fn self_check_scan_detail_characters_blockers_settings() {
+    let f = Fixture::retail();
+    let core = f.core_with_install();
+
+    let scan = to_json(&core.scan(true));
+    assert_shape(
+        "ScanResult",
+        &scan,
+        &["versions", "hiddenOldInstalls", "notFound"],
+        &[],
+    );
+    assert_eq!(scan["notFound"], json!(false));
+    let versions = scan["versions"].as_array().unwrap();
+    assert_eq!(versions.len(), 1, "{scan}");
+    assert_summary(&versions[0]);
+    assert_eq!(versions[0]["code"], json!("wow"));
+    assert_eq!(versions[0]["card"]["kind"], json!("notSetUp"));
+    assert_eq!(versions[0]["playedAccountCount"], json!(3));
+    let id = versions[0]["id"].as_str().unwrap().to_string();
+
+    let detail = to_json(&core.version_detail(&id).unwrap());
+    assert_detail(&detail);
+    let names: Vec<&str> = detail["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a["licenceName"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["WoW1", "WoW2", "WoW3"], "licence order");
+    assert_eq!(detail["main"], Value::Null);
+    if cfg!(windows) {
+        assert!(detail["drive"].as_str().unwrap().ends_with(':'), "{detail}");
+    }
+
+    let chars = to_json(&core.list_characters(&id, &account(1)).unwrap());
+    let chars = chars.as_array().unwrap();
+    assert_eq!(chars.len(), 2);
+    chars.iter().for_each(assert_character);
+
+    let blockers = to_json(&core.blockers(&id).unwrap());
+    assert_eq!(blockers, json!([]));
+
+    let settings = to_json(&core.get_settings());
+    assert_shape(
+        "Settings",
+        &settings,
+        &[
+            "link",
+            "showHiddenVersions",
+            "includeOldAccounts",
+            "tellMeAfterUpdate",
+            "updateNoticeOffered",
+        ],
+        &[],
+    );
+    assert_eq!(
+        settings["link"],
+        json!({"addonSettings": true, "keybinds": true, "macros": true, "hudLayout": true,
+               "gameSettings": false, "chatWindows": false})
+    );
+    f.assert_game_untouched();
+}
+
+// ---------------------------------------------------------------------------------------
+// Reading commands
+
+#[test]
+fn app_info_and_recovery() {
+    let f = Fixture::retail();
+    let core = f.core();
+    let info = to_json(&core.app_info());
+    assert_shape(
+        "AppInfo",
+        &info,
+        &[
+            "version",
+            "platform",
+            "webviewVersion",
+            "runFromZip",
+            "preferencesReadOnly",
+        ],
+        &[],
+    );
+    assert_eq!(info["version"], json!("0.1.0-test"));
+    assert_eq!(info["preferencesReadOnly"], json!(false));
+    let rec = to_json(&core.recover_pending());
+    assert_eq!(
+        rec,
+        json!({"finished": [], "rolledBack": [], "waitingForGame": [], "needsAttention": [], "safeMode": []})
+    );
+}
+
+#[test]
+fn nothing_found_without_an_install() {
+    let f = Fixture::retail();
+    let core = f.core();
+    let scan = to_json(&core.scan(false));
+    assert_eq!(
+        scan,
+        json!({"versions": [], "hiddenOldInstalls": 0, "notFound": true})
+    );
+    assert_ui_error(
+        &core.version_detail("no-such-version").unwrap_err(),
+        ErrorCode::Unknown,
+    );
+    assert_ui_error(
+        &core.blockers("no-such-version").unwrap_err(),
+        ErrorCode::Unknown,
+    );
+    assert_ui_error(
+        &core.propose_main("no-such-version").unwrap_err(),
+        ErrorCode::Unknown,
+    );
+    assert_ui_error(
+        &core.list_characters("no-such-version", "x").unwrap_err(),
+        ErrorCode::Unknown,
+    );
+    assert_ui_error(
+        &core.history(Some("no-such-version")).unwrap_err(),
+        ErrorCode::Unknown,
+    );
+    assert!(
+        core.copy_report()
+            .contains("No World of Warcraft install found.")
+    );
+}
+
+#[test]
+fn unknown_account_is_an_error() {
+    let f = Fixture::retail();
+    let core = f.core_with_install();
+    let id = f.retail_id(&core);
+    assert_ui_error(
+        &core.list_characters(&id, "999#9").unwrap_err(),
+        ErrorCode::Unknown,
+    );
+    assert_ui_error(
+        &core
+            .set_account_prefs(&id, "999#9", Some("x".into()), None)
+            .unwrap_err(),
+        ErrorCode::Unknown,
+    );
+    assert_ui_error(
+        &core.set_main(&id, "999#9", false).unwrap_err(),
+        ErrorCode::Unknown,
+    );
+    f.assert_game_untouched();
+}
+
+#[test]
+fn propose_main_shape() {
+    let f = Fixture::retail();
+    let core = f.core_with_install();
+    let id = f.retail_id(&core);
+    let p = to_json(&core.propose_main(&id).unwrap());
+    assert_shape(
+        "MainProposal",
+        &p,
+        &["accountId", "reason"],
+        &["linkedTo", "twoMains"],
+    );
+    assert_eq!(p["accountId"], json!(account(1)), "most characters");
+    assert_eq!(p["reason"], json!("mostPlayed"));
+}
+
+#[test]
+fn blockers_report_the_game_running() {
+    let f = Fixture::retail();
+    let core = f.core_with_install();
+    let id = f.retail_id(&core);
+    f.processes.set(vec![FakeProcesses::process(
+        f.retail.path().join("Wow.exe"),
+    )]);
+    assert_eq!(
+        to_json(&core.blockers(&id).unwrap()),
+        json!([{"kind": "gameRunning"}])
+    );
+    let scan = to_json(&core.scan(false));
+    assert_eq!(scan["versions"][0]["gameRunning"], json!(true));
+    f.processes.set(vec![]);
+    assert_eq!(to_json(&core.blockers(&id).unwrap()), json!([]));
+    f.assert_game_untouched();
+}
+
+#[test]
+fn already_linked_accounts_skip_first_run_and_show_the_note_once() {
+    let f = Fixture::build(|v| {
+        let one = v.add_account(format!("{LOGIN}#1"));
+        one.add_character("Silvermoon", "Thunderhoof");
+        let two = v.shared_account(format!("{LOGIN}#2"), &one);
+        two.add_character("Silvermoon", "Embervale");
+    });
+    let core = f.core_with_install();
+    let id = f.retail_id(&core);
+    let d = to_json(&core.version_detail(&id).unwrap());
+    assert_detail(&d);
+    assert_eq!(
+        d["version"]["firstRunState"],
+        json!("alreadyLinkedNothingToDecide")
+    );
+    assert_eq!(d["showFoundLinkedNote"], json!(true));
+    let p = to_json(&core.propose_main(&id).unwrap());
+    assert_eq!(p["reason"], json!("alreadyLinked"));
+    assert_eq!(p["linkedTo"], json!(account(1)));
+
+    core.dismiss_found_linked(&id).unwrap();
+    let d = to_json(&core.version_detail(&id).unwrap());
+    assert_eq!(d["showFoundLinkedNote"], json!(false));
+    // Remembered by a fresh start.
+    let again = f.core_with_install();
+    let d = to_json(&again.version_detail(&id).unwrap());
+    assert_eq!(d["showFoundLinkedNote"], json!(false));
+    f.assert_game_untouched();
+}
+
+#[test]
+fn history_is_empty_without_a_journal() {
+    let f = Fixture::retail();
+    let core = f.core_with_install();
+    let id = f.retail_id(&core);
+    let h = to_json(&core.history(Some(&id)).unwrap());
+    assert_eq!(h, json!({"entries": [], "olderBackups": 0}));
+    let all = to_json(&core.history(None).unwrap());
+    assert_eq!(all, json!({"entries": [], "olderBackups": 0}));
+    assert_ui_error(
+        &core
+            .restore_point_folder("0190f5a0-0000-7000-8000-000000000000")
+            .unwrap_err(),
+        ErrorCode::Unknown,
+    );
+}
+
+/// A committed "share" written the way the detection crate reads journals.
+fn write_journal(version: &Path, op: &str) {
+    use linkstone_core::journal::{Phase, Record, encode_line};
+    use linkstone_core::model::{EncodedPath, OpId};
+    let op = OpId::parse(op).unwrap();
+    let rec = |seq: u64, unit: Option<&str>, step: &str, phase: Phase, data: Value| Record {
+        v: 1,
+        seq,
+        op,
+        unit: unit.map(EncodedPath::new),
+        step: step.into(),
+        phase,
+        ts: "2026-12-01T10:00:00Z".into(),
+        data,
+    };
+    let two = account(2);
+    let lines = [
+        rec(
+            1,
+            None,
+            "begin",
+            Phase::Intent,
+            json!({"kind": "share", "main": account(1)}),
+        ),
+        rec(2, Some(&two), "S5", Phase::Done, json!({})),
+        rec(3, None, "commit", Phase::Done, json!({})),
+    ];
+    let dir = version.join("Linkstone");
+    std::fs::create_dir_all(&dir).unwrap();
+    let text: String = lines
+        .iter()
+        .map(|r| encode_line(r).unwrap() + "\n")
+        .collect();
+    std::fs::write(dir.join("journal.jsonl"), text).unwrap();
+}
+
+#[test]
+fn history_reads_a_committed_operation() {
+    let f = Fixture::retail();
+    let op = "0190f5a0-1234-7000-8000-000000000001";
+    write_journal(f.retail.path(), op);
+    let f = Fixture {
+        before: Snapshot::take(f.install.root()),
+        ..f
+    };
+    let core = f.core_with_install();
+    let id = f.retail_id(&core);
+    let h = to_json(&core.history(Some(&id)).unwrap());
+    let entries = h["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 1, "{h}");
+    let e = &entries[0];
+    assert_shape(
+        "HistoryEntry",
+        e,
+        &[
+            "id",
+            "versionId",
+            "when",
+            "kind",
+            "accountIds",
+            "things",
+            "undoable",
+            "backup",
+            "restorePointBytes",
+        ],
+        &["newMain", "undid", "undoneBy", "savedTo"],
+    );
+    assert_eq!(e["id"], json!(op));
+    assert_eq!(e["kind"], json!("link"));
+    assert_eq!(e["accountIds"], json!([account(2)]));
+    assert_eq!(e["things"], json!(["addonSettings"]));
+    assert_eq!(e["undoable"], json!(false));
+    assert_eq!(e["backup"], json!({"kind": "missing"}));
+    f.assert_game_untouched();
+}
+
+#[test]
+fn copy_report_has_no_personal_data() {
+    let f = Fixture::retail();
+    let core = f.core_with_install();
+    let report = core.copy_report();
+    assert!(report.starts_with("Linkstone report"), "{report}");
+    assert!(report.contains("Cards (look-only build):"));
+    for secret in [LOGIN, "Thunderhoof", "Silvermoon", "Kazzak"] {
+        assert!(
+            !report.contains(secret),
+            "report contains {secret}:\n{report}"
+        );
+    }
+}
+
+#[test]
+fn picking_a_folder_that_is_not_wow() {
+    let f = Fixture::retail();
+    let core = f.core();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let r = to_json(&core.add_picked_folder(elsewhere.path()));
+    assert_shape("PickFolderResult", &r, &["result"], &["path"]);
+    assert_eq!(r["result"], json!("notWow"));
+    assert!(core.scan(false).not_found);
+    // A folder inside the install resolves to its root.
+    let r = core.add_picked_folder(&f.retail.path().join("WTF"));
+    assert_eq!(r.result, PickOutcome::Root);
+    assert_eq!(r.path.as_deref(), f.install.root().to_str());
+    assert!(!core.scan(false).not_found);
+    f.assert_game_untouched();
+}
+
+#[test]
+fn folders_for_the_opener() {
+    let f = Fixture::retail();
+    let core = f.core_with_install();
+    let id = f.retail_id(&core);
+    assert_eq!(core.version_folder(&id).unwrap(), f.retail.path());
+    assert_ui_error(
+        &core.version_folder("nope").unwrap_err(),
+        ErrorCode::Unknown,
+    );
+}
+
+// ---------------------------------------------------------------------------------------
+// Commands that write Linkstone's own preferences
+
+#[test]
+fn settings_round_trip_and_persist() {
+    let f = Fixture::retail();
+    let core = f.core_with_install();
+    let wanted = Settings {
+        link: LinkSet {
+            chat_windows: true,
+            ..LinkSet::default()
+        },
+        show_hidden_versions: true,
+        include_old_accounts: true,
+        tell_me_after_update: true,
+        update_notice_offered: false,
+    };
+    let saved = core.set_settings(wanted);
+    // The update notice changes only through set_update_notice (phase 2).
+    assert!(!saved.tell_me_after_update);
+    assert_eq!(saved.link, wanted.link);
+    assert!(saved.show_hidden_versions && saved.include_old_accounts);
+    assert!(f.app_dir().join("app-settings.json").is_file());
+    assert!(f.app_dir().join("preferences.json").is_file());
+    let fresh = f.core();
+    assert_eq!(fresh.get_settings(), saved);
+    f.assert_game_untouched();
+}
+
+#[test]
+fn nickname_and_include() {
+    let f = Fixture::retail();
+    let core = f.core_with_install();
+    let id = f.retail_id(&core);
+    let row = |core: &AppCore, n: u32| {
+        let d = to_json(&core.version_detail(&id).unwrap());
+        d["accounts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["id"] == json!(account(n)))
+            .unwrap()
+            .clone()
+    };
+    core.set_account_prefs(&id, &account(2), Some("  Raid alt ".into()), None)
+        .unwrap();
+    assert_eq!(row(&core, 2)["nickname"], json!("Raid alt"));
+    core.set_account_prefs(&id, &account(2), None, Some(false))
+        .unwrap();
+    let r = row(&core, 2);
+    assert_eq!(
+        r["nickname"],
+        json!("Raid alt"),
+        "absent nickname leaves it"
+    );
+    assert_eq!(r["include"], json!(false));
+    assert_eq!(r["reason"], json!("turnedOff"));
+    core.set_account_prefs(&id, &account(2), Some("   ".into()), Some(true))
+        .unwrap();
+    let r = row(&core, 2);
+    assert_eq!(r["nickname"], Value::Null, "blank clears");
+    assert_eq!(r["include"], json!(true));
+    f.assert_game_untouched();
+}
+
+#[test]
+fn put_off_first_run() {
+    let f = Fixture::retail();
+    let core = f.core_with_install();
+    let id = f.retail_id(&core);
+    core.put_off_first_run(&id).unwrap();
+    let scan = to_json(&core.scan(false));
+    assert_eq!(scan["versions"][0]["firstRunState"], json!("putOff"));
+    assert_ui_error(
+        &core.put_off_first_run("nope").unwrap_err(),
+        ErrorCode::Unknown,
+    );
+    f.assert_game_untouched();
+}
+
+#[test]
+fn set_main_once() {
+    let f = Fixture::retail();
+    let core = f.core_with_install();
+    let id = f.retail_id(&core);
+    core.set_main(&id, &account(1), false).unwrap();
+    let d = to_json(&core.version_detail(&id).unwrap());
+    assert_detail(&d);
+    assert_eq!(d["main"], json!(account(1)));
+    assert_eq!(d["version"]["firstRunState"], json!("linked"));
+    assert_eq!(d["accounts"][0]["isMain"], json!(true));
+    // Nothing is linked yet: the others want linking.
+    assert_eq!(d["card"]["kind"], json!("notLinked"), "{d}");
+    // The same main again is fine; another one goes through a plan.
+    core.set_main(&id, &account(1), false).unwrap();
+    assert_ui_error(
+        &core.set_main(&id, &account(2), true).unwrap_err(),
+        ErrorCode::Unknown,
+    );
+    let p = to_json(&core.propose_main(&id).unwrap());
+    assert_eq!(p["accountId"], json!(account(1)));
+    f.assert_game_untouched();
+}
+
+#[test]
+fn dismissing_an_outside_folder_question_leaves_the_account_out() {
+    let mut outside = PathBuf::new();
+    let f = Fixture::build(|v| {
+        let one = v.add_account(format!("{LOGIN}#1"));
+        one.add_character("Silvermoon", "Thunderhoof");
+        let (two, store) = v.outside_shared_account(format!("{LOGIN}#2"));
+        two.add_character("Silvermoon", "Embervale");
+        outside = store;
+    });
+    let core = f.core_with_install();
+    let id = f.retail_id(&core);
+    core.set_main(&id, &account(1), false).unwrap();
+    let d = to_json(&core.version_detail(&id).unwrap());
+    assert_eq!(
+        d["card"],
+        json!({"kind": "accountQuestion", "question": "outsideFolder", "accountId": account(2)}),
+        "{d}"
+    );
+    core.dismiss_question(&id).unwrap();
+    let d = to_json(&core.version_detail(&id).unwrap());
+    assert_ne!(d["card"]["kind"], json!("accountQuestion"), "{d}");
+    let two = d["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] == json!(account(2)))
+        .unwrap();
+    assert_eq!(two["include"], json!(false));
+    // Dismissing when there is no question changes nothing.
+    core.dismiss_question(&id).unwrap();
+    assert!(outside.is_dir());
+    f.assert_game_untouched();
+}
+
+#[test]
+fn a_broken_link_is_needs_fixing_and_can_be_dismissed() {
+    let f = Fixture::build(|v| {
+        let one = v.add_account(format!("{LOGIN}#1"));
+        one.add_character("Silvermoon", "Thunderhoof");
+        let two = v.broken_link_account(format!("{LOGIN}#2"));
+        two.add_character("Silvermoon", "Embervale");
+    });
+    let core = f.core_with_install();
+    let id = f.retail_id(&core);
+    let d = to_json(&core.version_detail(&id).unwrap());
+    assert_detail(&d);
+    assert_eq!(d["card"]["kind"], json!("accountQuestion"), "{d}");
+    assert_eq!(d["card"]["question"], json!("linkBroke"));
+    let two = &d["accounts"][1];
+    assert_eq!(two["conditions"], json!(["broken"]));
+    assert_eq!(two["reason"], json!("linkBroke"));
+    core.dismiss_question(&id).unwrap();
+    assert!(
+        std::fs::read_to_string(f.app_dir().join("app-settings.json"))
+            .unwrap()
+            .contains("linkBroke")
+    );
+    f.assert_game_untouched();
+}
+
+#[test]
+fn preferences_that_cannot_be_saved_are_reported() {
+    let f = Fixture::retail();
+    // The data folder's place is taken by a file: nothing can be saved there.
+    std::fs::create_dir_all(f.app_dir.path()).unwrap();
+    std::fs::write(f.app_dir(), b"not a folder").unwrap();
+    let core = f.core_with_install();
+    assert!(core.app_info().preferences_read_only);
+    let id = f.retail_id(&core);
+    // The command still answers; the interface shows that preferences are read-only.
+    core.put_off_first_run(&id).unwrap();
+    assert!(core.app_info().preferences_read_only);
+    assert!(
+        core.copy_report()
+            .contains("Preferences could not be saved")
+    );
+    f.assert_game_untouched();
+}
+
+// ---------------------------------------------------------------------------------------
+// The look-only guarantee
+
+#[test]
+fn game_folders_are_read_only_through_the_core() {
+    let f = Fixture::retail();
+    let core = f.core_with_install();
+    let fs = core.platform().fs.clone();
+    let target = f.retail.path().join("WTF").join("linkstone-test.txt");
+    assert!(fs.write_new_file(&target, b"x").is_err());
+    assert!(fs.create_dir(&f.retail.path().join("Linkstone")).is_err());
+    assert!(
+        fs.append_sync(
+            &f.retail.path().join("Linkstone").join("journal.jsonl"),
+            b"x"
+        )
+        .is_err()
+    );
+    let main = f.retail.path().join("WTF").join("Account").join(account(1));
+    assert!(
+        fs.move_exclusive(&main.join("SavedVariables"), &main.join("moved"))
+            .is_err()
+    );
+    let links = core.platform().links.clone();
+    assert!(
+        links
+            .create_dir_link(&main.join("new-link"), &main.join("SavedVariables"))
+            .is_err()
+    );
+    assert!(!target.exists());
+    f.assert_game_untouched();
+}
+
+/// Every command a phase 1 window can call, in one session, then the game folder check.
+#[test]
+fn a_whole_session_changes_nothing_in_the_game_folder() {
+    let f = Fixture::retail();
+    let core = f.core_with_install();
+    let id = f.retail_id(&core);
+    let _ = core.app_info();
+    let _ = core.recover_pending();
+    let _ = core.scan(true);
+    let _ = core.version_detail(&id).unwrap();
+    let _ = core.propose_main(&id).unwrap();
+    let _ = core.list_characters(&id, &account(1)).unwrap();
+    let _ = core.blockers(&id).unwrap();
+    let _ = core.history(None).unwrap();
+    let _ = core.copy_report();
+    let _ = core.set_settings(Settings::default());
+    core.set_account_prefs(&id, &account(3), Some("Bank".into()), Some(false))
+        .unwrap();
+    core.put_off_first_run(&id).unwrap();
+    core.set_main(&id, &account(1), true).unwrap();
+    core.dismiss_question(&id).unwrap();
+    core.dismiss_found_linked(&id).unwrap();
+    let _ = core.scan(true);
+    f.assert_game_untouched();
+}
+
+// ---------------------------------------------------------------------------------------
+// Commands that change game files: not available in the look-only build
+
+fn block_on<T>(f: impl std::future::Future<Output = T>) -> T {
+    tauri::async_runtime::block_on(f)
+}
+
+#[test]
+fn write_commands_answer_not_available_yet() {
+    use linkstone_app::commands as c;
+    use tauri::ipc::Channel;
+    let channel = || Channel::new(|_| Ok(()));
+    let req = BuildPlanRequest {
+        version_id: "v".into(),
+        kind: PlanKind::Link,
+        include: vec![],
+        link: LinkSet::default(),
+        main: None,
+        new_main: None,
+        winner: None,
+        skip_read_only: None,
+        take_over: None,
+    };
+    let errors = [
+        block_on(c::build_plan(req)).unwrap_err(),
+        block_on(c::apply_plan("p".into(), channel())).unwrap_err(),
+        block_on(c::cancel_waiting("p".into())).unwrap_err(),
+        block_on(c::preview_undo("h".into())).unwrap_err(),
+        block_on(c::undo("h".into(), false, channel())).unwrap_err(),
+        block_on(c::backup_everything("v".into(), channel())).unwrap_err(),
+        block_on(c::set_update_notice(true)).unwrap_err(),
+    ];
+    for e in &errors {
+        assert_ui_error(e, ErrorCode::NotAvailableYet);
+    }
+    assert_eq!(
+        to_json(&errors[0]),
+        json!({"code": "notAvailableYet", "detail": "build_plan is not available in this look-only build"})
+    );
+}
+
+#[test]
+fn build_plan_request_reads_the_interface_shape() {
+    let req: BuildPlanRequest = serde_json::from_value(json!({
+        "versionId": "v", "kind": "changeMain", "include": [], "link": LinkSet::default(),
+        "newMain": "a", "winner": "newMainsOwn", "takeOver": ["b"]
+    }))
+    .unwrap();
+    assert_eq!(req.kind, PlanKind::ChangeMain);
+    assert_eq!(req.new_main.as_deref(), Some("a"));
+    assert_eq!(req.take_over, Some(vec!["b".to_string()]));
+    assert_eq!(req.main, None);
+}

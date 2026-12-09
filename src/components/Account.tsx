@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import type { AccountView } from '../api/types';
 import { accountIsOld, cardLines, fitRowLine, rowLineInput, titleParts, type RowLineInput } from '../logic/accounts';
 import { playedWords } from '../logic/time';
-import { t } from '../text/en';
+import { joinList, plural, t } from '../text/en';
 
 let canvas: HTMLCanvasElement | null = null;
 function measurer(font: string): ((s: string) => number) | null {
@@ -81,55 +81,97 @@ export function AccountRowText({
 }
 
 /**
- * Card size (FLOW 4.7): title with "Played ..." at the right, the single realm
- * or playstyle once under it, up to three character lines (with a muted
- * second column when they differ), then "and N more".
+ * The characters of a card, on one line that may wrap (FLOW 4.7, made compact
+ * so four or more accounts can be compared at once). One realm or playstyle on
+ * the whole account: the names, then the place once. Several: each name with
+ * its place beside it, muted. Then "and N more". A name and its place never
+ * split across lines.
+ */
+export function CharacterLine({ account, now, className = '' }: { account: AccountView; now: Date; className?: string }) {
+  const c = cardLines(account, now);
+  const old = accountIsOld(account, now);
+  const quiet = old ? 'text-ink-3' : 'text-ink-2';
+  const strong = (o: boolean) => (o || old ? 'text-ink-3' : 'text-ink');
+  const dot = (
+    <span aria-hidden="true" className="px-1.5 text-ink-3">
+      ·
+    </span>
+  );
+  if (c.empty) return <p className={`${quiet} ${className}`}>{t.noCharactersYet}</p>;
+  if (c.lines.length === 0) return <p className={`${quiet} ${className}`}>{plural(account.characterCount, 'character', 'characters')}</p>;
+  const many = c.lines.some((l) => l.place);
+  if (!many) {
+    const names = c.lines.map((l) => l.name);
+    return (
+      <p className={className}>
+        <span className={strong(false)}>{c.more > 0 ? names.join(', ') : joinList(names)}</span>
+        {c.more > 0 && <span className={quiet}> {t.andMore(c.more)}</span>}
+        {c.place && (
+          <>
+            {dot}
+            <span className={quiet}>{c.place}</span>
+          </>
+        )}
+      </p>
+    );
+  }
+  return (
+    <p className={className}>
+      {c.lines.map((l, i) => (
+        <span key={i}>
+          {i > 0 && dot}
+          <span className="whitespace-nowrap">
+            <span className={strong(l.old)}>{l.name}</span>
+            {l.place && <span className={quiet}> {l.place}</span>}
+          </span>
+        </span>
+      ))}
+      {c.more > 0 && (
+        <>
+          {dot}
+          <span className={`whitespace-nowrap ${quiet}`}>{t.andMore(c.more)}</span>
+        </>
+      )}
+    </p>
+  );
+}
+
+/**
+ * Card size, compact: the title with when it was played beside it, then the
+ * character line. Used where accounts are compared or confirmed (pick your
+ * main, the review, the run), so the same account looks the same from one
+ * step to the next.
  */
 export function AccountCard({
   account,
   name,
   now,
-  right,
   under,
   lead,
+  right,
 }: {
   account: AccountView;
   name: string;
   now: Date;
-  /** Replaces "Played ..." at the top right (the review's Link switch puts it under the title). */
-  right?: ReactNode;
   /** Lines after the characters: what it loses, notes. */
   under?: ReactNode;
   /** A radio or similar before the title. */
   lead?: ReactNode;
+  /** A control or status at the right, level with the title. */
+  right?: ReactNode;
 }) {
-  const c = cardLines(account, now);
   const old = accountIsOld(account, now);
-  const muted = old ? 'text-ink-3' : 'text-ink-2';
   return (
-    <div className="flex min-w-0 gap-3">
+    <div className="flex min-w-0 items-start gap-3">
       {lead}
       <div className="min-w-0 flex-1">
-        <div className="flex items-baseline justify-between gap-4">
-          <AccountTitle account={account} name={name} old={old} className="text-[15px] leading-6 font-semibold" />
-          {right ?? <span className={`shrink-0 text-[13px] ${muted}`}>{playedWords(account.lastPlayed, now)}</span>}
+        {/* The control sits on the title line only, so the lines below keep the same width on every screen. */}
+        <div className="flex min-w-0 items-center gap-2.5">
+          <AccountTitle account={account} name={name} old={old} className="text-[15px] leading-[22px] font-semibold" />
+          <span className={`shrink-0 text-[13px] leading-[22px] whitespace-nowrap ${old ? 'text-ink-3' : 'text-ink-2'}`}>{playedWords(account.lastPlayed, now)}</span>
+          {right && <span className="ml-auto flex shrink-0 items-center pl-3">{right}</span>}
         </div>
-        {c.place && <p className={`text-[13px] leading-5 ${muted}`}>{c.place}</p>}
-        {c.empty ? (
-          <p className={`mt-1 text-[14px] leading-5 ${muted}`}>{t.noCharactersYet}</p>
-        ) : c.lines.length === 0 ? (
-          <p className={`mt-1 text-[14px] leading-5 ${muted}`}>{account.characterCount === 1 ? '1 character' : `${account.characterCount} characters`}</p>
-        ) : (
-          <ul className="mt-1 grid grid-cols-[minmax(0,max-content)_1fr] gap-x-6 text-[14px] leading-[22px]">
-            {c.lines.map((l, i) => (
-              <li key={i} className="contents">
-                <span className={`truncate ${l.old || old ? 'text-ink-3' : 'text-ink'}`}>{l.name}</span>
-                <span className={`truncate ${l.old || old ? 'text-ink-3' : 'text-ink-2'}`}>{l.place}</span>
-              </li>
-            ))}
-          </ul>
-        )}
-        {c.more > 0 && c.lines.length > 0 && <p className={`text-[13px] leading-5 ${muted}`}>{t.andMore(c.more)}</p>}
+        <CharacterLine account={account} now={now} className="text-[13px] leading-5" />
         {under}
       </div>
     </div>

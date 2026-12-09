@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-propose-main"
+description = "Enables the propose_main command without any pre-configured scope."
+commands.allow = ["propose_main"]
+
+[[permission]]
+identifier = "deny-propose-main"
+description = "Denies the propose_main command without any pre-configured scope."
+commands.deny = ["propose_main"]
