@@ -104,6 +104,7 @@ fn a_fake_install_has_the_expected_shape() {
 fn odd_account_names_are_built_exactly() {
     let install = FakeInstall::new();
     let v = install.version("_retail_", "wow", "Wow.exe");
+    #[cfg_attr(not(windows), allow(unused_mut))]
     let mut names: Vec<std::ffi::OsString> = vec![
         "123456789#1".into(),
         "WOWACCOUNT".into(),

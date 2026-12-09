@@ -376,7 +376,7 @@ fn fsync_dir(path: &Path) -> Result<(), PlatformError> {
     d.sync_all().map_err(|e| io_err("sync_dir", path, &e))
 }
 
-fn parent_of(op: &'static str, path: &Path) -> Result<&Path, PlatformError> {
+fn parent_of<'a>(op: &'static str, path: &'a Path) -> Result<&'a Path, PlatformError> {
     path.parent()
         .ok_or_else(|| PlatformError::new(op, Some(path), PlatformErrorKind::BadPath, None))
 }
