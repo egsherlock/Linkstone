@@ -48,6 +48,8 @@ interface Snapshot {
 
 interface MockHistory extends HistoryEntry {
   snapshot: Snapshot | null;
+  /** Scenario seed: the main when this entry was made, when it differs from the snapshot's. */
+  mainThenSeed?: string;
 }
 
 const clone = <T>(x: T): T => structuredClone(x);
@@ -100,7 +102,7 @@ export class MockBackend implements Backend {
     };
     for (const seed of this.w.history) {
       const v = this.w.versions.find((x) => x.id === seed.versionId);
-      if (!v) continue;
+      // A version no longer installed still has its lines (the core keeps its journal); nothing to bring back.
       this.historyList.push({
         id: this.nextId('h'),
         versionId: seed.versionId,
@@ -110,15 +112,22 @@ export class MockBackend implements Backend {
         things: seed.things ?? enabledThings(defaultLinkSet),
         newMain: seed.newMain,
         // A change of main is undone by changing the main back, not from History (CONTRACT).
-        undoable: seed.kind !== 'backup' && seed.kind !== 'changeMain' && !this.w.lookOnlyBuild,
+        undoable: !!v && seed.kind !== 'backup' && seed.kind !== 'changeMain' && !this.w.lookOnlyBuild,
         backup: seed.backup ?? { kind: 'ok' },
         restorePointBytes: seed.bytes,
         savedTo: seed.kind === 'backup' ? 'D:\\WoW backups' : undefined,
         adopted: seed.adopted,
+        mainThenSeed: seed.mainThen,
         movedBack:
           seed.movedBackDaysAgo === undefined ? undefined : [{ by: 'h-earlier', when: new Date(Date.now() - seed.movedBackDaysAgo * 86_400_000).toISOString(), files: 12 }],
-        snapshot: seed.kind === 'backup' ? null : this.guessSnapshot(v, seed.kind, seed.accountIds),
+        snapshot: seed.kind === 'backup' || !v ? null : this.guessSnapshot(v, seed.kind, seed.accountIds),
       });
+    }
+    // Dev: the panel's "Close while running" fires the held-close event; `?closeHeld=ms` fires it after that long.
+    if (typeof window !== 'undefined') {
+      (window as unknown as { __linkstoneMock?: MockBackend }).__linkstoneMock = this;
+      const at = Number(new URLSearchParams(window.location.search).get('closeHeld') ?? '');
+      if (at > 0) setTimeout(() => this.fireCloseHeld(), at);
     }
     // Any command can be made to reject with a chosen code, to see and test the failure paths.
     for (const f of [...(this.w.fail ?? []), ...(opts.fail ?? failuresFromUrl())]) this.failWith(f);
@@ -229,7 +238,22 @@ export class MockBackend implements Backend {
       broken: [...a.broken],
       notes: [...a.notes],
       addonDataSize: a.addonDataSize,
+      beforeLinking: this.beforeLinking(v, a),
     };
+  }
+
+  /**
+   * Like the core: the restore point from before Linkstone first linked this account, when
+   * it still exists and could be brought back for it alone. None for an adopted account.
+   */
+  private beforeLinking(v: MockVersion, a: MockAccount): AccountView['beforeLinking'] {
+    if (a.id === v.mainId || a.uses.length === 0) return undefined;
+    const first = this.historyList
+      .filter((h) => h.versionId === v.id && h.kind === 'link' && h.accountIds.includes(a.id))
+      .sort((x, y) => x.when.localeCompare(y.when))[0];
+    if (!first || first.adopted?.includes(a.id) || first.backup.kind === 'missing' || !first.snapshot || first.undoneBy) return undefined;
+    if (this.mainChangedSince(first)) return undefined;
+    return { historyId: first.id, when: first.when };
   }
 
   private played(a: MockAccount) {
@@ -454,6 +478,11 @@ export class MockBackend implements Backend {
       case 'unlinkAll':
         targets = pick((a) => a.uses.length > 0);
         break;
+      case 'unlink':
+        // Like the core: the accounts to unlink, never none.
+        if (req.include.length === 0) throw { code: 'unknown', detail: 'unlink needs at least one account' } satisfies UiError;
+        targets = pick((a) => req.include.includes(a.id));
+        break;
     }
     const things = enabledThings(req.link);
     const accounts: AccountPlan[] = targets.map((a) => {
@@ -482,7 +511,7 @@ export class MockBackend implements Backend {
     const blockers: Blocker[] = [];
     if (this.gameRunning(v.id)) blockers.push({ kind: 'gameRunning' });
     if (this.battleNetBusy(v.id)) blockers.push({ kind: 'battleNetUpdating' });
-    if (req.kind === 'unlinkAll' && this.w.unlinkSpace) {
+    if ((req.kind === 'unlinkAll' || req.kind === 'unlink') && this.w.unlinkSpace) {
       blockers.push({ kind: 'notEnoughSpace', drive: v.drive, neededBytes: this.w.unlinkSpace.need, freeBytes: this.w.unlinkSpace.free });
     }
     const plan: Plan = {
@@ -614,7 +643,7 @@ export class MockBackend implements Backend {
     let historyId: string | null = null;
     if (doneIds.length) {
       const things = plan.kind === 'update' ? before.changedThings : enabledThings(req.link);
-      historyId = this.addHistory(v.id, plan.kind === 'unlinkAll' ? 'unlinkAll' : plan.kind, plan.kind === 'changeMain' && req.newMain ? [req.newMain] : doneIds, things, before, req.newMain);
+      historyId = this.addHistory(v.id, plan.kind === 'unlinkAll' || plan.kind === 'unlink' ? 'unlinkAll' : plan.kind, plan.kind === 'changeMain' && req.newMain ? [req.newMain] : doneIds, things, before, req.newMain);
     }
     const notes: FinishNote[] = [];
     if (plan.kind === 'link' && !this.finishNotesShown) {
@@ -655,6 +684,14 @@ export class MockBackend implements Backend {
         a.uses = [];
         a.conditions = [];
         break;
+      case 'unlink':
+        // Its own copy now, and out of the next link until switched back on.
+        a.uses = [];
+        a.conditions = [];
+        a.include = false;
+        a.reason = 'turnedOff';
+        a.ownThings = [...new Set([...a.ownThings, 'addonSettings' as const])];
+        break;
     }
   }
 
@@ -681,28 +718,64 @@ export class MockBackend implements Backend {
     await this.delay(80);
     const entries = this.historyList
       .filter((h) => !versionId || h.versionId === versionId)
-      .map(({ snapshot: _snap, ...rest }) => {
+      .map((h) => {
+        const { snapshot: _snap, mainThenSeed: _then, ...rest } = h;
         void _snap;
-        return clone(rest);
+        void _then;
+        // The look-only build sends no reason: nothing there can be brought back.
+        const why = this.w.lookOnlyBuild ? undefined : this.notUndoable(h);
+        const then = why === 'mainChangedSince' ? this.mainThen(h) : null;
+        return clone({ ...rest, undoable: rest.undoable && !why, notUndoable: why, mainThen: then ?? undefined });
       });
-    return { entries, olderBackups: this.w.olderBackups, storedBytes: this.w.storedBytes };
+    const byVersion = new Map<string, number>();
+    for (const h of this.historyList) {
+      if (versionId && h.versionId !== versionId) continue;
+      if (h.backup.kind === 'missing') continue;
+      byVersion.set(h.versionId, (byVersion.get(h.versionId) ?? 0) + h.restorePointBytes);
+    }
+    const storedByVersion = [...byVersion].map(([v, bytes]) => ({ versionId: v, bytes }));
+    return {
+      entries,
+      olderBackups: this.w.olderBackups,
+      storedBytes: this.w.storedBytes ?? storedByVersion.reduce((s, x) => s + x.bytes, 0),
+      storedByVersion: storedByVersion.length ? storedByVersion : undefined,
+    };
   }
 
   /** Like the core: bringing back something done before a later change of main is refused. */
-  private mainChangedSince(h: MockHistory): boolean {
-    return this.historyList.some((x) => x.versionId === h.versionId && x.kind === 'changeMain' && x.when > h.when && !x.undoneBy);
+  /** The main when this entry was made. */
+  private mainThen(h: MockHistory): string | null {
+    return h.mainThenSeed ?? h.snapshot?.mainId ?? null;
   }
 
-  async previewUndo({ historyId }: { historyId: string }): Promise<UndoPreview> {
+  /** Like the core: refused while the main differs from the one this entry was made under; accepted once it is changed back. */
+  private mainChangedSince(h: MockHistory): boolean {
+    const later = this.historyList.some((x) => x.versionId === h.versionId && x.kind === 'changeMain' && x.when > h.when && !x.undoneBy);
+    if (!later) return false;
+    const v = this.w.versions.find((x) => x.id === h.versionId);
+    const then = this.mainThen(h);
+    return !!v && !!then && v.mainId !== then;
+  }
+
+  /** Why an entry cannot be brought back (`HistoryEntry.notUndoable`), as the core says it. */
+  private notUndoable(h: MockHistory): HistoryEntry['notUndoable'] {
+    if (h.kind === 'backup' || h.kind === 'bringBack' || h.kind === 'changeMain' || h.undoneBy) return 'nothingToBringBack';
+    if (!this.w.versions.some((v) => v.id === h.versionId) || h.backup.kind === 'missing') return 'backupMissing';
+    if (this.mainChangedSince(h)) return 'mainChangedSince';
+    return undefined;
+  }
+
+  async previewUndo({ historyId, accounts }: { historyId: string; accounts?: AccountId[] }): Promise<UndoPreview> {
     const h = this.historyList.find((x) => x.id === historyId);
     if (!h) throw { code: 'unknown' } satisfies UiError;
     if (this.mainChangedSince(h)) throw { code: 'mainChangedSince', detail: 'Change the main back first' } satisfies UiError;
     const v = this.version(h.versionId);
     const newer = this.historyList.filter((x) => x.versionId === h.versionId && x.when > h.when && x.kind !== 'backup' && x.accountIds.some((id) => h.accountIds.includes(id)));
+    const only = accounts?.length ? h.accountIds.filter((id) => accounts.includes(id)) : h.accountIds;
     return {
-      comesBack: [...h.accountIds],
-      alsoUndoesNewer: newer.length > 0,
-      perAccountNow: h.accountIds.map((id) => {
+      comesBack: [...only],
+      alsoUndoesNewer: newer.length > 0 && !accounts?.length,
+      perAccountNow: only.map((id) => {
         const a = v.accounts.find((x) => x.id === id);
         const now = !a ? 'notLinked' : a.uses.length && !a.conditions.includes('broken') ? 'linkedToMain' : a.ownThings.length ? 'ownSettings' : 'notLinked';
         return { accountId: id, now };
@@ -710,16 +783,18 @@ export class MockBackend implements Backend {
     };
   }
 
-  async undo({ historyId }: { historyId: string; acceptPartial: boolean }, onProgress: OnProgress): Promise<ApplyResult> {
+  async undo({ historyId, accounts }: { historyId: string; acceptPartial: boolean; accounts?: AccountId[] }, onProgress: OnProgress): Promise<ApplyResult> {
     const h = this.historyList.find((x) => x.id === historyId);
     if (!h || !h.snapshot) throw { code: 'unknown' } satisfies UiError;
     if (this.mainChangedSince(h))
       return { historyId: null, done: 0, failed: [], refused: { code: 'mainChangedSince', detail: 'Change the main back first' }, notes: [], nextVersion: null };
     const v = this.version(h.versionId);
     const before = this.snapshot(v);
-    onProgress({ kind: 'started', totalAccounts: h.accountIds.length });
-    for (const id of h.accountIds) onProgress({ kind: 'accountStep', accountId: id, step: 'waiting' });
-    for (const id of h.accountIds) {
+    // `accounts`: bring back only these from the entry (the contract addition); absent means all.
+    const only = accounts?.length ? h.accountIds.filter((id) => accounts.includes(id)) : h.accountIds;
+    onProgress({ kind: 'started', totalAccounts: only.length });
+    for (const id of only) onProgress({ kind: 'accountStep', accountId: id, step: 'waiting' });
+    for (const id of only) {
       await this.waitUntilClear(v.id, historyId, onProgress);
       // Like the core: an undo's steps are the ordinary ones; `bringingBack` only means
       // an account being put back after a failure.
@@ -732,18 +807,29 @@ export class MockBackend implements Backend {
       onProgress({ kind: 'accountDone', accountId: id });
     }
     const snap = clone(h.snapshot);
-    v.mainId = snap.mainId;
-    v.accounts = snap.accounts;
-    v.changedThings = snap.changedThings;
-    v.question = snap.question;
-    v.settingsReset = snap.settingsReset;
-    const newId = this.addHistory(v.id, 'bringBack', h.accountIds, h.things, before, undefined, h.id);
-    h.undoneBy = newId;
-    h.undoable = false;
+    if (only.length === h.accountIds.length) {
+      v.mainId = snap.mainId;
+      v.accounts = snap.accounts;
+      v.changedThings = snap.changedThings;
+      v.question = snap.question;
+      v.settingsReset = snap.settingsReset;
+    } else {
+      // Only these accounts go back to what they had; the rest of the version is not touched.
+      for (const id of only) {
+        const was = snap.accounts.find((a) => a.id === id);
+        const i = v.accounts.findIndex((a) => a.id === id);
+        if (was && i >= 0) v.accounts[i] = was;
+      }
+    }
+    const newId = this.addHistory(v.id, 'bringBack', only, h.things, before, undefined, h.id);
+    if (only.length === h.accountIds.length) {
+      h.undoneBy = newId;
+      h.undoable = false;
+    }
     const notes: FinishNote[] =
-      h.kind === 'update' && h.things.includes('keybinds') && h.accountIds.length ? [{ kind: 'keybindsBroughtBack', accountId: h.accountIds[h.accountIds.length - 1] }] : [];
-    onProgress({ kind: 'finished', done: h.accountIds.length, failed: 0 });
-    return { historyId: newId, done: h.accountIds.length, failed: [], notes, nextVersion: null };
+      h.kind === 'update' && h.things.includes('keybinds') && only.length ? [{ kind: 'keybindsBroughtBack', accountId: only[only.length - 1] }] : [];
+    onProgress({ kind: 'finished', done: only.length, failed: 0 });
+    return { historyId: newId, done: only.length, failed: [], notes, nextVersion: null };
   }
 
   async backupEverything({ versionId }: { versionId: string }) {
@@ -804,6 +890,17 @@ export class MockBackend implements Backend {
       }
       if (!req.include && v.question?.accountId === a.id) v.question = null;
     }
+  }
+
+  // ---- the held close (CONTRACT "Events")
+  private closeHeldListeners = new Set<(p: { closesWhenDone: boolean }) => void>();
+  onCloseHeld(listener: (p: { closesWhenDone: boolean }) => void): () => void {
+    this.closeHeldListeners.add(listener);
+    return () => this.closeHeldListeners.delete(listener);
+  }
+  /** Dev and tests: as if the user tried to close the window while a change runs. */
+  fireCloseHeld() {
+    for (const l of this.closeHeldListeners) l({ closesWhenDone: true });
   }
 
   async dismissQuestion({ versionId }: { versionId: string }) {

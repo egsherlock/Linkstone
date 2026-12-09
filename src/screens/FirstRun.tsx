@@ -140,8 +140,9 @@ export function FirstRun({
           scope={scope}
           takeOver={takeOver}
           openChange={initialStep === 'change'}
-          onBack={scope ? (onCancel ?? onLater) : () => go('pick')}
-          backLabel={scope ? t.cancel : t.back}
+          // Opened straight on the review from Home (scoped, or "Review what's linked"): back is Cancel.
+          onBack={scope || (initialStep === 'review' && onCancel) ? (onCancel ?? onLater) : () => go('pick')}
+          backLabel={scope || (initialStep === 'review' && onCancel) ? t.cancel : t.back}
           onStart={onStart}
           previewOnly={!!previewOnly}
           planChanged={!!planChanged}
@@ -548,7 +549,8 @@ function Review({
       <div className="reveal" data-open={showChange} inert={!showChange}>
         <div>
           <div className="mt-4 grid grid-cols-2 gap-x-8 gap-y-3 rounded-[var(--radius-card)] border border-line bg-surface px-4 py-4">
-            {thingOrder.map((thing) => (
+            {/* Addon settings are what linking is: no switch for them (IMPROVEMENTS 1.6). */}
+            {thingOrder.filter((x) => x !== 'addonSettings').map((thing) => (
               <Switch key={thing} label={thingLabel[thing]} hint={thingHint[thing]} checked={link[thing]} onChange={(v) => setLink((s) => ({ ...s, [thing]: v }))} />
             ))}
           </div>

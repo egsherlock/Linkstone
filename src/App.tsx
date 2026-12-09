@@ -51,7 +51,18 @@ type View =
     }
   | { name: 'working'; job: Job; back: View }
   | { name: 'changeMain'; versionId: string; preselect?: string; step?: 'pick' | 'confirm' }
-  | { name: 'shell'; versionId: string; section: Section; openAccount?: string; autoConfirm?: boolean; autoOpen?: 'unlinkAll' | 'safe' }
+  | {
+      name: 'shell';
+      versionId: string;
+      section: Section;
+      openAccount?: string;
+      autoConfirm?: boolean;
+      autoOpen?: 'safe';
+      /** History opened from a version's page: that version's filter chosen. */
+      historyFilter?: string;
+      /** Dev only: open the unlink dialog on arrival, for one account's id or 'all'. */
+      autoUnlink?: string;
+    }
   | { name: 'icons' };
 
 /** Dev-only deep links for screenshots: ?scenario=…&screen=…&version=…&account=… */
@@ -150,10 +161,24 @@ export function App({ backend, now = () => new Date() }: { backend: Backend; now
         return run('repair', []);
       case 'update':
         return run('update', []);
+      // Linking replaces an account's own settings: it always goes through the review, where
+      // each account shows what it loses (IMPROVEMENTS 1.2). Update and Fix stay one press.
       case 'linkNew':
-        return run('link', d.card.kind === 'newAccount' ? [d.card.accountId] : []);
-      case 'linkRest':
-        return run('link', d.accounts.filter((a: AccountView) => !a.isMain && a.include && a.conditions.includes('notLinked')).map((a) => a.id));
+        if (d.card.kind === 'newAccount') setView({ name: 'firstRun', versionId, step: 'review', scope: [d.card.accountId], back: here });
+        return;
+      case 'linkRest': {
+        const ids = d.accounts.filter((a: AccountView) => !a.isMain && a.include && a.conditions.includes('notLinked')).map((a) => a.id);
+        setView({ name: 'firstRun', versionId, step: 'review', scope: ids, back: here });
+        return;
+      }
+      case 'linkAll':
+        // Every other account offered on the review, switched on (after "Unlink all", all are off).
+        setView({ name: 'firstRun', versionId, step: 'review', scope: d.accounts.filter((a: AccountView) => !a.isMain).map((a) => a.id), back: here });
+        return;
+      case 'reviewLinked':
+        // "Review what's linked" on the found-linked note: the normal review for every account.
+        setView({ name: 'firstRun', versionId, step: 'review', back: here });
+        return;
       case 'notNow':
         if (d.card.kind === 'newAccount') await backend.setAccountPrefs({ versionId, accountId: d.card.accountId, include: false });
         else await backend.dismissQuestion({ versionId });
@@ -225,10 +250,18 @@ export function App({ backend, now = () => new Date() }: { backend: Backend; now
       return true;
     }
     if (screen === 'history' || screen === 'undo') {
-      setView({ name: 'shell', versionId: v.id, section: 'history', autoConfirm: screen === 'undo' });
+      setView({ name: 'shell', versionId: v.id, section: 'history', autoConfirm: screen === 'undo', historyFilter: version ? v.id : undefined });
       return true;
     }
-    if (screen === 'settings' || screen === 'unlinkAll' || screen === 'safe') {
+    if (screen === 'unlinkAll') {
+      setView({ name: 'shell', versionId: v.id, section: 'version', autoUnlink: 'all' });
+      return true;
+    }
+    if (screen === 'unlink' && account) {
+      setView({ name: 'shell', versionId: v.id, section: 'version', autoUnlink: account });
+      return true;
+    }
+    if (screen === 'settings' || screen === 'safe') {
       setView({ name: 'shell', versionId: v.id, section: 'settings', autoOpen: screen === 'settings' ? undefined : screen });
       return true;
     }
@@ -455,21 +488,25 @@ export function App({ backend, now = () => new Date() }: { backend: Backend; now
             onSelectVersion={(id) => setView({ name: 'shell', versionId: id, section: 'version' })}
             onSection={(section) => setView({ name: 'shell', versionId: current.id, section })}
           >
-            <div key={`${view.section}-${current.id}`} className="section-in">
+            {/* History is one combined list: it does not change with the version selected in the rail. */}
+            <div key={view.section === 'history' ? `history-${view.historyFilter ?? ''}` : `${view.section}-${current.id}`} className="section-in">
               {view.section === 'version' && (
                 <VersionPage
                   versionId={current.id}
                   onAction={onCardAction}
                   openAccount={view.openAccount}
+                  autoUnlink={view.autoUnlink}
                   attention={attention}
                   onDismissAttention={() => setAttention([])}
+                  onStart={(job) => start(job, { name: 'shell', versionId: current.id, section: 'version' })}
+                  onHistory={() => setView({ name: 'shell', versionId: current.id, section: 'history', historyFilter: current.id })}
                 />
               )}
               {view.section === 'history' && (
                 <HistoryPage
-                  version={current}
-                  onUndo={(job) => start(job, { name: 'shell', versionId: current.id, section: 'history' })}
-                  onChangeMain={() => setView({ name: 'changeMain', versionId: current.id })}
+                  initialFilter={view.historyFilter}
+                  onUndo={(job) => start(job, { name: 'shell', versionId: job.versionId, section: 'history' })}
+                  onChangeMain={(versionId: string) => setView({ name: 'changeMain', versionId })}
                   autoConfirm={view.autoConfirm}
                 />
               )}
@@ -478,7 +515,6 @@ export function App({ backend, now = () => new Date() }: { backend: Backend; now
                   version={current}
                   canChange={canChange}
                   autoOpen={view.autoOpen}
-                  onStart={(job) => start(job, { name: 'shell', versionId: current.id, section: 'settings' })}
                   onChangeMain={() => {
                     setMainMissing(new URLSearchParams(window.location.search).get('scenario') === 'changeMainMissing');
                     setView({ name: 'changeMain', versionId: current.id });

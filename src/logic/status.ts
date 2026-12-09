@@ -14,9 +14,16 @@ export function versionState(card: VersionCard, main: string | null): VersionSta
   return { lookOnly: card.kind === 'lookOnly', hasMain: main !== null };
 }
 
-/** One status per account, from what the core found. */
+/**
+ * Linked on disk: it uses something of the main's and the core does not report it as not
+ * linked. The Link switch (`include`) is only a wish for the next run and never decides
+ * this on its own (IMPROVEMENTS 1.1).
+ */
+export const linkedOnDisk = (a: Pick<AccountView, 'uses' | 'conditions'>) => (a.uses?.length ?? 0) > 0 && !a.conditions.includes('notLinked');
+
+/** One status per account, from what the core found on disk. */
 export function accountStatus(
-  a: Pick<AccountView, 'isMain' | 'include' | 'conditions' | 'isNew'>,
+  a: Pick<AccountView, 'isMain' | 'include' | 'conditions' | 'isNew'> & Partial<Pick<AccountView, 'uses'>>,
   v: VersionState,
 ): AccountStatus {
   // The main's row always says Main, in every state (CLARITY fix 1); the others are not checked when Linkstone can only look.
@@ -24,7 +31,8 @@ export function accountStatus(
   if (v.lookOnly) return 'notChecked';
   if (!v.hasMain) return 'notLinked';
   if (a.conditions.includes('broken')) return 'needsFixing';
-  if (!a.include) return a.isNew ? 'newNotLinked' : 'notLinked';
+  // Switched off but still linked on disk: it is still linked, whatever the preference says.
+  if (!a.include && !linkedOnDisk({ uses: a.uses ?? [], conditions: a.conditions })) return a.isNew ? 'newNotLinked' : 'notLinked';
   if (a.conditions.includes('notLinked')) return a.isNew ? 'newNotLinked' : 'notLinked';
   if (a.conditions.includes('changed')) return 'needsUpdate';
   return 'linked';
@@ -74,6 +82,6 @@ export function versionDot(v: Pick<VersionSummary, 'card' | 'statuses' | 'played
   const sev = Math.max(worstSeverity(v.statuses), toneSeverity[cardTone]);
   if (sev >= 3) return 'bad';
   if (sev >= 2) return 'warn';
-  if (v.card.kind === 'notSetUp' && v.playedAccountCount >= 2) return 'warn';
+  if (v.card.kind === 'notSetUp' && v.playedAccountCount >= 2 && cardTone === 'attention') return 'warn';
   return null;
 }

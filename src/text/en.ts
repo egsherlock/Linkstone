@@ -60,7 +60,7 @@ export const thingLabel: Record<LinkThing, string> = {
 };
 
 export const thingHint: Partial<Record<LinkThing, string>> = {
-  gameSettings: 'Camera, nameplates, chat options',
+  gameSettings: 'Camera, nameplates and other game options', // new wording, owner has not reviewed
   hudLayout: "The game's Edit Mode layout", // new wording, owner has not reviewed
 };
 
@@ -185,7 +185,8 @@ export const t = {
     'Linkstone only changes settings: addon settings, keybinds, macros and HUD layout. Never the game itself or your characters.',
     'It never changes anything while World of Warcraft is running.',
     'Everything it replaces is backed up first.',
-    'Every change can be undone from History.',
+    // Not every change: a change of main is undone by changing it back (IMPROVEMENTS 1.7).
+    'Changes can be undone from History. A change of main is undone by changing it back.', // new wording, owner has not reviewed
   ],
 
   // Review (FLOW 6.5)
@@ -266,10 +267,11 @@ export const t = {
   unlinkedTitle: (n: number) => `Unlinked ${accounts(n)}. Each keeps its own copy now.`, // new wording, owner has not reviewed
   broughtBackTitle: (n: number) => `Brought back ${accounts(n)}.`, // new wording, owner has not reviewed
   nowTrue: (text: string) => `Now ${text}.`, // new wording, owner has not reviewed (DIRECTION ruling 15)
-  tipLogIn: 'Log in once on each account to pick up keybinds and macros.',
+  tipLogIn: 'Log in on each account once, then log out normally, so the game keeps the new keybinds and macros.', // new wording, owner has not reviewed
   tipInStep:
     'Addon settings stay in step by themselves. When you change keybinds, macros or HUD layout on your main, Linkstone offers to update the others.',
-  tipTwoAtOnce: 'Playing two at once? Change addon settings on your main, and close it last.',
+  tipTwoAtOnce:
+    'Playing two at once? The one you close last saves addon settings for all of them. Change settings on your main and close it last.', // new wording, owner has not reviewed
   leftAlone: (n: number) => (n === 1 ? '1 thing was left alone' : `${n} things were left alone`), // CLARITY fix 15
   mainHasNoMacros: "Your main has no saved macros yet, so other accounts' macros were left as they are.",
   mainFileEmpty: (thing: string) => `Your main's ${thing} file is empty, so it wasn't copied.`,
@@ -324,7 +326,8 @@ export const t = {
     history: 'History',
     undo: 'what this undo would bring back',
   },
-  previewOnly: 'This preview can only look. Linking arrives in the next build.',
+  // True in every build, including an old look-only copy after a build with changes ships (IMPROVEMENTS 1.15).
+  previewOnly: 'This copy of Linkstone can only look. It changes nothing.', // new wording, owner has not reviewed
   previewFooter: 'A preview: nothing here changes your game.', // new wording, owner has not reviewed
   stoppedTitle: 'Linkstone stopped before finishing',
   stoppedBody: 'Some changes may have been made. History shows what changed and can undo it. Copy the report for whoever helps you.',
@@ -335,7 +338,8 @@ export const t = {
 
   // ---- round 3 (new wording, owner has not reviewed)
   notBuiltYet: "This isn't in Linkstone yet. Nothing was changed.",
-  mainChangedSince: 'This was done before you changed your main, so it can be undone only after you change the main back.',
+  mainChangedSince: 'This was made under another main. Change the main back to undo it.',
+  mainChangedSinceThen: (main: string) => `This was made when ${main} was your main. Change the main back to ${main} to undo it.`, // new wording, owner has not reviewed
   // A run stopped because the main's settings folder changed under it.
   mainFolderChangedTitle: "Stopped: your main's settings changed",
   mainFolderChangedBody: (main: string, puttingBack: string | null) =>
@@ -387,11 +391,47 @@ export const t = {
   sectionLinked: 'Linked accounts',
   sectionNotLinked: (n: number) => `Not linked (${n})`,
   sectionAccounts: 'Accounts', // not-set-up versions have no main yet; new wording, owner has not reviewed
-  foundLinked: (main: string) => `Linkstone found your accounts already linked to ${main}. It checks them every time it opens.`,
+  // Nothing about checking on every start: it should just be true, never a promise on screen.
+  foundLinked: (main: string) => `Linkstone found your accounts already linked to ${main}.`, // new wording, owner has not reviewed
   railNeeds: (version: string, sentence: string) => `${version}: ${sentence}`,
 
   // Card sentences (FLOW 2.3)
   allLinked: (n: number) => `All ${accounts(n)} linked`,
+  // Only the linked others, never the main (IMPROVEMENTS 1.4).
+  linkedTo: (n: number, main?: string) =>
+    n === 0 ? (main ? `No other accounts linked to ${main}` : 'No accounts linked') : `${accounts(n)} linked${main ? ` to ${main}` : ''}`, // new wording, owner has not reviewed
+  noneLinkedTo: (main?: string) => (main ? `No accounts are linked to ${main}` : 'No accounts are linked'), // new wording, owner has not reviewed
+  updateDoes: (things: string, n: number) => `Copies your main's ${things} to ${accounts(n)}. Backed up first.`, // new wording, owner has not reviewed
+  fixDoes: (n: number) => `Links ${n === 1 ? 'it' : `the ${n} accounts`} to your main again. Backed up first.`, // new wording, owner has not reviewed
+  reviewLinked: "Review what's linked", // new wording, owner has not reviewed
+  historyFor: (version: string) => `History for ${version}`, // new wording, owner has not reviewed
+  unlinkAction: 'Unlink', // new wording, owner has not reviewed
+  unlinkHeading: 'Unlink', // new wording, owner has not reviewed
+  unlinkTitle: (name: string) => `Unlink ${name}?`, // new wording, owner has not reviewed
+  unlinkBody: (name: string, main: string) => `${name} stops following ${main}.`, // new wording, owner has not reviewed
+  keepCopy: 'Keep a copy of what it uses now', // new wording, owner has not reviewed
+  keepCopyHint: (name: string, main: string) => `${name} gets its own folder holding a copy of ${main}'s addon settings as they are today.`, // new wording, owner has not reviewed
+  putBackBefore: 'Put back what it had before linking', // new wording, owner has not reviewed
+  putBackBeforeHint: (date: string) => `Its own addon settings and copied files from ${date}, as they were before Linkstone linked it.`, // new wording, owner has not reviewed
+  noOlderAdopted: 'It was already linked when Linkstone first saw it, so there is no older copy to put back.', // new wording, owner has not reviewed
+  noOlderGone: 'Its backup from before linking is gone, so there is no older copy to put back.', // new wording, owner has not reviewed
+  notEnoughSpaceUnlinkOne: (d: string, need: string, free: string) =>
+    `Keeping a copy needs ${need} free on ${driveWord()} ${d}, and there is ${free}. Free up some space first.`, // new wording, owner has not reviewed
+  unlinkSafety: "Your main isn't changed. This is backed up too, so you can undo it from History.", // new wording, owner has not reviewed
+  unlinkAllPageBody: (version: string) => `Every account linked to your main on ${version} gets its own copy of what it uses now.`, // new wording, owner has not reviewed
+  unlinkAllHistoryHint: "To put one account's old settings back instead, use History.", // new wording, owner has not reviewed
+  unlinkingOneTitle: (name: string) => `Unlinking ${name}`, // new wording, owner has not reviewed
+  unlinkedOne: (name: string) => `Unlinked ${name}. It keeps its own copy now.`, // new wording, owner has not reviewed
+  putBackDone: (name: string, date: string) => `${name} has what it had before ${date}.`, // new wording, owner has not reviewed
+  undoWhere: 'You can undo this from History.',
+  closingHeld: 'Linkstone is finishing a change. It will close when it is done.', // the app agent's sentence (close_guard.rs) // new wording, owner has not reviewed
+  filterAll: 'All',
+  versionNoLongerHere: 'No longer installed', // new wording, owner has not reviewed
+  today: 'Today',
+  yesterday: 'Yesterday', // new wording, owner has not reviewed
+  versionGone: "This version isn't installed any more, so its backups went with its game folder.", // new wording, owner has not reviewed
+  storageTotal: (size: string) => `Backups use ${size}`, // new wording, owner has not reviewed
+  storageSplit: (parts: string) => `${parts}.`, // new wording, owner has not reviewed
   checkedJustNow: 'Checked just now',
   checkedAgo: (ago: string) => `Checked ${ago}`, // new wording, owner has not reviewed
   patchUnlinked: (n: number) => `A game update unlinked ${accounts(n)}`,
@@ -627,8 +667,10 @@ export const t = {
   loginAnother: 'another one',
   loginOlder: 'an older WoW login',
   linkThisAccount: 'Link this account',
-  linkOnHint: "On: uses your main's setup.", // CLARITY fix 12
-  linkOffHint: 'Off: keeps its own settings.', // CLARITY fix 12
+  // For an account that is not linked: the switch is only a wish for the next link (IMPROVEMENTS 1.1).
+  linkOnHint: 'On: Linkstone will offer to link it.', // new wording, owner has not reviewed
+  linkOffHint: 'Off: Linkstone leaves it alone.', // new wording, owner has not reviewed
+  linkedHint: "Linked to your main. Switching this off unlinks it.", // new wording, owner has not reviewed
   lockedHint: 'Another tool looks after this account, so this switch is off.', // new wording, owner has not reviewed
   ownAddonSettings:
     "This account has its own addon settings. Your main's will replace them. Theirs are kept and can be brought back.",
@@ -653,7 +695,8 @@ export const t = {
       case 'changeMain':
         return `Changed main to ${newMain}`;
       case 'unlinkAll':
-        return `Unlinked ${accounts(n)}`;
+        // One account by name: "Unlinked WoW3" (a per-account unlink writes this kind too).
+        return n === 1 && newMain ? `Unlinked ${newMain}` : `Unlinked ${accounts(n)}`;
       case 'backup':
         return 'Backed up everything';
       default:
@@ -690,7 +733,9 @@ export const t = {
 
   // ---------------------------------------------------------------- settings (FLOW 7.5)
   alsoUse: "Also use your main's",
-  alwaysLinked: "Linked accounts always use your main's addon settings, keybinds, macros and HUD layout.", // new wording, owner has not reviewed
+  alwaysLinked: "Linked accounts use your main's addon settings. Keybinds, macros and HUD layout are copied when you link or update.", // new wording, owner has not reviewed
+  copiesHeading: "For every game version, also copy your main's", // new wording, owner has not reviewed
+  copiesHint: 'Used the next time you link or update.', // new wording, owner has not reviewed
   groupHelp: 'Help', // new wording, owner has not reviewed
   mainIs: (name: string) => `Main: ${name}`, // new wording, owner has not reviewed
   changeMain: 'Change main',
@@ -723,7 +768,7 @@ export const t = {
   changeMainTitle: 'Pick a new main', // new wording, owner has not reviewed
   changeMainNow: (main: string) => `Now: ${main}`, // CLARITY fix 17
   changeMainSimple: (name: string) =>
-    `${name} will become your main. Everyone keeps the same addon settings. Keybinds and macros will come from ${name} from now on.`,
+    `${name} will become your main. Every account keeps the addon settings it uses now. From now on, keybinds, macros and HUD layout come from ${name}. Nothing is copied until you update the other accounts.`, // new wording, owner has not reviewed
   changeMainWhich: (name: string) => `${name} has its own addon settings. Which should everyone use?`,
   winnerCurrent: (main: string) => `The ones your accounts use now (from ${main})`, // CLARITY
   winnerOwn: (name: string) => `${name}'s own`,

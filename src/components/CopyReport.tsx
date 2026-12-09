@@ -8,6 +8,8 @@ import { Button, type ButtonVariant } from './Button';
  * "Copy report": the label crossfades to "Copied" for 1.6 s, the button keeps
  * its width, and screen readers hear "Report copied" once (MOTION.md 4).
  */
+const BLANK_LINE = '\n\n';
+
 export function CopyReportButton({
   variant = 'secondary',
   size = 'sm',
@@ -34,8 +36,10 @@ export function CopyReportButton({
       onClick={async () => {
         let ok = true;
         try {
-          const report = await backend.copyReport().catch(() => '');
-          await navigator.clipboard.writeText([report, extra].filter(Boolean).join('\n\n'));
+          // A report that could not be built is a failure, never an empty paste (IMPROVEMENTS 1.13).
+          const report = await backend.copyReport();
+          if (!report.trim()) throw new Error('empty report');
+          await navigator.clipboard.writeText([report, extra].filter(Boolean).join(BLANK_LINE));
         } catch {
           ok = false;
         }

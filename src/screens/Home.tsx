@@ -18,7 +18,9 @@ import { Spinner } from '../components/Spinner';
 import { summaryCard, type CardAction } from '../logic/card';
 import { displayNames, isEmptyAccount } from '../logic/accounts';
 import { groupAccounts } from '../logic/groups';
-import { accountStatus, versionDot, versionState, type Tone } from '../logic/status';
+import { accountStatus, linkedOnDisk, versionDot, versionState, type Tone } from '../logic/status';
+import { UnlinkDialog } from './Unlink';
+import type { Job } from './jobs';
 import { checkedWords } from '../logic/time';
 import { labelOf, railItems } from '../logic/versions';
 import { reasonText, t } from '../text/en';
@@ -28,7 +30,7 @@ import { Details } from './Details';
 export type Section = 'version' | 'history' | 'settings';
 
 /** Card actions that run a change on game files: the look-only build answers them with its note. */
-const CHANGES_GAME = new Set<CardAction>(['repair', 'update', 'linkNew', 'linkRest', 'manage']);
+const CHANGES_GAME = new Set<CardAction>(['repair', 'update', 'manage']);
 
 export interface Banner {
   id: string;
@@ -238,7 +240,16 @@ export function VersionPage({
   openAccount,
   attention = [],
   onDismissAttention,
+  onStart,
+  onHistory,
+  autoUnlink,
 }: {
+  /** Runs an unlink (or the undo behind "put back what it had before linking"). */
+  onStart: (job: Job) => void;
+  /** "History for Retail": the combined History with this version's filter chosen. */
+  onHistory: () => void;
+  /** Dev only: open the unlink dialog on arrival, for one account's id or 'all'. */
+  autoUnlink?: string;
   /** What start-up recovery found that matched nothing. */
   attention?: Attention[];
   onDismissAttention?: () => void;
@@ -255,6 +266,8 @@ export function VersionPage({
   const [open, setOpen] = useState<string | null>(openAccount ?? null);
   const [busy, setBusy] = useState<CardAction | null>(null);
   const [checking, setChecking] = useState(false);
+  // The unlink dialog: one account's id, or 'all'.
+  const [unlinking, setUnlinking] = useState<string | null>(autoUnlink ?? null);
 
   const [readError, setReadError] = useState<UiError | null>(null);
   const [actionError, setActionError] = useState<UiError | null>(null);
@@ -291,7 +304,12 @@ export function VersionPage({
   if (!detail || detail.version.id !== versionId) return <div className="h-[200px]" />;
   const v = detail.version;
   const nameOf = (id: string) => names.get(id) ?? id;
-  const card = summaryCard(v, nameOf, detail.card.kind === 'linked' ? checkedWords(detail.card.checkedAt, now()) : undefined);
+  const linkedOthers = detail.accounts.filter((a) => !a.isMain && linkedOnDisk(a)).length;
+  const card = summaryCard(v, nameOf, detail.card.kind === 'linked' ? checkedWords(detail.card.checkedAt, now()) : undefined, {
+    mainName: detail.main ? nameOf(detail.main) : undefined,
+    // Only when there is a main: the count comes from the rows, so the card can never be rosier than they are.
+    linkedOthers: detail.main ? linkedOthers : undefined,
+  });
   const state = versionState(detail.card, detail.main);
   const statusOf = (a: AccountView) => accountStatus(a, state);
   const opened = detail.accounts.find((a) => a.id === open) ?? null;
@@ -339,7 +357,9 @@ export function VersionPage({
 
   // Three parts (FLOW 7.2), in licence order, never re-sorted by status (DIRECTION ruling 3).
   const main = detail.accounts.filter((a) => a.isMain);
-  const isLinkedPart = (a: AccountView) => !a.isMain && detail.main !== null && a.include && !a.conditions.includes('notLinked');
+  // What is on disk decides the part, never the Link switch alone (IMPROVEMENTS 1.1).
+  const isLinkedPart = (a: AccountView) => !a.isMain && detail.main !== null && (linkedOnDisk(a) || (a.include && !a.conditions.includes('notLinked')));
+  const lookOnlyVersion = detail.card.kind === 'lookOnly';
   const linked = detail.accounts.filter(isLinkedPart);
   const notLinked = detail.accounts.filter((a) => !a.isMain && !isLinkedPart(a));
   const needsUser = notLinked.some((a) => a.isNew || (detail.card.kind === 'accountQuestion' && detail.card.accountId === a.id) || (a.include && detail.main !== null));
@@ -352,6 +372,7 @@ export function VersionPage({
       quietStatus={detail.main === null && statusOf(a) === 'notLinked'}
       active={open === a.id}
       onOpen={() => setOpen(a.id)}
+      onUnlink={!lookOnlyVersion && detail.main && !a.isMain && linkedOnDisk(a) ? () => setUnlinking(a.id) : undefined}
     />
   );
 
@@ -368,6 +389,10 @@ export function VersionPage({
         <div className="rise-in mt-5 flex items-center gap-3 rounded-[var(--radius-card)] border border-line-strong bg-raised px-4 py-2.5 text-[14px]">
           <Info size={16} className="shrink-0 text-ink-2" aria-hidden="true" />
           <span className="min-w-0 flex-1">{t.foundLinked(nameOf(detail.main))}</span>
+          {/* Another tool linked only the addon settings: the review can bring the rest into line (IMPROVEMENTS 1.8). */}
+          <Button size="sm" onClick={() => void act('reviewLinked')}>
+            {t.reviewLinked}
+          </Button>
           <Button
             size="sm"
             variant="quiet"
@@ -415,6 +440,8 @@ export function VersionPage({
                 </p>
               )}
               {card.how && <p className="mt-2 max-w-[64ch] text-[13px] leading-5 text-ink-2">{card.how}</p>}
+              {/* Update and Fix run in one press: say what the press does, and that it is backed up. */}
+              {card.does && !lookOnly && <p className="mt-1 max-w-[64ch] text-[13px] leading-5 text-ink-2">{card.does}</p>}
             </div>
           </div>
           {(card.primary || card.secondary) && (
@@ -486,6 +513,42 @@ export function VersionPage({
         </div>
       )}
 
+      {/* Unlinking lives with the version (the owner's review): quiet, at the bottom, never red. */}
+      {detail.main && linkedOthers > 0 && !lookOnlyVersion && (
+        <section aria-labelledby="unlink-heading" className="mt-10 border-t border-line pt-5">
+          <h2 id="unlink-heading" className="mb-2 text-[13px] font-semibold text-ink-2">
+            {t.unlinkHeading}
+          </h2>
+          <div className="flex items-center gap-4 rounded-[var(--radius-card)] border border-line bg-surface px-4 py-3">
+            <div className="min-w-0 flex-1">
+              <p className="text-[14px] text-ink">{t.unlinkAll}</p>
+              <p className="text-[13px] text-ink-3">{t.unlinkAllHint(labelOf(v))}</p>
+            </div>
+            <Button size="sm" onClick={() => setUnlinking('all')}>
+              {t.unlinkAll}
+            </Button>
+          </div>
+        </section>
+      )}
+
+      <p className="mt-6">
+        <TextButton onClick={onHistory}>{t.historyFor(labelOf(v))}</TextButton>
+      </p>
+
+      {unlinking && (
+        <UnlinkDialog
+          detail={detail}
+          accountId={unlinking === 'all' ? undefined : unlinking}
+          nameOf={nameOf}
+          onClose={() => setUnlinking(null)}
+          onStart={(job) => {
+            setUnlinking(null);
+            setOpen(null);
+            onStart(job);
+          }}
+        />
+      )}
+
       {opened && (
         <Details
           key={opened.id}
@@ -494,6 +557,7 @@ export function VersionPage({
           status={statusOf(opened)}
           detail={detail}
           onAction={(action) => act(action, opened.id)}
+          onUnlink={() => setUnlinking(opened.id)}
           onClose={() => setOpen(null)}
           onChanged={async () => {
             await refreshScan();
@@ -517,6 +581,7 @@ function AccountRow({
   quietStatus,
   active,
   onOpen,
+  onUnlink,
 }: {
   account: AccountView;
   name: string;
@@ -524,24 +589,39 @@ function AccountRow({
   quietStatus?: boolean;
   active: boolean;
   onOpen: () => void;
+  /** A linked account: a quiet "Unlink" where the row's actions live, shown on hover and keyboard focus. */
+  onUnlink?: () => void;
 }) {
   const { now } = useApp();
   const reason = account.reason && (status === 'notLinked' || status === 'needsFixing') ? reasonText[account.reason] : null;
   return (
-    <button
-      type="button"
-      onClick={onOpen}
-      aria-haspopup="dialog"
-      className={`group press flex ${isEmptyAccount(account) && !reason ? 'h-11' : 'h-14'} w-full items-center gap-4 px-4 text-left active:bg-press ${active ? 'bg-hover' : 'bg-surface hover:bg-hover'} ${account.isNew ? 'highlight' : ''}`}
-    >
-      <AccountRowText account={account} name={name} now={now()} />
-      {!(quietStatus && !reason) && (
-        <span className="flex max-w-[45%] shrink-0 justify-end">
-          <StatusLabel status={status} reason={reason} />
-        </span>
+    <div className="group/row relative">
+      <button
+        type="button"
+        onClick={onOpen}
+        aria-haspopup="dialog"
+        className={`group press flex ${isEmptyAccount(account) && !reason ? 'h-11' : 'h-14'} w-full items-center gap-4 px-4 text-left active:bg-press ${active ? 'bg-hover' : 'bg-surface hover:bg-hover'} ${account.isNew ? 'highlight' : ''}`}
+      >
+        <AccountRowText account={account} name={name} now={now()} />
+        {onUnlink && <span className="w-[64px] shrink-0" aria-hidden="true" />}
+        {!(quietStatus && !reason) && (
+          <span className="flex max-w-[45%] shrink-0 justify-end">
+            <StatusLabel status={status} reason={reason} />
+          </span>
+        )}
+        <ChevronRight size={16} className="nudge shrink-0 text-ink-3 group-hover:text-ink-2" aria-hidden="true" />
+      </button>
+      {onUnlink && (
+        <Button
+          size="sm"
+          variant="quiet"
+          aria-label={`${t.unlinkAction} ${name}`}
+          onClick={onUnlink}
+          className="absolute top-1/2 right-[112px] -translate-y-1/2 opacity-0 transition-opacity group-hover/row:opacity-100 focus-visible:opacity-100"
+        >
+          {t.unlinkAction}
+        </Button>
       )}
-      <ChevronRight size={16} className="nudge shrink-0 text-ink-3 group-hover:text-ink-2" aria-hidden="true" />
-    </button>
+    </div>
   );
 }
-

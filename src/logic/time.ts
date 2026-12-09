@@ -80,6 +80,26 @@ export function dayAndTime(iso: string, now: Date): string {
   return `${day}${year}, ${time}`;
 }
 
+/** "8 Dec", or "8 Dec 2025" outside the current year: for "what it had before 8 Dec". */
+export function dayMonth(iso: string, now: Date = new Date()): string {
+  const d = new Date(iso);
+  const year = d.getFullYear() === now.getFullYear() ? '' : ` ${d.getFullYear()}`;
+  return `${d.getDate()} ${d.toLocaleString('en-GB', { month: 'short' })}${year}`;
+}
+
+/** "21:14". */
+export function timeOfDay(iso: string): string {
+  return new Date(iso).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+}
+
+/** History's day headings: "Today", "Yesterday", or "8 Dec" ("8 Dec 2025" in another year). */
+export function dayHeading(iso: string, now: Date): string {
+  const days = calendarDays(new Date(iso), now);
+  if (days === 0) return t.today;
+  if (days === 1) return t.yesterday;
+  return dayMonth(iso, now);
+}
+
 export function formatBytes(bytes: number): string {
   if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
   if (bytes < 1024 ** 3) return `${Math.round(bytes / 1024 ** 2)} MB`;

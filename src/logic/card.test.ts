@@ -7,7 +7,7 @@ const view = (card: VersionCard) => cardView(card, ctx);
 
 describe('version card (FLOW 2.3): one sentence, at most one main button', () => {
   it.each<[VersionCard, string, string | undefined, string | undefined]>([
-    [{ kind: 'linked', count: 4, checkedAt: '' }, 'All 4 accounts linked', undefined, undefined],
+    [{ kind: 'linked', count: 4, checkedAt: '' }, '3 accounts linked', undefined, undefined],
     [{ kind: 'patchUnlinked', count: 1, accountIds: ['a3'] }, 'A game update unlinked 1 account', 'Fix now', undefined],
     [{ kind: 'smallFix', count: 1, accountIds: ['a3'] }, '1 link needs a small fix', 'Fix now', undefined],
     [{ kind: 'mainChanged', things: ['keybinds'], count: 3 }, "Your main's keybinds changed", 'Update 3 accounts', undefined],
@@ -46,5 +46,16 @@ describe('version card (FLOW 2.3): one sentence, at most one main button', () =>
     const v = view({ kind: 'lookOnly', reason, accountIds: ['a1', 'a3'], linkstoneVersion: '0.4.0' });
     expect(Boolean(v.primary || v.secondary || v.how || reason === 'newerHistory'), reason).toBe(true);
     expect(v.tone).not.toBe('linked');
+  });
+});
+
+describe('review fixes', () => {
+  it('counts only the linked others, by the main\'s name', () => {
+    const v = cardView({ kind: 'linked', count: 6, checkedAt: '' }, { ...ctx, mainName: 'WoW1', linkedOthers: 4 });
+    expect(v.sentence).toBe('4 accounts linked to WoW1');
+  });
+  it('keeps a test version or one put off calm: no amber', () => {
+    expect(cardView({ kind: 'notSetUp' }, { ...ctx, quiet: true }).tone).toBe('idle');
+    expect(cardView({ kind: 'notSetUp' }, ctx).tone).toBe('attention');
   });
 });

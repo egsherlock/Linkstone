@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type ReactNode } from 'react';
 import { animate } from 'motion/react';
-import { BellRing, Gamepad2, Repeat2, Users } from 'lucide-react';
+import { BellRing, Gamepad2, Info, Repeat2, Users } from 'lucide-react';
 import type { AccountView, ApplyResult, FinishNote, ProgressEvent, UiError, VersionDetail } from '../api/types';
 import { useApp } from '../state/app';
 import { Footer, FooterNote, FocusedLayout, VersionEyebrow } from '../components/Layout';
@@ -12,6 +12,7 @@ import { RowGlyph } from '../components/RowGlyph';
 import { CopyReportButton } from '../components/CopyReport';
 import { AccountCard } from '../components/Account';
 import { AttentionNotice } from '../components/AttentionNotice';
+import { UPDATE_NOTICE_BUILT } from '../logic/features';
 import { losesLine } from '../logic/loses';
 import { initialProgress, nothingStarted, progressReducer } from '../logic/progress';
 import { present, type Phase } from '../logic/presenter';
@@ -20,6 +21,7 @@ import { errorText, needsReport } from '../logic/errors';
 import { actionOutcome, errorReport, toUiError } from '../logic/failure';
 import { labelOf } from '../logic/versions';
 import { joinList, reasonText, t, thingName } from '../text/en';
+import { dayMonth } from '../logic/time';
 import { Modal } from '../components/Dialog';
 import { UndoConfirmBody } from './UndoConfirm';
 import { jobAccounts, type Job } from './jobs';
@@ -42,8 +44,8 @@ function noteText(note: FinishNote, nameOf: (id: string) => string): string {
 
 /** Words for a row's presented phase, by kind of run (FLOW 2.3 progress steps). */
 function stepWord(phase: Phase, kind: Job['kind']): string {
-  const busy = kind === 'update' ? t.step.updating : kind === 'repair' ? t.step.fixing : kind === 'undo' ? t.step.bringingBack : kind === 'unlinkAll' ? t.step.unlinking : t.step.linking;
-  const done = kind === 'update' ? t.step.updated : kind === 'repair' ? t.step.fixed : kind === 'undo' ? t.step.broughtBack : kind === 'unlinkAll' ? t.step.unlinked : t.step.linked;
+  const busy = kind === 'update' ? t.step.updating : kind === 'repair' ? t.step.fixing : kind === 'undo' ? t.step.bringingBack : kind === 'unlinkAll' || kind === 'unlink' ? t.step.unlinking : t.step.linking;
+  const done = kind === 'update' ? t.step.updated : kind === 'repair' ? t.step.fixed : kind === 'undo' ? t.step.broughtBack : kind === 'unlinkAll' || kind === 'unlink' ? t.step.unlinked : t.step.linked;
   switch (phase) {
     case 'waiting':
       return t.step.waiting;
@@ -107,9 +109,12 @@ export function Working({
   const [historyId, setHistoryId] = useState<string | null>(null);
   const [confirmUndo, setConfirmUndo] = useState(false);
   const [resumed, setResumed] = useState<number | null>(null);
-  const [offer, setOffer] = useState<'show' | 'on' | 'hidden'>(() => (job.kind === 'link' && !settings.updateNoticeOffered ? 'show' : 'hidden'));
+  const [offer, setOffer] = useState<'show' | 'on' | 'hidden'>(() => (UPDATE_NOTICE_BUILT && job.kind === 'link' && !settings.updateNoticeOffered ? 'show' : 'hidden'));
   const [offerError, setOfferError] = useState<UiError | null>(null);
   const started = useRef(false);
+  // The user tried to close while this runs: the close is held and the app closes by itself when done.
+  const [closeHeld, setCloseHeld] = useState(false);
+  useEffect(() => backend.onCloseHeld(() => setCloseHeld(true)), [backend]);
   const planIdRef = useRef(job.kind === 'undo' ? job.historyId : job.plan.planId);
   const rowRefs = useRef<Record<string, HTMLLIElement | null>>({});
   const lastUserScroll = useRef(0);
@@ -127,7 +132,10 @@ export function Working({
       let res: ApplyResult;
       try {
         if (job.kind === 'undo') {
-          res = await backend.undo({ historyId: job.historyId, acceptPartial: job.acceptPartial }, onProgress);
+          res = await backend.undo(
+            job.accounts?.length ? { historyId: job.historyId, acceptPartial: job.acceptPartial, accounts: job.accounts } : { historyId: job.historyId, acceptPartial: job.acceptPartial },
+            onProgress,
+          );
         } else {
           let plan = job.plan;
           if (only) plan = await backend.buildPlan({ ...job.req, include: only });
@@ -234,7 +242,7 @@ export function Working({
   });
   const waiting = !finished && !refused && progress.blocked !== null;
   const canCancel = waiting && nothingStarted(progress);
-  const celebrate = finished && !anyFailed && !stoppedEarly && job.kind !== 'undo' && job.kind !== 'unlinkAll';
+  const celebrate = finished && !anyFailed && !stoppedEarly && job.kind !== 'undo' && job.kind !== 'unlinkAll' && job.kind !== 'unlink';
 
   // Keep the active row in view, unless the user scrolled in the last 3 s.
   useEffect(() => {
@@ -251,7 +259,9 @@ export function Working({
         ? t.fixingTitle(total)
         : job.kind === 'undo'
           ? t.bringingBackTitle(total)
-          : job.kind === 'unlinkAll'
+          : job.kind === 'unlink' && total === 1
+            ? t.unlinkingOneTitle(nameOf(ids[0]))
+            : job.kind === 'unlinkAll' || job.kind === 'unlink'
             ? t.unlinkingTitle(total)
             : job.kind === 'changeMain'
               ? t.changingMainTitle
@@ -265,14 +275,16 @@ export function Working({
     else if (job.kind === 'link') headline = t.linkedTitle(doneCount, mainName);
     else if (job.kind === 'repair') headline = t.fixedTitle(doneCount);
     else if (job.kind === 'update') headline = t.updatedTitle(doneCount);
+    else if (job.kind === 'undo' && job.putBack && ids.length === 1) headline = t.putBackDone(nameOf(ids[0]), dayMonth(job.putBack.when, now()));
     else if (job.kind === 'undo') headline = t.broughtBackTitle(doneCount);
-    else if (job.kind === 'unlinkAll') headline = t.unlinkedTitle(doneCount);
+    else if (job.kind === 'unlink' && doneCount === 1) headline = t.unlinkedOne(nameOf(ids[0]));
+    else if (job.kind === 'unlinkAll' || job.kind === 'unlink') headline = t.unlinkedTitle(doneCount);
     else if (job.kind === 'changeMain' && job.req.newMain) headline = t.mainChangedDone(nameOf(job.req.newMain));
   }
 
   // DIRECTION ruling 15: one sentence after an undo saying what is now true.
   const nowTrue = useMemo(() => {
-    if (job.kind !== 'undo' || !after) return null;
+    if (job.kind !== 'undo' || !after || job.putBack) return null;
     const own = job.accountIds.filter((id) => {
       const a = after.accounts.find((x) => x.id === id);
       return a && !(a.uses.length && a.include);
@@ -456,6 +468,10 @@ export function Working({
               </h1>
             </div>
             {nowTrue && <p className="rise-in mt-2 text-[15px] text-ink-2">{nowTrue}</p>}
+            {/* Unlinking and putting back are backed up too: say where to undo them (the owner's question). */}
+            {finished && !anyFailed && !stoppedEarly && (job.kind === 'unlink' || job.kind === 'unlinkAll' || (job.kind === 'undo' && job.putBack)) && (
+              <p className="rise-in mt-2 text-[15px] text-ink-2">{t.undoWhere}</p>
+            )}
             {finished && stoppedEarly && (
               <p className="rise-in mt-2 max-w-[62ch] text-[15px] leading-relaxed text-ink-2">{t.mainFolderChangedBody(mainName || t.yourMain, putBackName)}</p>
             )}
@@ -463,6 +479,12 @@ export function Working({
               <AttentionNotice afterRun className="mt-4" items={result.attention} nameOf={(id) => names.get(id) ?? ''} />
             )}
 
+            {closeHeld && (
+              <div role="status" className="rise-in mt-4 flex items-center gap-3 rounded-[var(--radius-card)] border border-line-strong bg-raised px-4 py-2.5 text-[14px] text-ink">
+                <Info size={16} className="shrink-0 text-ink-2" aria-hidden="true" />
+                <span>{t.closingHeld}</span>
+              </div>
+            )}
             {(waiting || resumed !== null) && !finished && (
               <div role="status" className="rise-in mt-4 flex items-start gap-3 rounded-[var(--radius-card)] border border-warn/35 bg-warn/[0.07] px-4 py-3 text-[14px] text-ink">
                 <span aria-hidden="true" className={`mt-[7px] h-1.5 w-1.5 shrink-0 rounded-full ${waiting ? 'breathe bg-warn' : 'bg-ok'}`} />

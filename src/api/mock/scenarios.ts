@@ -87,6 +87,8 @@ export interface MockHistorySeed {
   newMain?: string;
   adopted?: string[];
   movedBackDaysAgo?: number;
+  /** The main when this entry was made (for an undo across a change of main). */
+  mainThen?: string;
 }
 
 export interface ScenarioData {
@@ -732,12 +734,43 @@ export const scenarios = {
         ]),
       ],
     }),
+  // After "Unlink all": every other account switched off and none linked, while the core's card may still say `linked`.
+  allUnlinked: () =>
+    base({
+      versions: [
+        retail([main(R1), off(R2, 'turnedOff'), off(R3, 'turnedOff'), off(R4, 'turnedOff'), off(R5, 'turnedOff')]),
+        forever(),
+      ],
+    }),
+  unlinkAdopted: () =>
+    base({
+      versions: [retail(retail5()), forever()],
+      history: [
+        { versionId: 'wow', daysAgo: 30, kind: 'link', accountIds: [id(R2), id(R3), id(R4), id(R5)], bytes: 300 * MB, adopted: [id(R3)] },
+      ],
+    }),
+  historyThree: () =>
+    base({
+      versions: [
+        retail(retail5()),
+        version('wowf', 'wowf', [main(F1), linked(F2, { nickname: 'Healer' }), linked(F3)], { mainId: id(F1) }),
+        version('wow_classic_era', 'wow_classic_era', [main(C1), linked(C2)], { mainId: id(C1) }),
+      ],
+      history: [
+        { versionId: 'wow', daysAgo: 0, kind: 'update', accountIds: [id(R2), id(R3)], things: ['keybinds'], bytes: 2 * MB },
+        { versionId: 'wowf', daysAgo: 0, kind: 'link', accountIds: [id(F2), id(F3)], bytes: 120 * MB },
+        { versionId: 'wow_classic_era', daysAgo: 1, kind: 'link', accountIds: [id(C2)], bytes: 60 * MB },
+        { versionId: 'wow', daysAgo: 6, kind: 'link', accountIds: [id(R2), id(R3), id(R4), id(R5)], bytes: 312 * MB },
+        // A test realm that has since been uninstalled: its backups went with its folder.
+        { versionId: 'wowt', daysAgo: 40, kind: 'link', accountIds: [id(R2)], bytes: 90 * MB, backup: { kind: 'missing' } },
+      ],
+    }),
   undoAcrossMain: () =>
     base({
       versions: [retail(retail5()), forever()],
       history: [
         { versionId: 'wow', daysAgo: 3, kind: 'changeMain', accountIds: [id(R1)], newMain: id(R1), bytes: 40 * MB },
-        { versionId: 'wow', daysAgo: 20, kind: 'link', accountIds: [id(R2), id(R3)], bytes: 300 * MB, adopted: [id(R3)] },
+        { versionId: 'wow', daysAgo: 20, kind: 'link', accountIds: [id(R2), id(R3)], bytes: 300 * MB, adopted: [id(R3)], mainThen: id(R4) },
         { versionId: 'wow', daysAgo: 45, kind: 'repair', accountIds: [id(R4)], bytes: 90 * MB, backup: { kind: 'missing' }, movedBackDaysAgo: 30 },
       ],
       storedBytes: Math.round(1.9 * 1024 ** 3),
@@ -847,7 +880,7 @@ export const scenarioGroups: { title: string; names: ScenarioName[] }[] = [
       'manyAccountsRun', 'planChanged', 'busyRefused', 'refusedUnknown', 'mainFolderChanged', 'runAttention', 'recoveryAttention', 'reviewMoreNotes',
     ],
   },
-  { title: 'Change main and History', names: ['changeMain', 'changeMainMissing', 'backupMissing', 'undoAcrossMain'] },
+  { title: 'Change main and History', names: ['changeMain', 'changeMainMissing', 'backupMissing', 'undoAcrossMain', 'historyThree', 'unlinkAdopted', 'allUnlinked'] },
   { title: 'App notices', names: ['interrupted', 'interruptedFirstRun', 'interruptedGameOpen', 'preferencesReadOnly', 'runFromZip', 'macPreview'] },
   {
     title: 'Look only',

@@ -1,6 +1,6 @@
-import type { BuildPlanRequest } from '../bindings/BuildPlanRequest';
 import type {
   AccountId,
+  BuildPlanRequest,
   AppInfo,
   ApplyResult,
   Blocker,
@@ -22,7 +22,7 @@ import type {
 
 export type OnProgress = (event: ProgressEvent) => void;
 
-/** `build_plan`'s request, generated from the Rust type like every shape in ./types. */
+/** `build_plan`'s request (./types: the generated shape with the `unlink` plan kind added). */
 export type { BuildPlanRequest };
 
 /** One method per Rust command. Names and shapes: src/api/CONTRACT.md. */
@@ -43,8 +43,9 @@ export interface Backend {
   /** Cancel a run that is still waiting for the game, before any account changed. */
   cancelWaiting(req: { planId: PlanId }): Promise<void>;
   history(req: { versionId?: VersionId }): Promise<HistoryResult>;
-  previewUndo(req: { historyId: HistoryId }): Promise<UndoPreview>;
-  undo(req: { historyId: HistoryId; acceptPartial: boolean }, onProgress: OnProgress): Promise<ApplyResult>;
+  /** `accounts`: bring back only these accounts from that entry; absent means all. */
+  previewUndo(req: { historyId: HistoryId; accounts?: AccountId[] }): Promise<UndoPreview>;
+  undo(req: { historyId: HistoryId; acceptPartial: boolean; accounts?: AccountId[] }, onProgress: OnProgress): Promise<ApplyResult>;
   backupEverything(req: { versionId: VersionId }, onProgress: OnProgress): Promise<{ path?: string; bytes: number }>;
   getSettings(): Promise<Settings>;
   setSettings(settings: Settings): Promise<Settings>;
@@ -62,6 +63,11 @@ export interface Backend {
   dismissQuestion(req: { versionId: VersionId }): Promise<void>;
   /** "Got it" on the one-time "found your accounts already linked" note. */
   dismissFoundLinked(req: { versionId: VersionId }): Promise<void>;
+  /**
+   * The window event `linkstone://close-held` (CONTRACT "Events"): a close was held because a
+   * change is running; the app closes by itself when it ends. Returns the unsubscribe.
+   */
+  onCloseHeld(listener: (payload: { closesWhenDone: boolean }) => void): () => void;
 }
 
 /** True inside the Tauri window, false in a normal browser. */

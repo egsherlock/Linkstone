@@ -31,6 +31,14 @@ export type { StatusReason } from '../bindings/StatusReason';
 export type { LoginGroup } from '../bindings/LoginGroup';
 export type { AccountNote } from '../bindings/AccountNote';
 export type { AccountView } from '../bindings/AccountView';
+export type { BeforeLinking } from '../bindings/BeforeLinking';
+export type { VersionDetail } from '../bindings/VersionDetail';
+export type { PlanKind } from '../bindings/PlanKind';
+export type { Plan } from '../bindings/Plan';
+export type { BuildPlanRequest } from '../bindings/BuildPlanRequest';
+export type { HistoryResult } from '../bindings/HistoryResult';
+export type { VersionBytes } from '../bindings/VersionBytes';
+export type { NotUndoable } from '../bindings/NotUndoable';
 
 // ---------------------------------------------------------------- versions
 export type { LookOnlyReason } from '../bindings/LookOnlyReason';
@@ -40,16 +48,13 @@ export type { FirstRunState } from '../bindings/FirstRunState';
 export type { ClassicExpansion } from '../bindings/ClassicExpansion';
 export type { VersionSummary } from '../bindings/VersionSummary';
 export type { ScanResult } from '../bindings/ScanResult';
-export type { VersionDetail } from '../bindings/VersionDetail';
 export type { MainProposal } from '../bindings/MainProposal';
 
 // ---------------------------------------------------------------- plans, progress and results
-export type { PlanKind } from '../bindings/PlanKind';
 export type { PlanNote } from '../bindings/PlanNote';
 export type { AccountPlan } from '../bindings/AccountPlan';
 export type { PlanQuestion } from '../bindings/PlanQuestion';
 export type { Blocker } from '../bindings/Blocker';
-export type { Plan } from '../bindings/Plan';
 export type { ErrorCode } from '../bindings/ErrorCode';
 export type { UiError } from '../bindings/UiError';
 export type { AccountStep } from '../bindings/AccountStep';
@@ -61,7 +66,6 @@ export type { ApplyResult } from '../bindings/ApplyResult';
 export type { HistoryKind } from '../bindings/HistoryKind';
 export type { BackupState } from '../bindings/BackupState';
 export type { HistoryEntry } from '../bindings/HistoryEntry';
-export type { HistoryResult } from '../bindings/HistoryResult';
 export type { MovedBack } from '../bindings/MovedBack';
 export type { AccountNow } from '../bindings/AccountNow';
 export type { UndoPreview } from '../bindings/UndoPreview';

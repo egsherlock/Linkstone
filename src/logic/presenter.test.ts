@@ -165,3 +165,12 @@ describe('progress events as the core sends them', () => {
     expect(s.wasBlocked).toBe(true);
   });
 });
+
+describe('status comes from the disk', () => {
+  it('reads a linked account as Linked even when its Link switch is off', async () => {
+    const { accountStatus } = await import('./status');
+    const s = accountStatus({ isMain: false, include: false, conditions: [], isNew: false, uses: ['addonSettings'] }, { lookOnly: false, hasMain: true });
+    expect(s).toBe('linked');
+    expect(accountStatus({ isMain: false, include: false, conditions: [], isNew: false, uses: [] }, { lookOnly: false, hasMain: true })).toBe('notLinked');
+  });
+});

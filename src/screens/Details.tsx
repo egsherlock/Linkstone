@@ -11,6 +11,7 @@ import { StatusLabel } from '../components/Status';
 import { Expander } from '../components/Expander';
 import { characterGroups, SEARCH_FROM, titleParts, type CharacterGroup } from '../logic/accounts';
 import { thingOrder } from '../logic/loses';
+import { linkedOnDisk } from '../logic/status';
 import { playedWords } from '../logic/time';
 import type { CardAction } from '../logic/card';
 import { reasonText, t, thingLabel } from '../text/en';
@@ -26,9 +27,12 @@ export function Details({
   status,
   detail,
   onAction,
+  onUnlink,
   onClose,
   onChanged,
 }: {
+  /** Switching a linked account off unlinks it, through the unlink dialog (IMPROVEMENTS 1.1). */
+  onUnlink: () => void;
   account: AccountView;
   name: string;
   status: AccountStatus;
@@ -81,6 +85,7 @@ export function Details({
   if (account.notes.includes('copiesKeepChangingBack')) notes.push(`${t.copiesKeepChangingBack(name)} ${t.copiesKeepChangingBackHow(name)}`);
 
   const fix = status === 'needsFixing' && !lookOnly;
+  const linked = !account.isMain && linkedOnDisk(account);
   const run = async (action: CardAction) => {
     setBusy(true);
     try {
@@ -129,15 +134,23 @@ export function Details({
     <div>
       {prefError && <ActionNotice plain className="mb-3" error={prefError} onDismiss={() => setPrefError(null)} />}
     <div className="flex items-center justify-end gap-4">
-      <p className="min-w-0 flex-1 text-[13px] leading-snug text-ink-3">{locked ? t.lockedHint : account.include ? t.linkOnHint : t.linkOffHint}</p>
+      <p className="min-w-0 flex-1 text-[13px] leading-snug text-ink-3">
+        {locked ? t.lockedHint : linked ? t.linkedHint : account.include ? t.linkOnHint : t.linkOffHint}
+      </p>
       <label className={`flex shrink-0 items-center gap-3 text-[14px] ${locked || lookOnly ? 'text-ink-3' : 'cursor-pointer text-ink'}`}>
         {t.linkThisAccount}
         <Switch
           hideLabel
           label={t.linkThisAccount}
-          checked={account.include}
+          checked={linked || account.include}
           disabled={locked || lookOnly}
           onChange={async (on) => {
+            // Linked on disk: never just a preference. Off opens the unlink dialog; the switch
+            // and the row change only when that run has finished.
+            if (linked && !on) {
+              onUnlink();
+              return;
+            }
             setPrefError(null);
             try {
               await backend.setAccountPrefs({ versionId: detail.version.id, accountId: account.id, include: on });

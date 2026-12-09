@@ -2,6 +2,7 @@
 // and shapes are those of src/api/CONTRACT.md (Tauri maps camelCase keys to the Rust
 // arguments' snake_case). A rejected call rejects with the command's UiError.
 import { Channel, invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
 import type { CommandName } from '../bindings/commands';
 import type { Backend, OnProgress } from './backend';
 import type { ProgressEvent } from './types';
@@ -32,8 +33,10 @@ export class TauriBackend implements Backend {
   applyPlan: Backend['applyPlan'] = (req, onProgress) => call('apply_plan', { ...req, onProgress: channel(onProgress) });
   cancelWaiting: Backend['cancelWaiting'] = (req) => call('cancel_waiting', req);
   history: Backend['history'] = (req) => call('history', req);
-  previewUndo: Backend['previewUndo'] = (req) => call('preview_undo', req);
-  undo: Backend['undo'] = (req, onProgress) => call('undo', { ...req, onProgress: channel(onProgress) });
+  // `accounts` travels only when set: absent means every account of the entry.
+  previewUndo: Backend['previewUndo'] = ({ accounts, ...rest }) => call('preview_undo', accounts?.length ? { ...rest, accounts } : rest);
+  undo: Backend['undo'] = ({ accounts, ...rest }, onProgress) =>
+    call('undo', { ...(accounts?.length ? { ...rest, accounts } : rest), onProgress: channel(onProgress) });
   backupEverything: Backend['backupEverything'] = (req, onProgress) =>
     call('backup_everything', { ...req, onProgress: channel(onProgress) });
   getSettings: Backend['getSettings'] = () => call('get_settings');
@@ -50,4 +53,16 @@ export class TauriBackend implements Backend {
   setUpdateNotice: Backend['setUpdateNotice'] = (req) => call('set_update_notice', req);
   dismissQuestion: Backend['dismissQuestion'] = (req) => call('dismiss_question', req);
   dismissFoundLinked: Backend['dismissFoundLinked'] = (req) => call('dismiss_found_linked', req);
+  onCloseHeld: Backend['onCloseHeld'] = (listener) => {
+    let off: (() => void) | null = null;
+    let gone = false;
+    void listen<{ closesWhenDone: boolean }>('linkstone://close-held', (e) => listener(e.payload)).then((un) => {
+      if (gone) un();
+      else off = un;
+    });
+    return () => {
+      gone = true;
+      off?.();
+    };
+  };
 }

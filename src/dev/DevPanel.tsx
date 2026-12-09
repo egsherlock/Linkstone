@@ -8,7 +8,7 @@ import { scenarioFromUrl, scenarioGroups } from '../api/mock/scenarios';
 const failCommands = ['', 'scan', 'versionDetail', 'listCharacters', 'history', 'buildPlan', 'applyPlan', 'undo', 'backupEverything', 'setSettings', 'setAccountPrefs', 'previewUndo'];
 const failCodes = ['notAvailableYet', 'unknown', 'fileInUse', 'accessDenied', 'ransomwareProtection', 'notEnoughSpace', 'gameRunning', 'otherWindow', 'busy'];
 
-const screens = ['', 'pick', 'review', 'change', 'working', 'details', 'history', 'undo', 'settings', 'unlinkAll', 'safe', 'changeMain', 'changeMainConfirm', 'icons'];
+const screens = ['', 'pick', 'review', 'change', 'working', 'details', 'history', 'undo', 'settings', 'unlinkAll', 'unlink', 'safe', 'changeMain', 'changeMainConfirm', 'icons'];
 
 export function DevPanel() {
   const params = new URLSearchParams(window.location.search);
@@ -65,6 +65,13 @@ export function DevPanel() {
                 ))}
               </select>
             </label>
+            <button
+              type="button"
+              className="mb-2 rounded border border-line-strong px-2 py-0.5 text-ink-2 hover:text-ink"
+              onClick={() => (window as unknown as { __linkstoneMock?: { fireCloseHeld: () => void } }).__linkstoneMock?.fireCloseHeld()}
+            >
+              Close while running
+            </button>
             {scenarioGroups.map((g) => (
               <div key={g.title} className="mb-2">
                 <div className="mb-1 font-semibold text-ink-3">{g.title}</div>

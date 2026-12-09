@@ -18,7 +18,13 @@ export function UndoConfirmBody({
   backup = { kind: 'ok' },
   entry,
   onMainChangedSince,
+  accounts,
+  at,
 }: {
+  /** Bring back only these accounts from the entry (unlink: "put back what it had before linking"). */
+  accounts?: string[];
+  /** The entry's time, when the caller has no entry at hand. */
+  at?: string;
   /** The core refused: this was done before a later change of main. The caller says so calmly. */
   onMainChangedSince?: () => void;
   historyId: string;
@@ -34,7 +40,7 @@ export function UndoConfirmBody({
 
   useEffect(() => {
     let live = true;
-    Promise.all([backend.previewUndo({ historyId }), backend.versionDetail({ versionId })]).then(
+    Promise.all([backend.previewUndo(accounts?.length ? { historyId, accounts } : { historyId }), backend.versionDetail({ versionId })]).then(
       ([p, d]) => {
         if (!live) return;
         setPreview(p);
@@ -70,7 +76,7 @@ export function UndoConfirmBody({
   if (!preview || !detail) return <div className="h-[96px]" />;
   const names = displayNames(detail.accounts);
   const nameOf = (id: string) => names.get(id) ?? id;
-  const when = entry ? dayAndTime(entry.when, now()) : '';
+  const when = entry ? dayAndTime(entry.when, now()) : at ? dayAndTime(at, now()) : '';
   const comes = preview.comesBack.map(nameOf);
 
   return (

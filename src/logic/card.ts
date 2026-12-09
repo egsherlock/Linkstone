@@ -1,5 +1,5 @@
 import type { AccountId, LookOnlyReason, VersionCard, VersionSummary } from '../api/types';
-import { labelOf } from './versions';
+import { isTestVersion, labelOf } from './versions';
 import { joinList, t } from '../text/en';
 import { thingsText } from './loses';
 import type { Tone } from './status';
@@ -16,7 +16,9 @@ export type CardAction =
   | 'checkAgain'
   | 'changeMain'
   | 'history'
-  | 'showFolder';
+  | 'showFolder'
+  | 'reviewLinked'
+  | 'linkAll';
 
 export interface CardButton {
   label: string;
@@ -39,6 +41,8 @@ export interface CardView {
   secondary?: CardButton;
   /** "Check again" sits beside the checked time, not with the buttons. */
   checkAgain?: boolean;
+  /** What one press of the main button will do, when it runs without a review (IMPROVEMENTS 1.2). */
+  does?: string;
 }
 
 export interface CardContext {
@@ -48,6 +52,11 @@ export interface CardContext {
   /** "Checked just now", worked out by the caller from the card's time. */
   checked?: string;
   playedAccountCount: number;
+  /** The main's display name and how many other accounts are linked to it, for "4 accounts linked to WoW1". */
+  mainName?: string;
+  linkedOthers?: number;
+  /** A test version, or one put off with "Do this later": "not linked yet" is not something to act on. */
+  quiet?: boolean;
 }
 
 const lookOnlyTone: Record<LookOnlyReason, Tone> = {
@@ -103,13 +112,24 @@ export function recoveryStep(card: VersionCard): string | undefined {
 export function cardView(card: VersionCard, ctx: CardContext): CardView {
   switch (card.kind) {
     case 'linked':
-      return { tone: 'linked', sentence: t.allLinked(card.count), meta: ctx.checked ?? t.checkedJustNow, checkAgain: true };
+      // After "Unlink all" the core may still say `linked` with no other account linked: the card
+      // is never rosier than its rows, so it says plainly that none is, and offers to link them.
+      if (ctx.linkedOthers === 0)
+        return { tone: 'idle', sentence: t.noneLinkedTo(ctx.mainName), primary: { label: t.linkAccounts, action: 'linkAll' } };
+      // Only the linked others count, never the main (IMPROVEMENTS 1.4).
+      return {
+        tone: 'linked',
+        sentence: t.linkedTo(ctx.linkedOthers ?? Math.max(0, card.count - 1), ctx.mainName),
+        meta: ctx.checked ?? t.checkedJustNow,
+        checkAgain: true,
+      };
     case 'patchUnlinked': {
       const names = card.accountIds.map(ctx.nameOf);
       return {
         tone: 'problem',
         sentence: t.patchUnlinked(card.count),
         meta: names.length ? t.stakeUnlinked(joinList(names), names.length > 1) : undefined,
+        does: t.fixDoes(card.count),
         primary: { label: t.fixNow, action: 'repair' },
       };
     }
@@ -119,11 +139,17 @@ export function cardView(card: VersionCard, ctx: CardContext): CardView {
         tone: 'problem',
         sentence: t.smallFix(card.count),
         meta: names.length ? t.smallFixStake(joinList(names)) : undefined,
+        does: t.fixDoes(card.count),
         primary: { label: t.fixNow, action: 'repair' },
       };
     }
     case 'mainChanged':
-      return { tone: 'attention', sentence: t.mainChanged(thingsText(card.things)), primary: { label: t.updateN(card.count), action: 'update' } };
+      return {
+        tone: 'attention',
+        sentence: t.mainChanged(thingsText(card.things)),
+        does: t.updateDoes(thingsText(card.things), card.count),
+        primary: { label: t.updateN(card.count), action: 'update' },
+      };
     case 'newAccount':
       return {
         tone: 'attention',
@@ -135,7 +161,8 @@ export function cardView(card: VersionCard, ctx: CardContext): CardView {
       return { tone: 'attention', sentence: t.someNotLinked(card.count), primary: { label: t.linkN(card.count), action: 'linkRest' } };
     case 'notSetUp':
       return {
-        tone: ctx.playedAccountCount >= 2 ? 'attention' : 'idle',
+        // Amber only when the user should act: not for a test version or one put off (IMPROVEMENTS 1.11).
+        tone: ctx.playedAccountCount >= 2 && !ctx.quiet ? 'attention' : 'idle',
         sentence: t.notLinkedYet,
         primary: { label: t.linkAccounts, action: 'pickMain' },
       };
@@ -191,6 +218,18 @@ export function cardView(card: VersionCard, ctx: CardContext): CardView {
 }
 
 /** The card view for a summary, with the context only the summary can give. */
-export function summaryCard(v: VersionSummary, nameOf: (id: string) => string = (id) => id, checked?: string): CardView {
-  return cardView(v.card, { versionLabel: labelOf(v), nameOf, checked, playedAccountCount: v.playedAccountCount });
+export function summaryCard(
+  v: VersionSummary,
+  nameOf: (id: string) => string = (id) => id,
+  checked?: string,
+  extra: Pick<CardContext, 'mainName' | 'linkedOthers'> = {},
+): CardView {
+  return cardView(v.card, {
+    versionLabel: labelOf(v),
+    nameOf,
+    checked,
+    playedAccountCount: v.playedAccountCount,
+    quiet: isTestVersion(v.code) || v.firstRunState === 'putOff',
+    ...extra,
+  });
 }

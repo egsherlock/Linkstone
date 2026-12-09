@@ -1,21 +1,19 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { FolderPlus, ShieldCheck, Unlink, UserRoundCog } from 'lucide-react';
-import type { Plan, UiError, VersionDetail, VersionSummary } from '../api/types';
+import { FolderPlus, ShieldCheck, UserRoundCog } from 'lucide-react';
+import type { UiError, VersionDetail, VersionSummary } from '../api/types';
 import { ActionNotice } from '../components/Failure';
 import { VersionIcon } from '../components/VersionIcon';
 import { errorReport, toUiError } from '../logic/failure';
+import { UPDATE_NOTICE_BUILT } from '../logic/features';
 import { useApp } from '../state/app';
 import { Button } from '../components/Button';
 import { Switch } from '../components/Switch';
-import { Modal } from '../components/Dialog';
 import { CopyReportButton } from '../components/CopyReport';
 import { SafePanel } from '../components/SafePanel';
 import { InlineNote } from '../components/Notice';
 import { displayNames } from '../logic/accounts';
-import { formatBytes } from '../logic/time';
 import { labelOf } from '../logic/versions';
 import { t, thingHint, thingLabel } from '../text/en';
-import type { Job } from './jobs';
 
 function Group({ title, children, id, className = '' }: { title: string; children: ReactNode; id: string; className?: string }) {
   return (
@@ -45,39 +43,30 @@ function ActionRow({ label, hint, action }: { label: ReactNode; hint?: ReactNode
 }
 
 /**
- * Settings (FLOW 7.5, CLARITY fix 10, DIRECTION ruling 13): this version as a
- * card headed by the version itself, then Linkstone, Help, and the separated
- * danger area.
+ * Settings (FLOW 7.5, CLARITY fix 10): this version as a card headed by the
+ * version itself, then what is copied for every version, Linkstone and Help.
+ * Unlinking lives on each version's page now, with its own dialog.
  */
 export function SettingsPage({
   version,
   canChange,
   onChangeMain,
-  onStart,
   autoOpen,
 }: {
   version: VersionSummary;
   /** False when the version is look-only or has no main yet. */
   canChange: boolean;
   onChangeMain: () => void;
-  onStart: (job: Job) => void;
   /** Dev only: open a dialog on arrival. */
-  autoOpen?: 'unlinkAll' | 'safe';
+  autoOpen?: 'safe';
 }) {
   const { backend, settings, setSettings, refreshScan, info } = useApp();
-  const [unlink, setUnlink] = useState<Plan | null>(null);
   const [safe, setSafe] = useState(autoOpen === 'safe');
   const [added, setAdded] = useState(false);
   const [detail, setDetail] = useState<VersionDetail | null>(null);
   const [error, setError] = useState<UiError | null>(null);
   const versionId = version.id;
   const label = labelOf(version);
-
-  const openUnlink = async () => {
-    // The look-only build: the button answers with the note (build_plan would only say "not yet").
-    if (info.lookOnly) throw { code: 'notAvailableYet' };
-    setUnlink(await backend.buildPlan({ versionId, kind: 'unlinkAll', include: [], link: settings.link }));
-  };
 
   // Saving a preference: a rejection is shown once at the top, in plain words.
   const save = async (fn: () => Promise<unknown>) => {
@@ -92,13 +81,11 @@ export function SettingsPage({
   useEffect(() => {
     // Only for the main's name; without it the line is simply left out.
     backend.versionDetail({ versionId }).then(setDetail, () => undefined);
-    if (autoOpen === 'unlinkAll') void Promise.resolve().then(() => save(openUnlink));
     // Only on arrival.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const mainName = detail?.main ? (displayNames(detail.accounts).get(detail.main) ?? '') : '';
-  const space = unlink?.blockers.find((b) => b.kind === 'notEnoughSpace');
 
 
   return (
@@ -123,7 +110,15 @@ export function SettingsPage({
         </div>
         <div className="px-4 py-3.5">
           <p className="text-[13px] leading-5 text-ink-2">{t.alwaysLinked}</p>
-          <p className="mt-3 mb-2.5 text-[13px] font-semibold text-ink-2">{t.alsoUse}</p>
+        </div>
+      </section>
+
+      {/* One value for every version (Settings.link), so it never sits inside one version's card (IMPROVEMENTS 1.5). */}
+      <section aria-labelledby="settings-copies" className="mt-9">
+        <h2 id="settings-copies" className="mb-2 text-[13px] font-semibold text-ink-2">
+          {t.copiesHeading}
+        </h2>
+        <div className="rounded-[var(--radius-card)] border border-line bg-surface px-4 py-3.5">
           <div className="grid grid-cols-2 gap-x-8 gap-y-3">
             {(['gameSettings', 'chatWindows'] as const).map((thing) => (
               <Switch
@@ -135,10 +130,12 @@ export function SettingsPage({
               />
             ))}
           </div>
+          <p className="mt-3 text-[13px] text-ink-3">{t.copiesHint}</p>
         </div>
       </section>
 
       <Group title={t.groupLinkstone} id="settings-app">
+        {UPDATE_NOTICE_BUILT && (
         <Row>
           <Switch
             label={t.tellMe}
@@ -152,6 +149,7 @@ export function SettingsPage({
             }
           />
         </Row>
+        )}
         <Row>
           <Switch
             label={t.showHidden}
@@ -220,51 +218,6 @@ export function SettingsPage({
         </Row>
       </Group>
 
-      {/* The danger area: apart from everything else, under its own heading, reached only through its dialog. */}
-      <section aria-labelledby="settings-danger" className="mt-12 border-t border-line pt-6">
-        <h2 id="settings-danger" className="mb-2 text-[13px] font-semibold text-bad-ink">
-          {t.dangerHeading}
-        </h2>
-        <div className="rounded-[var(--radius-card)] border border-bad/30 px-4 py-3.5">
-          <ActionRow
-            label={t.unlinkAll}
-            hint={t.unlinkAllHint(label)}
-            action={
-              <Button size="sm" variant="danger" icon={<Unlink size={15} />} disabled={!canChange} onClick={() => void save(openUnlink)}>
-                {t.unlinkAll}
-              </Button>
-            }
-          />
-        </div>
-      </section>
-
-      {unlink && (
-        <Modal
-          title={t.unlinkAllTitle(label)}
-          onClose={() => setUnlink(null)}
-          footer={(close) => (
-            <>
-              <Button autoFocus onClick={close}>
-                {t.cancel}
-              </Button>
-              <Button
-                variant="dangerFill"
-                disabled={!!space}
-                onClick={() => onStart({ versionId, kind: 'unlinkAll', plan: unlink, req: { versionId, kind: 'unlinkAll', include: [], link: settings.link } })}
-              >
-                {t.unlinkAllButton}
-              </Button>
-            </>
-          )}
-        >
-          <p>{t.unlinkAllBody}</p>
-          {space && space.kind === 'notEnoughSpace' && (
-            <InlineNote tone="bad" className="mt-3">
-              {t.notEnoughSpaceUnlink(unlink.accounts.length, formatBytes(space.neededBytes), space.drive, formatBytes(space.freeBytes))}
-            </InlineNote>
-          )}
-        </Modal>
-      )}
       {safe && <SafePanel onClose={() => setSafe(false)} />}
     </div>
   );

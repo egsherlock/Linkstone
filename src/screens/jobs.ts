@@ -18,7 +18,17 @@ export type Job =
         detail: VersionDetail;
       };
     }
-  | { versionId: string; kind: 'undo'; historyId: string; accountIds: string[]; acceptPartial: boolean };
+  | {
+      versionId: string;
+      kind: 'undo';
+      historyId: string;
+      accountIds: string[];
+      acceptPartial: boolean;
+      /** Bring back only these accounts from the entry (`undo`'s `accounts`). */
+      accounts?: string[];
+      /** "Put back what it had before linking": the finished screen says "WoW3 has what it had before 7 Dec." */
+      putBack?: { when: string };
+    };
 
 export const jobAccounts = (job: Job): string[] =>
   job.kind === 'undo' ? job.accountIds : job.plan.accounts.filter((a) => a.include).map((a) => a.accountId);

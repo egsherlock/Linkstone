@@ -165,6 +165,7 @@ Conventions:
 | `place` | `Place` or null | Null when nothing is known. Never the raw Forever folder number. |
 | `lastPlayed` | `LastPlayed` | From the logout-group files only (`docs/CHARACTERS.md` 2.3). Never from anything Linkstone wrote. |
 | `listed` | boolean | Best guess that it is still on the game's list (touched in the newest `AddOns.txt` bulk write). Always true when the count comes from folders. |
+| `classId` | number? | The game's class ID (1 Warrior to 13 Evoker) from the last `SET EJLootClass` in the character's own `config-cache.wtf`, only when it is a class of that game version (`docs/CHARACTERS.md` 8); absent when unknown. The interface owns names and colours. |
 
 Class, level, race and faction are not part of version 1.
 
@@ -310,6 +311,30 @@ holder is `fileInUse` without `program`, no permission is `accessDenied`.
 | `LinkSet` | One boolean per `LinkThing`: `addonSettings`, `keybinds`, `macros`, `hudLayout`, `gameSettings`, `chatWindows`. Defaults: the first four on. |
 | `RecoveryReport` | `finished`, `rolledBack` (`{versionId, accountId}[]`), `waitingForGame` (`VersionId[]`), `needsAttention` (string[]: account names and the engine's plain steps), `safeMode` (`VersionId[]`), `attention?` (`Attention[]`, as on `ApplyResult`). |
 | `PickFolderResult` | `{ path?: string, result: 'root' \| 'notWow' \| 'cancelled' }`. |
+
+## Additions: unlink, combined History, held close (2026-12-09)
+
+Asked for by the owner after reviewing the built app. Generated into `src/bindings/` like
+every other shape; `src/api/types.ts` re-exports them. Field names below are exactly those of
+the bindings.
+
+| Where | Addition | Meaning |
+|---|---|---|
+| `PlanKind` | `"link" \| "repair" \| "update" \| "changeMain" \| "unlinkAll" \| "unlink"` | `unlink`: unlink some accounts of a version. `BuildPlanRequest.include` is the accounts to unlink and must not be empty. Each account stops following the main and gets its own folder holding a copy of the main's addon settings as they are now (what `unlinkAll` does, for these accounts only). `blockers` include `notEnoughSpace` when the copies do not fit (room for one copy of the main's addon settings per account). Afterwards each account is saved with `include` false, so it reads "Not linked" and stays out of the next link until switched back on. The run writes a History entry of kind `unlinkAll` whose `accountIds` are the accounts unlinked (the interface words one as "Unlinked WoW3", several as "Unlinked 2 accounts"). `unlinkAll` is unchanged. |
+| `preview_undo` | `{ historyId, accounts?: AccountId[] }` | `accounts`: preview bringing back only these accounts from that entry. Absent: all. `tauri.ts` sends the field only when it is set. |
+| `undo` | `{ historyId, acceptPartial, accounts?: AccountId[], onProgress }` | `accounts`: bring back only these accounts; the entry's other accounts are not touched. Absent: all. The new `bringBack` entry's `accountIds` are the accounts brought back. |
+| `AccountView` | `beforeLinking?: BeforeLinking` where `BeforeLinking = { historyId: string, when: Time }` | What this account had before it was first linked, when bringing that back for this account alone would be accepted now (`undo` with that `historyId` and `accounts: [account]`). Absent for an account another tool had already linked when Linkstone first saw it, and whenever that backup is gone. "Put back what it had before linking" runs `preview_undo` then `undo` with these. |
+| `HistoryEntry` | `notUndoable?: "notFinished" \| "nothingToBringBack" \| "mainChangedSince" \| "backupMissing"` | Why this entry cannot be brought back, when it cannot (absent in the look-only build, where nothing can be). Undo is offered only when `undoable` is true. The interface says why in one line: `mainChangedSince` with `mainThen`; `backupMissing`; nothing for `nothingToBringBack`; `notFinished` entries are not listed. |
+| `HistoryEntry` | `mainThen?: AccountId` | Only with `mainChangedSince`: the main when this entry was made. Once the main is changed back to it, the undo is accepted. |
+| `history` | called without `versionId` | The interface always asks for every version at once, newest first; each entry carries its `versionId`. |
+| `HistoryResult` | `storedByVersion?: VersionBytes[]` where `VersionBytes = { versionId: VersionId, bytes: number }` | Bytes held by the restore points on disk, per version (versions with none are left out). `storedBytes` stays the total. |
+| `Character` | `classId?: number` | See Character above. Not shown yet. |
+
+### Events
+
+| Event | Payload | When |
+|---|---|---|
+| `linkstone://close-held` | `{ closesWhenDone: true }` | The user tried to close or quit while `apply_plan` or `undo` runs. The close is held and the app closes by itself when the change ends; the interface shows "Linkstone is finishing a change. It will close when it is done." over the working screen (no question to answer). On Windows a restart or sign-out also waits, with its own reason. |
 
 ## Status rules (for reference; the interface applies them)
 
