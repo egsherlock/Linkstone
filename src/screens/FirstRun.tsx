@@ -3,6 +3,7 @@ import { AnimatePresence, motion } from 'motion/react';
 import { CircleAlert } from 'lucide-react';
 import type { AccountPlan, AccountView, Blocker, BuildPlanRequest, LinkSet, LinkThing, MainProposal, Plan, ReadOnlyFile, UiError, VersionDetail } from '../api/types';
 import { readOnlyChoices } from '../logic/readOnlyChoices';
+import { settingsRefusedText } from '../logic/settingsRefused';
 import { ResetQuestion } from '../components/ResetQuestion';
 import { resetQuestions } from '../logic/resetQuestions';
 import { ActionNotice, ReadFailed } from '../components/Failure';
@@ -774,7 +775,8 @@ function ReviewRow({
       if (n.kind === 'backupHoldsLinks') lines.push(<p key="bhl" className="text-ink-3">{t.backupHoldsLinks(name)}</p>);
       if (n.kind === 'backupDamaged') lines.push(<p key="bd" className="text-ink-3">{t.backupDamaged(name)}</p>);
       // Quiet: that game options file could not be read as settings, so its game options were left alone.
-      if (n.kind === 'settingsFileRefused') lines.push(<p key="sfr" className="text-ink-3">{/* Either spelling of the main flag (the backend is renaming on_main to onMain). */ ((n as { onMain?: boolean; on_main?: boolean }).onMain ?? (n as { on_main?: boolean }).on_main) ? t.settingsFileRefusedMain : t.settingsFileRefused}</p>);
+      // Quiet: its game options were left alone, with the reason in plain words (never a raw code).
+      if (n.kind === 'settingsFileRefused') lines.push(<p key="sfr" className="text-ink-3">{settingsRefusedText(n)}</p>);
       // Other engine notes, and kinds a newer engine adds (`other`), are not shown: never a raw name.
     }
   } else {

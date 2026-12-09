@@ -766,6 +766,19 @@ describe('an undo with several questions asks them one after another', () => {
   });
 });
 
+describe('a game settings file kept read-only on purpose', () => {
+  it('leaves its game options alone, says so quietly on the row and in the finished notes, and asks nothing', async () => {
+    const user = userEvent.setup();
+    await start('lockedGameSettings');
+    await user.click(await screen.findByRole('button', { name: 'Continue' }));
+    await screen.findByText("Game options left alone: this account's game settings file is read-only.");
+    expect(screen.getByRole('button', { name: 'Link now' }).getAttribute('aria-disabled')).not.toBe('true');
+    await user.click(screen.getByRole('button', { name: 'Link now' }));
+    await user.click(await screen.findByRole('button', { name: /left alone/ }, { timeout: 10000 }));
+    await screen.findByText("Game options left alone: WoW3's game settings file is read-only.");
+  });
+});
+
 describe('blocking questions are asked, never failed', () => {
   it('asks about a partly missing backup with the counts, not bringing it back by default', async () => {
     const user = userEvent.setup();

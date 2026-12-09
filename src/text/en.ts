@@ -449,6 +449,26 @@ export const t = {
   gameOptionsHint: 'Copied settings take effect the next time you log in on that account; log out normally so the game keeps them.', // COPY-OPTIONS 6 wording; owner has not reviewed
   gameSettingsFile: 'game settings', // a copied Config.wtf named by what it holds
   settingsFileRefused: "Its game options file couldn't be read as settings, so its game options are left as they are.", // new wording, owner has not reviewed
+  /**
+   * One sentence per `settingsFileRefused` reason (`tooLarge`, `notAPlainFile`, `composedCheckFailed`,
+   * `readOnly`); `whose` is "this account's" on the review row, "WoW3's" in the finished notes.
+   * New wording, owner has not reviewed.
+   */
+  settingsRefusedFor: (reason: 'readOnly' | 'tooLarge' | 'notAPlainFile' | 'composedCheckFailed', whose: string) =>
+    ({
+      readOnly: `Game options left alone: ${whose} game settings file is read-only.`,
+      tooLarge: `Game options left alone: ${whose} game settings file is too large to be a settings file.`,
+      notAPlainFile: `Game options left alone: ${whose} game settings file isn't an ordinary file.`,
+      composedCheckFailed: `Game options left alone: the merged settings failed their check, so ${whose} file is exactly as it was.`,
+    })[reason],
+  settingsRefusedMainFor: (reason: 'readOnly' | 'tooLarge' | 'notAPlainFile' | 'composedCheckFailed') =>
+    ({
+      readOnly: "Your main's game settings file is read-only; that's fine, it is only read.",
+      tooLarge: "Game options aren't copied: your main's game settings file is too large to be a settings file.",
+      notAPlainFile: "Game options aren't copied: your main's game settings file isn't an ordinary file.",
+      composedCheckFailed: "Game options aren't copied: the merged settings failed their check.",
+    })[reason],
+  thisAccounts: "this account's",
   settingsFileRefusedMain: "Your main's game options file couldn't be read as settings, so game options aren't copied.", // new wording, owner has not reviewed
   whatsCopied: "What's copied", // POLISH 8.4; new wording, owner has not reviewed
   mainLooksResetTitle: (thing: string) => `Copy ${thing} anyway?`, // new wording, owner has not reviewed

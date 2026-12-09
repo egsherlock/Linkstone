@@ -24,6 +24,7 @@ import { joinList, reasonText, t, thingName } from '../text/en';
 import { dayMonth } from '../logic/time';
 import { Modal } from '../components/Dialog';
 import { UndoConfirmBody } from './UndoConfirm';
+import { refusedOnMain, settingsReason, settingsRefusedText } from '../logic/settingsRefused';
 import { jobAccounts, reopenFrom, type Job, type UndoReopen } from './jobs';
 import { ease } from '../ui/motion';
 
@@ -244,6 +245,19 @@ export function Working({
 
   const names = useMemo(() => displayNames(detail?.accounts ?? []), [detail]);
   const nameOf = (id: string) => names.get(id) ?? id;
+  // The game options a run left alone (`settingsFileRefused` on the plan): one quiet line each in the
+  // finished notes. A main that is only read-only needs no line there.
+  const refusedLines = [...new Set(
+    job.kind === 'undo'
+      ? []
+      : job.plan.accounts.flatMap((a) =>
+          a.notes.flatMap((n) =>
+            n.kind === 'settingsFileRefused' && !(refusedOnMain(n) && settingsReason(n.reason) === 'readOnly')
+              ? [settingsRefusedText(n, nameOf(a.accountId))]
+              : [],
+          ),
+        ),
+  )];
   const accountOf = (id: string): AccountView | undefined => detail?.accounts.find((a) => a.id === id);
   const code = detail?.version.code;
   const version = detail ? labelOf(detail.version) : '';
@@ -631,11 +645,14 @@ export function Working({
                 ))}
               </ul>
             )}
-            {finished && notes.length > 0 && (
-              <Expander className="rise-in mt-3" label={t.leftAlone(notes.length)} labelClass="text-small text-ink-2">
+            {finished && notes.length + refusedLines.length > 0 && (
+              <Expander className="rise-in mt-3" label={t.leftAlone(notes.length + refusedLines.length)} labelClass="text-small text-ink-2">
                 <ul className="flex flex-col gap-1.5 pt-1 pl-6 text-small text-ink-2">
                   {notes.map((n, i) => (
                     <li key={i}>{noteText(n, nameOf)}</li>
+                  ))}
+                  {refusedLines.map((line) => (
+                    <li key={line}>{line}</li>
                   ))}
                 </ul>
               </Expander>

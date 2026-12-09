@@ -604,6 +604,12 @@ export const scenarios = {
         ]),
       ],
     }),
+  // WoW3 keeps its game settings file read-only on purpose: its game options are left alone, nothing asked.
+  lockedGameSettings: () =>
+    base({
+      history: [],
+      versions: [retailNew([fresh(R1), fresh(R2), fresh(R3, { planNotes: [{ kind: 'settingsFileRefused', onMain: false, reason: 'readOnly' }] }), fresh(R4)])],
+    }),
   tempItemLeft: () =>
     base({
       history: [],
