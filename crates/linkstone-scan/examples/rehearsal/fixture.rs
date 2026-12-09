@@ -62,6 +62,9 @@ const MAIN_BINDS: &[u8] =
     b"BINDINGMODE 0\r\nbind W MOVEFORWARD\r\nbind S MOVEBACKWARD\r\nbind 1 ACTIONBUTTON1\r\n";
 const MAIN_MACROS: &[u8] =
     b"MACRO 16777217 \"Charge\" INV_Misc_QuestionMark\r\n/cast Charge\r\nEND\r\n";
+/// The main's account settings: camera and nameplate choices among flags that belong to
+/// this licence alone.
+const MAIN_CONFIG: &[u8] = b"SET cameraDistanceMaxZoomFactor \"2.6\"\r\nSET seenRegionalChatDisabled \"0\"\r\nSET nameplateShowAll \"1\"\r\nSET flaggedTutorials \"v##A\"\r\nSET cameraSmoothStyle \"0\"\r\n";
 const MAIN_LAYOUT: &[u8] = b"{\"layouts\":[{\"name\":\"Main\",\"systems\":[1,2,3]}]}\r\n";
 
 /// A linked account the way the old tool left it: the files the game writes for any
@@ -109,6 +112,7 @@ pub fn build() -> FakeInstall {
     main.write("bindings-cache.wtf", MAIN_BINDS);
     main.write("macros-cache.txt", MAIN_MACROS);
     main.write("edit-mode-cache-account.txt", MAIN_LAYOUT);
+    main.write("config-cache.wtf", MAIN_CONFIG);
     let c = main.add_character("Argent Dawn", "Zoë");
     write(&g, &c.join("notes #1 'draft'.txt"), b"keep me\n");
     let mut characters = vec![c];

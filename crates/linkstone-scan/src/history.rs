@@ -113,6 +113,9 @@ pub struct History {
     /// At least one operation linked an account and committed.
     pub share_committed: bool,
     pub copies: Vec<CopyFact>,
+    /// The settings groups (keys such as `camera`) the latest committed Link, Fix or
+    /// Update chose; `None` when no such run recorded a choice.
+    pub settings_chosen: Option<Vec<String>>,
 }
 
 impl History {
@@ -125,6 +128,7 @@ impl History {
             main: None,
             share_committed: false,
             copies: Vec::new(),
+            settings_chosen: None,
         }
     }
 
@@ -204,6 +208,17 @@ pub fn from_contents(c: &Contents) -> History {
             && let Some(m) = r.data.get(conventions::MAIN).and_then(Value::as_str)
         {
             h.main = Some(m.to_string());
+        }
+        if r.step == steps::BEGIN
+            && is_committed
+            && let Some(list) = r.data.get("settings").and_then(Value::as_array)
+        {
+            h.settings_chosen = Some(
+                list.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect(),
+            );
         }
         if r.phase != Phase::Done {
             continue;

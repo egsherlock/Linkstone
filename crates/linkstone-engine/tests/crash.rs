@@ -330,6 +330,38 @@ fn sc_update() -> (Fx, Request) {
     )
 }
 
+/// Chosen settings merged into two accounts' `config-cache.wtf` (one replaced in place,
+/// one gaining lines) along with a keybinds copy, in one run.
+fn sc_update_settings() -> (Fx, Request) {
+    let fx = Fx::new(|v| {
+        let m = v.add_account("100#1");
+        v.shared_account("100#2", &m);
+        v.shared_account("100#3", &m);
+        names(&["100#1", "100#2", "100#3"])
+    });
+    linked(&fx);
+    fx.v.account("100#1").write(
+        "config-cache.wtf",
+        b"SET cameraSmoothStyle \"4\"\r\nSET chatStyle \"im\"\r\nSET seenX \"1\"\r\n",
+    );
+    fx.v.account("100#2").write(
+        "config-cache.wtf",
+        b"SET cameraSmoothStyle \"0\"\nSET mine \"1\"\n",
+    );
+    fx.v.account("100#1")
+        .write("bindings-cache.wtf", b"changed binds\n");
+    (
+        fx,
+        Request::new(RequestKind::Update)
+            .with_share(binds_only())
+            .with_settings(linkstone_engine::SettingGroups {
+                camera: true,
+                chat_options: true,
+                ..Default::default()
+            }),
+    )
+}
+
 fn sc_change_main_current() -> (Fx, Request) {
     let fx = Fx::new(|v| {
         let m = v.add_account("100#1");
@@ -447,6 +479,11 @@ const SCENARIOS: &[Scenario] = &[
         all_or_nothing: false,
     },
     Scenario {
+        name: "update, settings",
+        build: sc_update_settings,
+        all_or_nothing: false,
+    },
+    Scenario {
         name: "change main",
         build: sc_change_main_current,
         all_or_nothing: true,
@@ -511,6 +548,12 @@ suite!(
     crash_in_recovery_update,
     fail_update,
     "update"
+);
+suite!(
+    crash_update_settings,
+    crash_in_recovery_update_settings,
+    fail_update_settings,
+    "update, settings"
 );
 suite!(
     crash_change_main,

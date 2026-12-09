@@ -25,6 +25,7 @@ pub mod progress;
 pub mod records;
 pub mod recover;
 pub mod runner;
+pub mod settings;
 pub mod steps;
 
 pub use attention::{Attention, AttentionKind};
@@ -32,13 +33,18 @@ pub use error::{EngineError, InUseCause};
 pub use exec::{AccountFailure, ExecOptions, ExecReport, exec};
 pub use game::{GameCheck, NotRunning, ProcessGameCheck};
 pub use history::{
-    BackupState, EntryState, History, HistoryEntry, MovedBack, NotUndoable, OlderBackup, history,
+    BackupState, BeforeLinking, EntryState, History, HistoryEntry, MovedBack, NotUndoable,
+    OlderBackup, before_linking, history,
 };
 pub use input::{
-    AccountInput, Answers, CopyFile, Loss, Request, RequestKind, VersionInput, Winner,
+    AccountInput, Answers, CopyFile, Loss, Request, RequestKind, SettingGroups, VersionInput,
+    Winner,
 };
 pub use plan::{
-    AccountPlan, Action, Blocker, Change, Note, OpKind, Plan, Question, current_main, plan,
+    AccountPlan, Action, Blocker, Change, Note, OpKind, Plan, Question, SettingsChange,
+    current_main, plan,
 };
 pub use progress::{AccountStep, NullSink, ProgressEvent, ProgressSink, VecSink};
 pub use recover::{RecoveryReport, recover};
+pub use settings::{GroupChanges, SettingsGroup, SkipReason};
+pub use steps::SettingsRefusal;

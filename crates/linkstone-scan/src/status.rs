@@ -404,6 +404,18 @@ fn row(account: &Account, link: Option<&AccountLink>, include: Include) -> Row {
 
 /// Evaluate one version: link states, the journal, the main's copied files, the checks.
 pub fn evaluate(platform: &Platform, version: &Version, input: &StatusInput<'_>) -> VersionStatus {
+    evaluate_with(platform, version, input, None)
+}
+
+/// As [`evaluate`], with the settings groups switched on now (`None`: the groups the
+/// latest Link, Fix or Update chose, from the journal). A group switched off is not
+/// watched, so its changes on the main never read "Needs update".
+pub fn evaluate_with(
+    platform: &Platform,
+    version: &Version,
+    input: &StatusInput<'_>,
+    settings_on: Option<&[linkstone_engine::SettingsGroup]>,
+) -> VersionStatus {
     let now = input.now;
     let fs = platform.fs.as_ref();
     let history = history::read(fs, &version.path);
@@ -582,7 +594,10 @@ pub fn evaluate(platform: &Platform, version: &Version, input: &StatusInput<'_>)
     let main_acc = version
         .account(&main_id.0)
         .expect("main exists: checked above");
-    let watch_report = watch::evaluate(fs, version, main_acc, &history);
+    let watch_report = match settings_on {
+        Some(on) => watch::evaluate_with(fs, version, main_acc, &history, on),
+        None => watch::evaluate(fs, version, main_acc, &history),
+    };
 
     let mut rows: Vec<Row> = Vec::new();
     for a in &version.accounts {

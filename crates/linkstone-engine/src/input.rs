@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 use linkstone_core::model::{AccountId, OpId, ShareSet, VersionId};
 use serde::{Deserialize, Serialize};
 
+pub use crate::settings::SettingsGroup;
+
 /// One game version folder, such as `<root>\_retail_`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VersionInput {
@@ -67,9 +69,45 @@ pub struct Request {
     /// Accounts the request is about. For `Link`, `Fix`, `Update`, `UnlinkAll` and
     /// `TakeOver` an empty list means every account except the main.
     pub accounts: Vec<AccountId>,
-    /// What to bring over from the main (link and update).
+    /// What to bring over from the main (link and update). Its `game_settings` and
+    /// `chat_windows` are deprecated and do nothing (`docs/COPY-OPTIONS.md` section 6):
+    /// chosen settings are copied through `settings` instead.
     pub share: ShareSet,
     pub answers: Answers,
+    /// Which groups of settings to copy from the main's `config-cache.wtf` (all off by
+    /// default). Here rather than on the core's `ShareSet` until that gains them.
+    #[serde(default)]
+    pub settings: SettingGroups,
+}
+
+/// The four settings switches (`docs/COPY-OPTIONS.md` section 6). Default: all off.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SettingGroups {
+    pub camera: bool,
+    pub nameplates: bool,
+    pub chat_options: bool,
+    pub gameplay_options: bool,
+}
+
+impl SettingGroups {
+    /// The chosen groups, in a fixed order.
+    pub fn chosen(&self) -> Vec<SettingsGroup> {
+        let mut out = Vec::new();
+        if self.camera {
+            out.push(SettingsGroup::Camera);
+        }
+        if self.nameplates {
+            out.push(SettingsGroup::Nameplates);
+        }
+        if self.chat_options {
+            out.push(SettingsGroup::ChatOptions);
+        }
+        if self.gameplay_options {
+            out.push(SettingsGroup::GameplayOptions);
+        }
+        out
+    }
 }
 
 impl Request {
@@ -79,7 +117,13 @@ impl Request {
             accounts: Vec::new(),
             share: ShareSet::default(),
             answers: Answers::default(),
+            settings: SettingGroups::default(),
         }
+    }
+
+    pub fn with_settings(mut self, settings: SettingGroups) -> Self {
+        self.settings = settings;
+        self
     }
 
     pub fn with_accounts(mut self, accounts: impl IntoIterator<Item = AccountId>) -> Self {
@@ -140,6 +184,15 @@ pub struct Answers {
     /// folder. Default: no.
     #[serde(default)]
     pub accept_changed_links: bool,
+    /// IMPROVEMENTS 1.3: copy these whole-file things although the main's
+    /// file looks reset (`Question::MainLooksReset`). Default: such a thing is left out
+    /// of the run and everything else proceeds.
+    #[serde(default)]
+    pub copy_reset_main: Vec<CopyFile>,
+    /// The same for settings groups whose every name vanished from the main's file
+    /// (`Question::SettingsLookReset`).
+    #[serde(default)]
+    pub copy_reset_settings: Vec<SettingsGroup>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -190,8 +243,13 @@ impl CopyFile {
             CopyFile::Keybinds => share.keybinds,
             CopyFile::Macros => share.macros,
             CopyFile::HudLayout => share.hud_layout,
-            CopyFile::GameSettings => share.game_settings,
-            CopyFile::ChatWindows | CopyFile::ChatFrontend => share.chat_windows,
+            // Deprecated: no longer copied as whole files (`docs/COPY-OPTIONS.md` section
+            // 6). Game settings travel as chosen groups (`Request::settings`); chat windows
+            // are per character and not copied.
+            CopyFile::GameSettings | CopyFile::ChatWindows | CopyFile::ChatFrontend => {
+                let _ = (share.game_settings, share.chat_windows);
+                false
+            }
         }
     }
 

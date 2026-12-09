@@ -13,6 +13,8 @@ use linkstone_core::platform::Fs;
 use linkstone_core::restore::sha256_hex;
 use serde::{Deserialize, Serialize};
 
+use linkstone_engine::settings::{self as cs, SETTINGS_FILE, SettingsGroup};
+
 use crate::detect::{Account, Version};
 use crate::history::{CopyFact, History};
 
@@ -82,6 +84,11 @@ pub struct AccountWatch {
     pub changed_back: BTreeMap<Thing, u32>,
     /// Things Linkstone has copied to this account at least once.
     pub copied: Vec<Thing>,
+    /// Chosen settings groups whose values on the main differ from what was last copied
+    /// to this account (also reported as [`Thing::GameSettings`] in `needs_update`).
+    pub settings_need_update: Vec<SettingsGroup>,
+    /// Settings groups copied (or confirmed the same) to this account at least once.
+    pub settings_copied: Vec<SettingsGroup>,
 }
 
 impl AccountWatch {
@@ -100,6 +107,9 @@ pub struct WatchReport {
     /// Things changed on the main since they were last copied to at least one account.
     pub main_changed: Vec<Thing>,
     pub accounts: BTreeMap<AccountId, AccountWatch>,
+    /// Settings groups whose values changed on the main since they were last copied to
+    /// at least one account.
+    pub settings_changed: Vec<SettingsGroup>,
 }
 
 impl WatchReport {
@@ -108,9 +118,41 @@ impl WatchReport {
     }
 }
 
+/// A settings file's bytes, read as the engine reads it: absent, a link, a folder or over
+/// the size cap reads as `None`.
+fn settings_bytes(fs: &dyn Fs, path: &Path) -> Option<Vec<u8>> {
+    let info = fs.file_info(path).ok()?;
+    if info.is_dir || info.is_link || info.len > cs::MAX_SETTINGS_FILE {
+        return None;
+    }
+    fs.read_file(path).ok()
+}
+
 /// Compare the main's files now with what the journal says was copied to each account.
+/// Settings groups are watched when the latest Link, Fix or Update chose them.
 pub fn evaluate(fs: &dyn Fs, version: &Version, main: &Account, history: &History) -> WatchReport {
+    let chosen: Vec<SettingsGroup> = history
+        .settings_chosen
+        .iter()
+        .flatten()
+        .filter_map(|k| SettingsGroup::from_key(k))
+        .collect();
+    evaluate_with(fs, version, main, history, &chosen)
+}
+
+/// As [`evaluate`], with the settings groups switched on now (a group switched off is
+/// not watched). A group is judged only by the values of its own named settings in the
+/// main's `config-cache.wtf`, so the flags the game rewrites each session never count.
+pub fn evaluate_with(
+    fs: &dyn Fs,
+    version: &Version,
+    main: &Account,
+    history: &History,
+    groups_on: &[SettingsGroup],
+) -> WatchReport {
     let mut report = WatchReport::default();
+    let main_settings = settings_bytes(fs, &main.path.join(SETTINGS_FILE));
+    let main_group = |g: SettingsGroup| cs::group_digest(main_settings.as_deref(), g);
     let mut main_hashes: BTreeMap<String, Option<String>> = BTreeMap::new();
     let mut main_hash = |file: &str| -> Option<String> {
         main_hashes
@@ -139,12 +181,61 @@ pub fn evaluate(fs: &dyn Fs, version: &Version, main: &Account, history: &Histor
             continue;
         }
         let mut w = AccountWatch::default();
+        let account_settings = std::cell::OnceCell::new();
         for ((thing_key, file), copies) in &by_file {
+            if let Some(g) = SettingsGroup::from_key(thing_key) {
+                if !w.settings_copied.contains(&g) {
+                    w.settings_copied.push(g);
+                }
+                if !w.copied.contains(&Thing::GameSettings) {
+                    w.copied.push(Thing::GameSettings);
+                }
+                if !groups_on.contains(&g) {
+                    continue;
+                }
+                let last = copies[copies.len() - 1];
+                let now = main_group(g);
+                if last.source_sha.as_deref() != Some(now.as_str()) {
+                    w.settings_need_update.push(g);
+                    if !w.needs_update.contains(&Thing::GameSettings) {
+                        w.needs_update.push(Thing::GameSettings);
+                    }
+                }
+                // CP-13 by values: what was written is the main's group values.
+                let mut back = 0u32;
+                for pair in copies.windows(2) {
+                    let (prev, next) = (pair[0], pair[1]);
+                    if !prev.same
+                        && next.target_before != prev.source_sha
+                        && next.source_sha == prev.source_sha
+                    {
+                        back += 1;
+                    }
+                }
+                let acc = account_settings
+                    .get_or_init(|| settings_bytes(fs, &account.path.join(SETTINGS_FILE)));
+                if !last.same
+                    && last.source_sha.as_deref() == Some(now.as_str())
+                    && cs::group_digest(acc.as_deref(), g) != now
+                {
+                    back += 1;
+                }
+                if back > 0 {
+                    *w.changed_back.entry(Thing::GameSettings).or_default() += back;
+                }
+                continue;
+            }
             let Some(thing) = Thing::from_key(thing_key) else {
                 continue;
             };
             if !w.copied.contains(&thing) {
                 w.copied.push(thing);
+            }
+            // Whole-file game settings and chat windows are no longer copied
+            // (`docs/COPY-OPTIONS.md` section 6); old records are not watched, so the
+            // flags the game rewrites each session never raise "changed".
+            if matches!(thing, Thing::GameSettings | Thing::ChatWindows) {
+                continue;
             }
             let last = copies[copies.len() - 1];
             let main_now = main_hash(file);
@@ -187,8 +278,14 @@ pub fn evaluate(fs: &dyn Fs, version: &Version, main: &Account, history: &Histor
                 report.main_changed.push(*t);
             }
         }
+        for g in &w.settings_need_update {
+            if !report.settings_changed.contains(g) {
+                report.settings_changed.push(*g);
+            }
+        }
         report.accounts.insert(account.id.clone(), w);
     }
     report.main_changed.sort();
+    report.settings_changed.sort();
     report
 }

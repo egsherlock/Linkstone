@@ -329,7 +329,10 @@ pub fn copy_history(c: &linkstone_core::journal::Contents) -> Vec<CopyRecord> {
         }
     }
     let text = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).map(str::to_string);
-    let mut planned: HashMap<(OpId, Option<u64>, EncodedPath, String), CopyRecord> = HashMap::new();
+    // Keyed by thing too: one settings merge plans a C0 per chosen group, all finished by
+    // the one C3 of the file.
+    let mut planned: HashMap<(OpId, Option<u64>, EncodedPath, String), Vec<CopyRecord>> =
+        HashMap::new();
     let mut out: Vec<CopyRecord> = Vec::new();
     for r in &c.records {
         if r.phase != Phase::Done || !committed.contains(&r.op) {
@@ -345,9 +348,10 @@ pub fn copy_history(c: &linkstone_core::journal::Contents) -> Vec<CopyRecord> {
         let thing_key = text(&r.data, "thing").unwrap_or_default();
         match r.step.as_str() {
             C0 => {
-                planned.insert(
-                    (r.op, u, account.clone(), file.clone()),
-                    CopyRecord {
+                planned
+                    .entry((r.op, u, account.clone(), file.clone()))
+                    .or_default()
+                    .push(CopyRecord {
                         seq: r.seq,
                         op: r.op,
                         account,
@@ -357,11 +361,13 @@ pub fn copy_history(c: &linkstone_core::journal::Contents) -> Vec<CopyRecord> {
                         target_before: text(&r.data, "targetSha256"),
                         written_sha: None,
                         same: false,
-                    },
-                );
+                    });
             }
             C3 => {
-                if let Some(mut f) = planned.remove(&(r.op, u, account, file)) {
+                for mut f in planned
+                    .remove(&(r.op, u, account, file))
+                    .unwrap_or_default()
+                {
                     f.seq = r.seq;
                     f.written_sha = text(&r.data, "sha256");
                     out.push(f);

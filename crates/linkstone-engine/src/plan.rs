@@ -32,6 +32,7 @@ use crate::input::{
 };
 use crate::records::{Family, S5, name_steps, thing};
 use crate::runner::{End, OpView, UnitSpec, view};
+use crate::settings::SettingsGroup;
 use crate::steps::{IdSource, LinkNote, MoveRole, Step, Target};
 
 // ---------------------------------------------------------------------------------------
@@ -79,6 +80,14 @@ pub struct AccountPlan {
     /// For bring back: what comes back.
     pub comes_back: Vec<Loss>,
     pub notes: Vec<Note>,
+    /// Chosen settings groups whose values this account loses ("its own camera
+    /// settings"); its whole original file is kept in the backup.
+    #[serde(default)]
+    pub loses_settings: Vec<SettingsGroup>,
+    /// Per chosen settings group: which named settings change, are added, are removed or
+    /// are left as they were.
+    #[serde(default)]
+    pub settings: Vec<SettingsChange>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -105,7 +114,13 @@ pub enum Action {
     Link,
     Check,
     RemoveOldLink,
-    CopyFile { file: CopyFile },
+    CopyFile {
+        file: CopyFile,
+    },
+    /// Chosen settings merged into the account's `config-cache.wtf`.
+    CopySettings {
+        groups: Vec<SettingsGroup>,
+    },
     CopyFolder,
     MoveMainSettings,
     BringBack,
@@ -212,6 +227,12 @@ pub enum Note {
     BackupDamaged,
     /// N-6: two accounts given are the same folder; this one is left alone.
     SameFolderAsAnother,
+    /// A settings file (the main's, or this account's) is a link, a folder or over the
+    /// size cap: no settings are copied to this account and its file is left alone.
+    SettingsFileRefused {
+        on_main: bool,
+        reason: crate::steps::SettingsRefusal,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -237,6 +258,22 @@ pub enum Question {
     /// N-3: an old link that would come back now leads into the game folder. Answered by
     /// `Answers::accept_changed_links`.
     OldLinkLeadsIntoGame { account: AccountId },
+    /// IMPROVEMENTS 1.3: the main's file for `thing` is missing, empty or lost most of its content
+    /// compared with what the accounts hold from the last copy (`before`, `now` in that
+    /// thing's measure: keybinds, macros, bytes). Not blocking: unless
+    /// `Answers::copy_reset_main` names it, the thing is left out and the rest proceeds.
+    MainLooksReset {
+        thing: CopyFile,
+        before: u64,
+        now: u64,
+    },
+    /// IMPROVEMENTS 1.3 for settings: every name of `group` vanished from the main's file
+    /// (`before` names on an account, `now` 0). Answered by `copy_reset_settings`.
+    SettingsLookReset {
+        group: SettingsGroup,
+        before: u64,
+        now: u64,
+    },
 }
 
 impl Question {
@@ -391,6 +428,10 @@ pub struct OpHeader {
     pub previous_main: Option<EncodedPath>,
     pub from: Option<OpId>,
     pub labels: Vec<(EncodedPath, String)>,
+    /// Link, Fix and Update: the settings groups chosen for this run (detection watches
+    /// only the groups the latest such run chose).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings: Option<Vec<SettingsGroup>>,
 }
 
 pub(crate) struct Built {
@@ -781,7 +822,10 @@ struct Builder<'a> {
     /// Hash content (a run under the lock); a plan only counts (L-4).
     hash: bool,
     /// The last copy fact per (account folder, file) the journal holds (Finding A).
-    last_copy: BTreeMap<(OsString, String), Option<String>>,
+    last_copy: BTreeMap<(OsString, String, String), Option<String>>,
+    /// IMPROVEMENTS 1.3: per thing key, whether it is left out of this run because the main looks
+    /// reset (decided once per build).
+    reset_seen: HashMap<String, bool>,
 }
 
 /// One unit under construction.
@@ -844,6 +888,8 @@ impl<'a> Builder<'a> {
             loses: Vec::new(),
             comes_back: Vec::new(),
             notes: Vec::new(),
+            loses_settings: Vec::new(),
+            settings: Vec::new(),
         }
     }
 
@@ -1077,11 +1123,12 @@ pub(crate) fn build(
         inside: HashMap::new(),
         hash,
         last_copy: BTreeMap::new(),
+        reset_seen: HashMap::new(),
     };
     if let Some(c) = &b.s.contents {
         for f in crate::records::copy_history(c) {
             b.last_copy
-                .insert((f.account.into_os_string(), f.file), f.source_sha);
+                .insert((f.account.into_os_string(), f.thing, f.file), f.source_sha);
         }
     }
     for a in &request.accounts {
@@ -1168,6 +1215,12 @@ pub(crate) fn build(
             .iter()
             .map(|a| (EncodedPath::new(&a.folder), a.label.clone()))
             .collect(),
+        settings: match request.kind {
+            RequestKind::Link | RequestKind::Fix | RequestKind::Update => {
+                Some(request.settings.chosen())
+            }
+            _ => None,
+        },
     };
     Ok(Built {
         plan: Plan {
@@ -1694,6 +1747,10 @@ impl Builder<'_> {
             let name = file.file_name();
             let src_rel = account_rel(&main_folder).join(name);
             let src = self.version.folder.join(&src_rel);
+            // IMPROVEMENTS 1.3: a main whose file looks reset is not copied without an answer.
+            if self.main_looks_reset(file, &src) {
+                continue;
+            }
             let src_info = match fs.file_info(&src) {
                 Ok(i) if !i.is_dir && !i.is_link => i,
                 Ok(_) => {
@@ -1794,6 +1851,7 @@ impl Builder<'_> {
                 source: rel(&src_rel),
                 sha,
                 rp: None,
+                merge: None,
             });
             if let Some(tid) = existing {
                 d.steps.push(mv(
@@ -1826,6 +1884,7 @@ impl Builder<'_> {
                 notes.push(Note::CharactersKeepOwn { count });
             }
         }
+        self.settings_copy(j, m, d, actions, &mut notes)?;
         self.plan_mut(j).notes.extend(notes);
         Ok(())
     }
@@ -3108,7 +3167,11 @@ impl Builder<'_> {
         file: CopyFile,
         sha: Option<String>,
     ) {
-        let key = (folder.to_os_string(), file.file_name().to_string());
+        let key = (
+            folder.to_os_string(),
+            thing_key(file),
+            file.file_name().to_string(),
+        );
         if self.last_copy.get(&key) == Some(&sha) {
             return;
         }
@@ -3130,4 +3193,314 @@ impl Builder<'_> {
 /// A unit that only writes records (confirmations), changing nothing on disk.
 pub(crate) fn record_only(u: &UnitSpec) -> bool {
     u.steps.iter().all(|s| matches!(s, Step::Mark { .. }))
+}
+
+/// The journal key of a whole-file thing (`keybinds`, `macros`...).
+pub(crate) fn thing_key(f: CopyFile) -> String {
+    thing(f).as_str().unwrap_or_default().to_string()
+}
+
+/// What a chosen settings group does on one account (the review screen shows the counts,
+/// and the names on demand).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SettingsChange {
+    pub group: SettingsGroup,
+    pub changes: crate::settings::GroupChanges,
+}
+
+/// IMPROVEMENTS 1.3 measures: what counts as "most of the content" for each whole-file thing.
+/// Keybinds by `bind` lines, macros by macros, the HUD layout by bytes. A main below half
+/// of what the accounts hold from the last copy looks reset, but only when that was at
+/// least the floor, so small files never trip it.
+pub const RESET_FRACTION_PERCENT: u64 = 50;
+pub const RESET_FLOOR_BINDS: u64 = 20;
+pub const RESET_FLOOR_MACROS: u64 = 3;
+pub const RESET_FLOOR_LAYOUT_BYTES: u64 = 200;
+
+fn reset_measure(file: CopyFile, bytes: Option<&[u8]>) -> u64 {
+    let Some(b) = bytes else { return 0 };
+    match file {
+        CopyFile::Keybinds => crate::settings::count_binds(b),
+        CopyFile::Macros => crate::settings::count_macros(b),
+        _ => b.len() as u64,
+    }
+}
+
+fn reset_floor(file: CopyFile) -> u64 {
+    match file {
+        CopyFile::Keybinds => RESET_FLOOR_BINDS,
+        CopyFile::Macros => RESET_FLOOR_MACROS,
+        _ => RESET_FLOOR_LAYOUT_BYTES,
+    }
+}
+
+impl Builder<'_> {
+    /// Accounts that hold the last copy (or confirmation) of `thing` in `file` with a
+    /// main that had it: the "before" side of the reset guard.
+    fn holders(&self, thing: &str, file: &str) -> Vec<usize> {
+        (0..self.s.accounts.len())
+            .filter(|&k| Some(k) != self.s.main && self.s.accounts[k].dir_problem.is_none())
+            .filter(|&k| {
+                let key = (
+                    self.s.accounts[k].input.folder.clone(),
+                    thing.to_string(),
+                    file.to_string(),
+                );
+                matches!(self.last_copy.get(&key), Some(Some(_)))
+            })
+            .collect()
+    }
+
+    /// IMPROVEMENTS 1.3: the main's whole file for `file` is missing, empty or has lost most of
+    /// what the accounts hold from the last copy. Raises `MainLooksReset` once per run and
+    /// returns `true` (leave this thing out) unless the request answered it.
+    fn main_looks_reset(&mut self, file: CopyFile, src: &Path) -> bool {
+        if let Some(r) = self.reset_seen.get(&thing_key(file)) {
+            return *r;
+        }
+        let fs = self.fs();
+        let read = |p: &Path| -> Option<Vec<u8>> {
+            match fs.file_info(p) {
+                Ok(i) if !i.is_dir && !i.is_link && i.len <= crate::settings::MAX_SETTINGS_FILE => {
+                    fs.read_file(p).ok()
+                }
+                _ => None,
+            }
+        };
+        let now = reset_measure(file, read(src).as_deref());
+        let before = self
+            .holders(&thing_key(file), file.file_name())
+            .into_iter()
+            .map(|k| {
+                let p = self.s.accounts[k].dir.join(file.file_name());
+                reset_measure(file, read(&p).as_deref())
+            })
+            .max()
+            .unwrap_or(0);
+        let looks_reset =
+            before >= reset_floor(file) && now * 100 < before * RESET_FRACTION_PERCENT;
+        let leave_out = looks_reset && !self.request.answers.copy_reset_main.contains(&file);
+        if looks_reset {
+            self.s.basis.push(format!("reset {file:?} {before} {now}"));
+        }
+        if leave_out {
+            self.questions.push(Question::MainLooksReset {
+                thing: file,
+                before,
+                now,
+            });
+        }
+        self.reset_seen.insert(thing_key(file), leave_out);
+        leave_out
+    }
+
+    /// `docs/COPY-OPTIONS.md` section 6: the chosen settings groups for one account, as
+    /// one merge of the main's `config-cache.wtf` into the account's.
+    fn settings_copy(
+        &mut self,
+        j: usize,
+        m: usize,
+        d: &mut UnitDraft,
+        actions: &mut Vec<Action>,
+        notes: &mut Vec<Note>,
+    ) -> Result<(), EngineError> {
+        use crate::settings::{self as cs, SETTINGS_FILE};
+        let groups = self.request.settings.chosen();
+        if groups.is_empty() {
+            return Ok(());
+        }
+        let fs = self.fs();
+        let folder = self.s.accounts[j].input.folder.clone();
+        let label = self.label(j);
+        let main_rel = account_rel(&self.s.accounts[m].input.folder).join(SETTINGS_FILE);
+        let tgt_rel = account_rel(&folder).join(SETTINGS_FILE);
+        let main_path = self.version.folder.join(&main_rel);
+        let tgt_path = self.version.folder.join(&tgt_rel);
+        let main = match crate::steps::read_settings_checked(fs, &main_path)? {
+            Ok(b) => b,
+            Err(r) => {
+                notes.push(Note::SettingsFileRefused {
+                    on_main: true,
+                    reason: r,
+                });
+                return Ok(());
+            }
+        };
+        let target = match crate::steps::read_settings_checked(fs, &tgt_path)? {
+            Ok(b) => b,
+            Err(r) => {
+                notes.push(Note::SettingsFileRefused {
+                    on_main: false,
+                    reason: r,
+                });
+                return Ok(());
+            }
+        };
+        // IMPROVEMENTS 1.3 for settings: a group whose every name vanished from the main's file
+        // while the accounts hold it from the last copy.
+        let mut active = Vec::new();
+        for g in groups {
+            if let Some(leave_out) = self.reset_seen.get(g.key()) {
+                if !*leave_out {
+                    active.push(g);
+                }
+                continue;
+            }
+            let now = cs::group_count(main.as_deref(), g);
+            let mut before = 0;
+            if now == 0 {
+                for k in self.holders(g.key(), SETTINGS_FILE) {
+                    let p = self.s.accounts[k].dir.join(SETTINGS_FILE);
+                    if let Ok(Ok(b)) = crate::steps::read_settings_checked(fs, &p) {
+                        before = before.max(cs::group_count(b.as_deref(), g));
+                    }
+                }
+            }
+            let looks_reset = now == 0 && before > 0;
+            let leave_out = looks_reset && !self.request.answers.copy_reset_settings.contains(&g);
+            if looks_reset {
+                self.s
+                    .basis
+                    .push(format!("reset {} {before} {now}", g.key()));
+            }
+            if leave_out {
+                self.questions.push(Question::SettingsLookReset {
+                    group: g,
+                    before,
+                    now,
+                });
+            }
+            self.reset_seen.insert(g.key().to_string(), leave_out);
+            if !leave_out {
+                active.push(g);
+            }
+        }
+        if active.is_empty() {
+            return Ok(());
+        }
+        let names: Vec<&str> = active
+            .iter()
+            .flat_map(|g| g.names().iter().copied())
+            .collect();
+        let merged = cs::merge(main.as_deref(), target.as_deref(), &names);
+        let mut any_change = false;
+        let mut changes = Vec::new();
+        for g in &active {
+            let source = cs::group_digest(main.as_deref(), *g);
+            let before = cs::group_digest(target.as_deref(), *g);
+            let gc = merged.group(*g);
+            if gc.is_empty() {
+                self.confirm_group_same(d, &folder, *g, source);
+                if !gc.skipped.is_empty() {
+                    changes.push(SettingsChange {
+                        group: *g,
+                        changes: gc,
+                    });
+                }
+                continue;
+            }
+            any_change = true;
+            d.steps.push(Step::Mark {
+                data: serde_json::json!({
+                    "thing": g.key(),
+                    "file": SETTINGS_FILE,
+                    "sourceSha256": source,
+                    "targetSha256": before,
+                }),
+            });
+            changes.push(SettingsChange {
+                group: *g,
+                changes: gc,
+            });
+        }
+        let sha = restore::sha256_hex(&merged.bytes);
+        self.s.basis.push(format!("settings {folder:?} {sha}"));
+        if any_change && !merged.unchanged {
+            let temp_rel =
+                account_rel(&folder).join(temp_names::for_file(OsStr::new(SETTINGS_FILE), self.op));
+            let w = d.steps.len();
+            d.steps.push(Step::WriteTemp {
+                temp: rel(&temp_rel),
+                source: rel(&main_rel),
+                sha,
+                rp: None,
+                merge: Some(crate::steps::MergeSpec {
+                    target: rel(&tgt_rel),
+                    names: names.iter().map(|n| n.to_string()).collect(),
+                }),
+            });
+            if target.is_some() {
+                // Rule 10: the whole original file goes into the restore point first.
+                let item = crate::content::describe(
+                    fs,
+                    self.platform.links.as_ref(),
+                    &tgt_path,
+                    rel(&tgt_rel),
+                    format!("{label}'s own game settings file"),
+                    true,
+                )?
+                .item;
+                let tid = fs.file_info(&tgt_path)?.identity;
+                d.items.push(item);
+                d.steps.push(mv(
+                    rel(&tgt_rel),
+                    slot_placeholder(&tgt_rel),
+                    IdSource::Known(tid),
+                    MoveRole::Aside,
+                    None,
+                ));
+            }
+            d.steps.push(mv(
+                rel(&temp_rel),
+                rel(&tgt_rel),
+                IdSource::Step(w),
+                MoveRole::Install,
+                None,
+            ));
+            self.needed += merged.bytes.len() as u64;
+            actions.push(Action::CopySettings {
+                groups: changes
+                    .iter()
+                    .filter(|c| !c.changes.is_empty())
+                    .map(|c| c.group)
+                    .collect(),
+            });
+        }
+        let p = self.plan_mut(j);
+        for c in &changes {
+            if !c.changes.is_empty() && !p.loses_settings.contains(&c.group) {
+                p.loses_settings.push(c.group);
+            }
+        }
+        p.settings.extend(changes);
+        Ok(())
+    }
+
+    /// Finding A for a settings group: its values already equal the main's.
+    fn confirm_group_same(
+        &mut self,
+        d: &mut UnitDraft,
+        folder: &OsStr,
+        group: SettingsGroup,
+        digest: String,
+    ) {
+        let file = crate::settings::SETTINGS_FILE.to_string();
+        let key = (folder.to_os_string(), group.key().to_string(), file.clone());
+        if self.last_copy.get(&key) == Some(&Some(digest.clone())) {
+            return;
+        }
+        self.last_copy.insert(key, Some(digest.clone()));
+        self.s
+            .basis
+            .push(format!("same {folder:?} {} {digest}", group.key()));
+        d.steps.push(Step::Mark {
+            data: serde_json::json!({
+                "thing": group.key(),
+                "file": file,
+                "sha256": digest,
+                "same": true,
+            }),
+        });
+    }
 }

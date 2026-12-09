@@ -172,6 +172,12 @@ pub enum Step {
         sha: String,
         #[serde(default)]
         rp: Option<RestorePointId>,
+        /// Chosen settings (`docs/COPY-OPTIONS.md`): instead of a copy of `source`, the
+        /// temp holds the merge of `source` (the main's `config-cache.wtf`) into
+        /// `target` for these names, recomputed from both files now and refused unless
+        /// it is exactly what was planned (`sha`).
+        #[serde(default)]
+        merge: Option<MergeSpec>,
     },
     /// A record only, no disk change (the C0 "planned" record of a copy).
     Mark { data: Value },
@@ -759,6 +765,29 @@ pub(crate) fn run(
         }
         Step::Adopt { .. } | Step::Mark { .. } => Ok(json!({})),
         Step::WriteTemp {
+            temp,
+            source,
+            sha,
+            merge: Some(spec),
+            ..
+        } => {
+            let (t, s) = (ctx.abs(temp), ctx.abs(source));
+            ctx.fenced(&t)?;
+            let main = read_settings(fs, &s)?;
+            let target = read_settings(fs, &ctx.abs(&spec.target))?;
+            let names: Vec<&str> = spec.names.iter().map(String::as_str).collect();
+            let merged = crate::settings::merge(main.as_deref(), target.as_deref(), &names);
+            if restore::sha256_hex(&merged.bytes) != *sha {
+                return Err(unexpected("the settings files changed since the plan"));
+            }
+            let id = fs.write_new_file(&t, &merged.bytes)?;
+            if ctx.sha_of(&t)? != *sha {
+                fs.remove_own_file(&t, id)?;
+                return Err(unexpected("the merged settings file did not verify"));
+            }
+            Ok(json!({ "id": id }))
+        }
+        Step::WriteTemp {
             temp, source, sha, ..
         } => {
             let (t, s) = (ctx.abs(temp), ctx.abs(source));
@@ -1169,4 +1198,56 @@ fn make_point_with_links(
         path,
         identity,
     })
+}
+
+/// What a settings merge writes: the account's file and the chosen names.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MergeSpec {
+    /// The account's `config-cache.wtf`, relative to the version folder.
+    pub target: EncodedPath,
+    pub names: Vec<String>,
+}
+
+/// Why a settings file is not read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SettingsRefusal {
+    /// Larger than [`crate::settings::MAX_SETTINGS_FILE`]: not a settings file.
+    TooLarge,
+    /// A link (never followed) or a folder.
+    NotAPlainFile,
+}
+
+/// Read a settings file: `None` when absent; refused when it is a link, a folder or over
+/// the size cap. Never follows a link.
+pub(crate) fn read_settings_checked(
+    fs: &dyn linkstone_core::platform::Fs,
+    path: &Path,
+) -> Result<Result<Option<Vec<u8>>, SettingsRefusal>, PlatformError> {
+    let info = match fs.file_info(path) {
+        Ok(i) => i,
+        Err(e) if e.is_not_found() => return Ok(Ok(None)),
+        Err(e) => return Err(e),
+    };
+    if info.is_link || info.is_dir {
+        return Ok(Err(SettingsRefusal::NotAPlainFile));
+    }
+    if info.len > crate::settings::MAX_SETTINGS_FILE {
+        return Ok(Err(SettingsRefusal::TooLarge));
+    }
+    Ok(Ok(Some(fs.read_file(path)?)))
+}
+
+fn read_settings(
+    fs: &dyn linkstone_core::platform::Fs,
+    path: &Path,
+) -> Result<Option<Vec<u8>>, StepError> {
+    match read_settings_checked(fs, path)? {
+        Ok(b) => Ok(b),
+        Err(r) => Err(unexpected(format!(
+            "{} is not a settings file Linkstone reads ({r:?})",
+            path.display()
+        ))),
+    }
 }

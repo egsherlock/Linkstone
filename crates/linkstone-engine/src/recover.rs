@@ -367,6 +367,7 @@ fn sweep(
         previous_main: None,
         from: None,
         labels: Vec::new(),
+        settings: None,
     };
     journal.append(
         op,

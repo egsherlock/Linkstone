@@ -400,3 +400,100 @@ fn point_bytes(fs: &dyn linkstone_core::platform::Fs, store: &Store, id: &Restor
         .map(|e| walk::totals(&e).bytes)
         .unwrap_or(0)
 }
+
+/// Where an account's own addon settings from before it was linked are kept, when
+/// bringing them back now would be accepted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BeforeLinking {
+    pub account: AccountId,
+    /// The operation whose restore point holds them: bring back `from` this operation,
+    /// with only this account in the request.
+    pub op: OpId,
+    /// When that operation ran.
+    pub when: String,
+}
+
+/// Per account (never the main), the operation whose restore point holds the account's
+/// own addon settings from before it was linked, with its time. Listed only when bringing
+/// that operation back for that account alone would be accepted now: the operation
+/// finished, the folder was set aside rather than adopted, its restore point is present
+/// and complete, the main has not changed since, and it was not already brought back.
+/// After a bring back and a new link, the newer link's restore point is the one named.
+/// Reads only: no plan, no lock.
+pub fn before_linking(
+    platform: &Platform,
+    version: &VersionInput,
+) -> Result<Vec<BeforeLinking>, EngineError> {
+    let fs = platform.fs.as_ref();
+    let store = Store::new(&version.folder);
+    let contents = journal::read(fs, &store.linkstone_dir().join(JOURNAL_FILE))?;
+    if contents.health != Health::Healthy {
+        return Ok(Vec::new());
+    }
+    let ops = view(&contents);
+    let main = crate::plan::journal_main(&ops);
+    let mut moved: BTreeSet<EncodedPath> = BTreeSet::new();
+    for o in &ops {
+        for uv in o.units.values().filter(|u| u.end == Some(End::Committed)) {
+            for s in &uv.spec.steps {
+                if let Step::Move {
+                    from,
+                    role: MoveRole::Restore,
+                    ..
+                } = s
+                {
+                    moved.insert(from.clone());
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for a in &version.accounts {
+        if main.as_ref().is_some_and(|m| m.as_os_str() == a.folder) {
+            continue;
+        }
+        // The first finished operation, oldest first, that set this account's own folder
+        // aside into a restore point not since brought back.
+        let mut found = None;
+        'ops: for o in &ops {
+            if o.end != Some(End::Committed) {
+                continue;
+            }
+            for (folder, spec) in undoable_units(o) {
+                if folder != a.folder || spec.steps.iter().any(|s| matches!(s, Step::Adopt { .. }))
+                {
+                    continue;
+                }
+                if let crate::plan::PastP::Folder { slot } = crate::plan::past_of(&spec, &folder).p
+                    && !moved.contains(&slot)
+                {
+                    found = Some((o, spec));
+                    break 'ops;
+                }
+            }
+        }
+        let Some((o, spec)) = found else { continue };
+        if crate::plan::main_changed_since(&ops, o) {
+            continue;
+        }
+        let complete = spec.steps.iter().all(|s| match s {
+            Step::MakeRestorePoint { manifest, .. } => {
+                matches!(store.check(fs, &manifest.id), Ok(Check::Complete(_)))
+            }
+            _ => true,
+        }) && spec
+            .steps
+            .iter()
+            .any(|s| matches!(s, Step::MakeRestorePoint { .. }));
+        if !complete {
+            continue;
+        }
+        out.push(BeforeLinking {
+            account: a.id.clone(),
+            op: o.op,
+            when: o.ts.clone(),
+        });
+    }
+    Ok(out)
+}

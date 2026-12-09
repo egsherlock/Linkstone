@@ -12,10 +12,11 @@ use linkstone_core::classify::Kind as KClass;
 use linkstone_core::model::{AccountId, OpId};
 use linkstone_core::platform::{Identity, Node, Platform, ProcessProbe};
 use linkstone_core::restore::{Check, CheckDepth, Store};
+use linkstone_engine::settings::{SETTINGS_FILE, group_count, group_digest};
 use linkstone_engine::{
     Action, Answers, Blocker, Change, EngineError, ExecOptions, ExecReport, GameCheck, Loss,
-    NotUndoable, NullSink, OpKind, Plan, ProcessGameCheck, Request, RequestKind, VersionInput,
-    Winner, current_main, exec, history, plan, recover,
+    NotUndoable, NullSink, OpKind, Plan, ProcessGameCheck, Request, RequestKind, SettingGroups,
+    SettingsGroup, VersionInput, Winner, current_main, exec, history, plan, recover,
 };
 use linkstone_scan::checks::{self, CheckOptions, Checks, FixedSession, Session};
 use linkstone_scan::detect::Version;
@@ -86,6 +87,9 @@ pub struct VersionRun<'a> {
     labels: BTreeMap<AccountId, String>,
     pub surprises: Vec<String>,
     pub accounts: usize,
+    /// The settings switches, as the app keeps them: on from step e2, sent with every
+    /// link, fix and update afterwards.
+    settings: SettingGroups,
 }
 
 fn mb(b: u64) -> String {
@@ -129,6 +133,7 @@ impl<'a> VersionRun<'a> {
             labels: BTreeMap::new(),
             surprises: Vec::new(),
             accounts: 0,
+            settings: SettingGroups::default(),
         }
     }
 
@@ -431,6 +436,7 @@ impl<'a> VersionRun<'a> {
         self.step_c();
         self.step_d();
         self.step_e();
+        self.step_e_settings();
         self.step_f();
         self.step_g();
         self.step_h();
@@ -548,7 +554,9 @@ impl<'a> VersionRun<'a> {
             self.finish(out, t);
             return;
         }
-        let req = Request::new(RequestKind::Link).with_accounts(self.others(&input));
+        let req = Request::new(RequestKind::Link)
+            .with_settings(self.settings)
+            .with_accounts(self.others(&input));
         let Some(p) = self.plan_of(&mut out, &v, &input, &req) else {
             self.finish(out, t);
             return;
@@ -704,7 +712,12 @@ impl<'a> VersionRun<'a> {
                 counts(st.rows.iter().map(|r| r.status))
             ));
             let input = self.input(&v, &st, None);
-            if let Some(p) = self.plan_of(&mut out, &v, &input, &Request::new(RequestKind::Fix)) {
+            if let Some(p) = self.plan_of(
+                &mut out,
+                &v,
+                &input,
+                &Request::new(RequestKind::Fix).with_settings(self.settings),
+            ) {
                 out.fact(format!(
                     "fix plan: {}",
                     counts(p.accounts.iter().map(|a| &a.change))
@@ -777,8 +790,12 @@ impl<'a> VersionRun<'a> {
                 counts(st.rows.iter().map(|r| r.status))
             ));
             let input = self.input(&v, &st, None);
-            if let Some(p) = self.plan_of(&mut out, &v, &input, &Request::new(RequestKind::Update))
-            {
+            if let Some(p) = self.plan_of(
+                &mut out,
+                &v,
+                &input,
+                &Request::new(RequestKind::Update).with_settings(self.settings),
+            ) {
                 self.run(&mut out, &v, &input, &p);
             }
         }
@@ -800,15 +817,193 @@ impl<'a> VersionRun<'a> {
                     ));
                 }
                 let input = self.input(&v, &st, None);
-                if let Some(p) =
-                    self.plan_of(&mut out, &v, &input, &Request::new(RequestKind::Update))
-                {
+                if let Some(p) = self.plan_of(
+                    &mut out,
+                    &v,
+                    &input,
+                    &Request::new(RequestKind::Update).with_settings(self.settings),
+                ) {
                     if p.changes_anything() {
                         out.fail("an update plan after identical bytes would change something");
                     } else {
                         out.fact("identical bytes: no change reported, update plan empty");
                     }
                 }
+            }
+        }
+        self.finish(out, t);
+    }
+
+    /// Replace the main's `config-cache.wtf` line for `name` (added when missing), as the
+    /// game would rewrite it.
+    fn set_main_setting(
+        &self,
+        v: &Version,
+        st: &VersionStatus,
+        name: &str,
+        value: &str,
+    ) -> Result<(), String> {
+        let main = st
+            .main
+            .as_ref()
+            .and_then(|m| v.account(&m.0))
+            .ok_or("no main")?;
+        let file = main.path.join("config-cache.wtf");
+        let old = self.platform.fs.read_file(&file).unwrap_or_default();
+        let prefix = format!("SET {name} ");
+        let line = format!("SET {name} \"{value}\"\r");
+        let mut out: Vec<u8> = Vec::new();
+        let mut found = false;
+        for l in old.split(|b| *b == b'\n').filter(|l| !l.is_empty()) {
+            if l.starts_with(prefix.as_bytes()) {
+                out.extend_from_slice(line.as_bytes());
+                found = true;
+            } else {
+                out.extend_from_slice(l);
+            }
+            out.push(b'\n');
+        }
+        if !found {
+            out.extend_from_slice(line.as_bytes());
+            out.push(b'\n');
+        }
+        let temp = main.path.join("config-cache.wtf.rehearsal-temp");
+        self.platform
+            .fs
+            .write_new_file(&temp, &out)
+            .map_err(|e| format!("temp write failed: {:?}", e.kind))?;
+        self.platform
+            .fs
+            .replace_file(&temp, &file)
+            .map_err(|e| format!("replace failed: {:?}", e.kind))?;
+        Ok(())
+    }
+
+    fn settings_request(&self) -> Request {
+        Request::new(RequestKind::Update)
+            .with_share(linkstone_core::model::ShareSet {
+                keybinds: false,
+                macros: false,
+                hud_layout: false,
+                ..Default::default()
+            })
+            .with_settings(self.settings)
+    }
+
+    fn step_e_settings(&mut self) {
+        let t = Instant::now();
+        let mut out = StepOutcome::new(
+            "e2. camera and nameplates copied as chosen settings; a seen flag is not a change",
+        );
+        let Some((v, st, _)) = self.evaluate() else {
+            return;
+        };
+        let groups = [SettingsGroup::Camera, SettingsGroup::Nameplates];
+        let main_file = st
+            .main
+            .as_ref()
+            .and_then(|m| v.account(&m.0))
+            .map(|m| m.path.join(SETTINGS_FILE));
+        let main_bytes = main_file
+            .as_ref()
+            .and_then(|f| self.platform.fs.read_file(f).ok());
+        if groups
+            .iter()
+            .all(|g| group_count(main_bytes.as_deref(), *g) == 0)
+        {
+            out.fact("the main has no camera or nameplate settings: not run on this version");
+            self.finish(out, t);
+            return;
+        }
+        // The player turns Camera and Nameplates on.
+        self.settings = SettingGroups {
+            camera: true,
+            nameplates: true,
+            ..SettingGroups::default()
+        };
+        let input = self.input(&v, &st, None);
+        let Some(p) = self.plan_of(&mut out, &v, &input, &self.settings_request()) else {
+            self.finish(out, t);
+            return;
+        };
+        let (mut changed, mut added, mut removed) = (0, 0, 0);
+        for a in &p.accounts {
+            for c in &a.settings {
+                changed += c.changes.changed.len();
+                added += c.changes.added.len();
+                removed += c.changes.removed.len();
+            }
+        }
+        out.fact(format!(
+            "settings plan: {changed} changed, {added} added, {removed} removed across {} accounts",
+            p.accounts.iter().filter(|a| !a.settings.is_empty()).count()
+        ));
+        self.run(&mut out, &v, &input, &p);
+        let Some((v, st, _)) = self.after(&mut out) else {
+            self.finish(out, t);
+            return;
+        };
+        self.expect_all_linked(&mut out, &st);
+        // Every account's camera and nameplate values are now the main's.
+        let main_bytes = main_file
+            .as_ref()
+            .and_then(|f| self.platform.fs.read_file(f).ok());
+        for r in st.rows.iter().filter(|r| !r.is_main) {
+            let Some(a) = v.account(&r.account.0) else {
+                continue;
+            };
+            let bytes = self.platform.fs.read_file(&a.path.join(SETTINGS_FILE)).ok();
+            for g in groups {
+                if group_digest(bytes.as_deref(), g) != group_digest(main_bytes.as_deref(), g) {
+                    out.fail(format!(
+                        "{}'s {} differ from the main's after the copy",
+                        self.label(&r.account),
+                        g.label()
+                    ));
+                }
+            }
+        }
+        // The game rewrites a "seen" flag on the main: not a change.
+        if let Err(e) = self.set_main_setting(&v, &st, "seenRegionalChatDisabled", "1") {
+            out.fail(e);
+        }
+        self.base = self.snap();
+        if let Some((v, st, _)) = self.evaluate() {
+            if st
+                .rows
+                .iter()
+                .any(|r| r.status != Status::Main && r.status != Status::Linked)
+            {
+                out.fail(format!(
+                    "a seen flag reported as a change: {}",
+                    counts(st.rows.iter().map(|r| r.status))
+                ));
+            } else {
+                out.fact("a seen flag changed on the main: no change reported");
+            }
+            // A chosen setting changes: every account needs an update.
+            if let Err(e) = self.set_main_setting(&v, &st, "cameraDistanceMaxZoomFactor", "1.9") {
+                out.fail(e);
+            }
+            self.base = self.snap();
+        }
+        if let Some((v, st, _)) = self.evaluate() {
+            for r in st.rows.iter().filter(|r| !r.is_main) {
+                if r.status != Status::NeedsUpdate {
+                    out.fail(format!(
+                        "{} is {:?} after a camera change, expected needs update",
+                        self.label(&r.account),
+                        r.status
+                    ));
+                }
+            }
+            let input = self.input(&v, &st, None);
+            if let Some(p) = self.plan_of(&mut out, &v, &input, &self.settings_request()) {
+                self.run(&mut out, &v, &input, &p);
+            }
+            if let Some((_, st, _)) = self.after(&mut out) {
+                self.expect_all_linked(&mut out, &st);
+                out.fact("camera change: needs update, then linked after the update");
             }
         }
         self.finish(out, t);
@@ -1051,7 +1246,12 @@ impl<'a> VersionRun<'a> {
             if let Some((v, st, _)) = self.evaluate() {
                 let input = self.input(&v, &st, None);
                 let upd = self
-                    .plan_of(&mut out, &v, &input, &Request::new(RequestKind::Update))
+                    .plan_of(
+                        &mut out,
+                        &v,
+                        &input,
+                        &Request::new(RequestKind::Update).with_settings(self.settings),
+                    )
                     .and_then(|p| self.run(&mut out, &v, &input, &p));
                 if let Some(r) = upd
                     && let Some((v, st, _)) = self.evaluate()
@@ -1067,8 +1267,12 @@ impl<'a> VersionRun<'a> {
         // An Update now brings everyone back up to date.
         if let Some((v, st, _)) = self.evaluate() {
             let input = self.input(&v, &st, None);
-            if let Some(p) = self.plan_of(&mut out, &v, &input, &Request::new(RequestKind::Update))
-            {
+            if let Some(p) = self.plan_of(
+                &mut out,
+                &v,
+                &input,
+                &Request::new(RequestKind::Update).with_settings(self.settings),
+            ) {
                 self.run(&mut out, &v, &input, &p);
             }
         }
@@ -1136,7 +1340,9 @@ impl<'a> VersionRun<'a> {
         };
         let exe = self.exe(&v);
         let input = self.input(&v, &st, None);
-        let req = Request::new(RequestKind::Link).with_accounts(self.others(&input));
+        let req = Request::new(RequestKind::Link)
+            .with_settings(self.settings)
+            .with_accounts(self.others(&input));
         let quiet = self.plan_of(&mut out, &v, &input, &req);
         self.replica
             .processes
@@ -1205,7 +1411,9 @@ impl<'a> VersionRun<'a> {
         };
         let input = self.input(&v, &st, None);
         let others = self.others(&input);
-        let req = Request::new(RequestKind::Link).with_accounts(others.clone());
+        let req = Request::new(RequestKind::Link)
+            .with_settings(self.settings)
+            .with_accounts(others.clone());
         let Some(p) = self.plan_of(&mut out, &v, &input, &req) else {
             self.finish(out, t);
             return;
@@ -1312,7 +1520,9 @@ impl<'a> VersionRun<'a> {
             return;
         };
         let input = self.input(&v, &st, None);
-        let req = Request::new(RequestKind::Link).with_accounts(self.others(&input));
+        let req = Request::new(RequestKind::Link)
+            .with_settings(self.settings)
+            .with_accounts(self.others(&input));
         if let Some(p) = self.plan_of(&mut out, &v, &input, &req) {
             out.fact(format!(
                 "plan: {}",
