@@ -60,8 +60,7 @@ Nothing is in flight. Every agent's work is committed and pushed.
    reads the real folders, but it reads all of them. `--fake` needs no permission.
 4. **Pushing to GitHub** in a new session, and tags, releases or anything public. (The
    owner asked for the pushes made during the overnight build.)
-5. **Deleting the Linux-side build folders** under "Housekeeping": they are outside this
-   project.
+5. **Deleting anything outside this project.**
 
 ## First real run: checklist
 
@@ -203,9 +202,8 @@ owner's OK. Nothing is left there, and this repo has no extra worktree. The next
 verification makes its own clean worktree (see "Verify a subagent's work" above) and
 removes it with `git worktree remove` when done.
 
-- In Ubuntu's home, still there (about 9 GB; outside this project, so ask the owner before
-  deleting): `linkstone-target` (the build folder the Linux command above uses; deleting it
-  only makes the next Linux run build from nothing), `linkstone-verify-target`, `lsr3`,
-  `lsr4`.
+- The Linux-side build folders in Ubuntu's home were deleted the same day, also with the
+  owner's OK. The Linux command above makes `linkstone-target` again, so the next Linux
+  run builds from nothing.
 - Inside this project, safe to remove but they may hold junctions, so remove them with a
   tool that does not follow links: `target/backup-staging`, `target/rehearsal-check`.
