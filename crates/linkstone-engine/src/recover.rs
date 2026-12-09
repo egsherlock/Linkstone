@@ -355,6 +355,7 @@ fn sweep(
                 link: None,
                 rp: Some(rp.clone()),
                 unlock: None,
+                refuse_read_only: false,
             });
         }
         steps.extend(drops);

@@ -1512,26 +1512,34 @@ fn x5_main_change_interrupted_then_recovery_with_the_game_running() {
 fn section_4_notes_newer_characters_folder_target_and_missing_backup_file() {
     let fx = Fx::new(|v| {
         let m = v.add_account("100#1");
-        m.write("bindings-cache.wtf", b"main binds\n");
+        m.write("bindings-cache.wtf", b"bind A JUMP\nbind B SIT\n");
         m.write("macros-cache.txt", b"main macros\n");
         let a = v.add_account("100#2");
         a.add_character("Realm", "Hero");
         v.add_account("100#3");
         names(&["100#1", "100#2", "100#3"])
     });
-    // CP-03: account 2's keybinds are newer than the main's.
+    // CP-03: account 2's keybinds are newer than the main's (and hold some, so there is
+    // something to lose).
     std::thread::sleep(std::time::Duration::from_millis(30));
-    fx.v.account("100#2")
-        .write("bindings-cache.wtf", b"changed on the alt\n");
+    fx.v.account("100#2").write(
+        "bindings-cache.wtf",
+        b"bind A JUMP\nbind C FOLLOW\nbind D SIT\n",
+    );
     // CP-11-like: account 3's macros file is a folder.
     let m3 = fx.v.account("100#3").path().join("macros-cache.txt");
     mv(&fx, &m3, &fx.install.elsewhere().join("m3"));
     linkstone_testkit::tree::mkdir(fx.install.guard(), &m3);
     let p = fx.plan(&link());
     let a2 = &p.accounts[1].notes;
-    assert!(a2.contains(&Note::NewerThanMain {
-        file: linkstone_engine::CopyFile::Keybinds
-    }));
+    assert!(
+        a2.contains(&Note::NewerThanMain {
+            file: linkstone_engine::CopyFile::Keybinds,
+            main_count: Some(2),
+            own_count: Some(3),
+        }),
+        "{a2:?}"
+    );
     assert!(a2.contains(&Note::CharactersKeepOwn { count: 1 }));
     assert!(p.accounts[2].notes.contains(&Note::TargetNotAFile {
         file: linkstone_engine::CopyFile::Macros

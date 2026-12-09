@@ -693,6 +693,15 @@ message: "Your main's keybinds file is empty, so it wasn't copied."
 **CP-03 Target newer than the main's** (the user changed keybinds on an alt). Show before
 acting: "WoW3's keybinds were changed more recently than your main's. They'll be replaced
 and kept in the backup."
+**As built:** the note is raised when the account's file is newer than the main's and
+differs from it. For keybinds and macros it carries how many each side's file holds,
+measured as the reset guard measures them (lines starting `bind `; `MACRO ` or `VER `
+lines), after a UTF-8 byte-order mark, and only from the content the plan hashed. A count
+is left out when a file cannot be read, changed after it was hashed, or counts none but
+is not empty (UTF-16, a format Linkstone does not know); the HUD layout never has counts.
+The note is not raised for an account keybinds or macros file that is empty in fact (no
+bytes, or only blank lines): nothing would be lost. The file is still replaced and kept
+in the restore point. Measuring never fails a plan.
 
 **CP-04 Partial copy.** Impossible at the target by construction (temp then rename). A crash
 leaves only a temp file, cleaned by recovery (I-11). **As built:** a temp file whose content
@@ -719,6 +728,21 @@ agreed file has its read-only flag (the Locked flag on macOS) cleared on the fil
 is replaced, and is locked again if the change is rolled back. A read-only account-level
 `config-cache.wtf` is never unlocked for the settings merge: its game options are left
 alone with a note.
+**As built (locked after the review):** what happens to a file locked between the
+review and the run depends on the file.
+- Keybinds, macros and the HUD layout: the plan built again before the run asks about
+  it, so the run is refused as out of date and the review shows the question.
+- The account's `config-cache.wtf` (the settings merge): the plan built again asks
+  nothing; it leaves the file out with a note, so the run is refused as out of date and
+  the review shows the file left alone.
+- Locked during the run, after that rebuild: caught when the account's turn starts
+  (I-3), or right before the file is moved aside if it happens while that account is
+  being changed. That account's change is refused and rolled back, the file left exactly
+  as it is and never unlocked; the player sees it as a failed account.
+- A lock set in the instant between that last check and the move itself can still get
+  through (on Windows and Linux a rename moves a read-only file); the file then goes
+  into the restore point as it was, still read-only.
+- A file the user agreed to replace behaves as before.
 
 **CP-09 Main's file is read-only.** Windows file copy carries attributes over
 (SOURCE https://doc.rust-lang.org/std/fs/fn.copy.html and

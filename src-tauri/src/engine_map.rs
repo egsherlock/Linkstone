@@ -322,8 +322,16 @@ pub fn note(account: &str, n: &ENote) -> PlanNote {
     let account_id = || account.to_string();
     match n {
         ENote::AlreadyLinked => P::AlreadyLinked,
-        ENote::NewerThanMain { file } => match file_thing(*file) {
-            Some(thing) => P::ChangedMoreRecently { thing },
+        ENote::NewerThanMain {
+            file,
+            main_count,
+            own_count,
+        } => match file_thing(*file) {
+            Some(thing) => P::ChangedMoreRecently {
+                thing,
+                main_count: *main_count,
+                own_count: *own_count,
+            },
             None => P::Other { name: kind_name(n) },
         },
         ENote::StrayFile => P::UnexpectedFile,
@@ -1124,6 +1132,21 @@ mod no_variant_dropped {
         assert_eq!(
             j(json!({"kind": "broken", "code": 5})),
             json!({"kind": "broken", "osError": 5})
+        );
+        // CP-03: the old shape (no counts) still reads; counts go out when known.
+        assert_eq!(
+            j(json!({"kind": "newerThanMain", "file": "keybinds"})),
+            json!({"kind": "changedMoreRecently", "thing": "keybinds"})
+        );
+        assert_eq!(
+            j(json!({"kind": "newerThanMain", "file": "macros", "main_count": 4, "own_count": 7})),
+            json!({"kind": "changedMoreRecently", "thing": "macros", "mainCount": 4, "ownCount": 7})
+        );
+        assert_eq!(
+            j(
+                json!({"kind": "newerThanMain", "file": "keybinds", "main_count": 4, "own_count": null})
+            ),
+            json!({"kind": "changedMoreRecently", "thing": "keybinds", "mainCount": 4})
         );
         assert_eq!(
             j(

@@ -131,9 +131,18 @@ pub enum Action {
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Note {
     AlreadyLinked,
-    /// CP-03.
+    /// CP-03. `main_count`, `own_count`: how many keybinds or macros the main's file and
+    /// the account's own file hold (the reset guard's measure: `bind` lines, macros);
+    /// `None` for any other file, or when a file could not be measured, including one
+    /// that counts none but is not empty (`hashed_count`). Never raised for an account
+    /// keybinds or macros file that is empty in fact (no bytes, or only blank lines):
+    /// nothing would be lost.
     NewerThanMain {
         file: CopyFile,
+        #[serde(default)]
+        main_count: Option<u64>,
+        #[serde(default)]
+        own_count: Option<u64>,
     },
     /// EX-14.
     StrayFile,
@@ -916,7 +925,20 @@ fn mv(
         link,
         rp: None,
         unlock: None,
+        refuse_read_only: false,
     }
+}
+
+/// CP-08: the move setting aside an account file the plan saw unlocked, which the user
+/// was therefore never asked about: refused at run time if it has been locked since.
+fn refuse_if_locked(mut s: Step) -> Step {
+    if let Step::Move {
+        refuse_read_only, ..
+    } = &mut s
+    {
+        *refuse_read_only = true;
+    }
+    s
 }
 
 impl<'a> Builder<'a> {
@@ -1876,7 +1898,22 @@ impl Builder<'_> {
                     if let (Some(a), Some(b)) = (tinfo.modified, src_info.modified)
                         && a > b
                     {
-                        notes.push(Note::NewerThanMain { file });
+                        let (main_count, own_count) = match file {
+                            CopyFile::Keybinds | CopyFile::Macros => (
+                                hashed_count(fs, file, &src, &sha),
+                                hashed_count(fs, file, &tgt, &tsha),
+                            ),
+                            _ => (None, None),
+                        };
+                        // An account file that is empty in fact loses nothing (it is
+                        // still replaced and kept in the restore point).
+                        if own_count != Some(0) {
+                            notes.push(Note::NewerThanMain {
+                                file,
+                                main_count,
+                                own_count,
+                            });
+                        }
                     }
                     self.s
                         .basis
@@ -1917,11 +1954,11 @@ impl Builder<'_> {
                     MoveRole::Aside,
                     None,
                 );
-                // CP-08: asked about and answered "Replace it" (above).
-                if let (Step::Move { unlock, .. }, Some(a)) = (&mut aside, existing_attrs)
-                    && a.read_only
-                {
-                    *unlock = Some(a);
+                // CP-08: asked about and answered "Replace it" (above). Otherwise the file
+                // was not read-only when planned, and must not be when it is moved.
+                match (&mut aside, existing_attrs) {
+                    (Step::Move { unlock, .. }, Some(a)) if a.read_only => *unlock = Some(a),
+                    _ => aside = refuse_if_locked(aside),
                 }
                 d.steps.push(aside);
                 if !loses.contains(&file.loss()) {
@@ -3342,6 +3379,30 @@ fn read_measured(fs: &dyn linkstone_core::platform::Fs, p: &Path) -> Option<Vec<
     }
 }
 
+/// CP-03's counts: the file's measure, taken only from bytes that are exactly the content
+/// the plan hashed (`sha`, which the basis pins), so a count never describes anything the
+/// staleness check does not cover. A UTF-8 byte-order mark is skipped. Zero is a
+/// positive finding only: `Some(0)` just for a file that is empty in fact (no bytes, or
+/// only blank lines); a file with other content that counts none (UTF-16, a format
+/// Linkstone does not know) is `None`. `None` too when the file cannot be read or
+/// measured, or changed after it was hashed; never an error.
+fn hashed_count(
+    fs: &dyn linkstone_core::platform::Fs,
+    file: CopyFile,
+    p: &Path,
+    sha: &str,
+) -> Option<u64> {
+    let b = read_measured(fs, p)?;
+    if restore::sha256_hex(&b) != sha {
+        return None;
+    }
+    let body = b.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&b);
+    match reset_measure(file, Some(body)) {
+        0 if !body.iter().all(u8::is_ascii_whitespace) => None,
+        n => Some(n),
+    }
+}
+
 /// The wiped-main guards' test (before/now and first copy alike): `main` against `theirs`
 /// in the thing's measure. `main_copies`: the main's file is there and not empty. A
 /// missing or empty main file is never copied (`Note::MainFileMissing`,
@@ -3704,13 +3765,15 @@ impl Builder<'_> {
                 .item;
                 let tid = fs.file_info(&tgt_path)?.identity;
                 d.items.push(item);
-                d.steps.push(mv(
+                // A read-only account file is left alone (above), so one locked since the
+                // plan is refused at the move, never unlocked.
+                d.steps.push(refuse_if_locked(mv(
                     rel(&tgt_rel),
                     slot_placeholder(&tgt_rel),
                     IdSource::Known(tid),
                     MoveRole::Aside,
                     None,
-                ));
+                )));
             }
             d.steps.push(mv(
                 rel(&temp_rel),

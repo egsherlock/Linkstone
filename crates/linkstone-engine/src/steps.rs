@@ -114,6 +114,13 @@ pub enum Step {
         /// read-only back (`Fs::restore_read_only`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         unlock: Option<Attributes>,
+        /// CP-08: a file the plan saw unlocked, which the user was therefore never asked
+        /// about. If it is read-only (or Locked) when the move comes, someone locked it
+        /// after the review: the move is refused and the change rolled back, rather than
+        /// replacing a locked file without the user's word (a rename succeeds on a
+        /// read-only file on Windows and Linux).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        refuse_read_only: bool,
     },
     /// Build a new link at the temporary name T (I-5, S3). `pin`: the identity the target
     /// (the main's settings folder) must have, as a plain folder inside the version (H-2).
@@ -269,6 +276,23 @@ fn unexpected(what: impl Into<String>) -> StepError {
     StepError::Failed(EngineError::Core(CoreError::Unexpected {
         what: what.into(),
     }))
+}
+
+/// CP-08: a file (not a folder) at `p` that is read-only or Locked now. Used only for a
+/// move the plan made of a file it saw unlocked (`Step::Move::refuse_read_only`); an
+/// unreadable file reads as not locked, and the move itself then fails as before.
+pub(crate) fn locked_since_plan(fs: &dyn linkstone_core::platform::Fs, p: &Path) -> bool {
+    fs.file_info(p)
+        .is_ok_and(|i| !i.is_dir && !i.is_link && i.attributes.read_only)
+}
+
+/// The detail for that refusal: the path inside the version folder only (it reaches the
+/// player's "Copy report", so no user or drive names).
+pub(crate) fn locked_since_plan_message(from: &EncodedPath) -> String {
+    format!(
+        "{} was made read-only after the plan was shown; it is left as it is",
+        from.display_lossy()
+    )
 }
 
 fn attention(kind: AttentionKind, path: &EncodedPath, other: Option<&EncodedPath>) -> StepError {
@@ -699,8 +723,14 @@ pub(crate) fn run(
             to,
             id,
             unlock,
+            refuse_read_only,
             ..
         } => {
+            // CP-08: a move either may unlock (agreed) or must refuse a lock, never both.
+            debug_assert!(
+                !(unlock.is_some() && *refuse_read_only),
+                "a move both unlocks and refuses read-only: {from:?}"
+            );
             let (f, t) = (ctx.abs(from), ctx.abs(to));
             ctx.fenced(&f)?;
             ctx.fenced(&t)?;
@@ -713,6 +743,9 @@ pub(crate) fn run(
                     f.display()
                 )));
             };
+            if *refuse_read_only && locked_since_plan(fs, &f) {
+                return Err(unexpected(locked_since_plan_message(from)));
+            }
             let mut unlocked = false;
             match unlock.map(|_| fs.move_exclusive(&f, &t)) {
                 None => ctx.act(&f, || fs.move_exclusive(&f, &t))?,

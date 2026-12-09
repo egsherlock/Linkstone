@@ -161,6 +161,10 @@ struct State {
     moves: Vec<(PathBuf, PathBuf)>,
     litter: HashSet<OsString>,
     locked: HashSet<FileIdentity>,
+    /// [`FaultyPlatform::make_read_only_before`] (with the guard: the OS's own read-only)
+    /// and [`FaultyPlatform::lock_like_macos_before`] (without: the fake Locked flag):
+    /// (operation, nth, guard, file).
+    read_only_before: Vec<(&'static str, usize, Option<crate::Guard>, PathBuf)>,
 }
 
 /// macOS `UF_IMMUTABLE` ("uchg", Finder's "Locked"), as [`Attributes::lock_flags`] reports
@@ -270,6 +274,31 @@ impl FaultyPlatform {
         self.lock().locked.insert(id);
     }
 
+    /// Make the file at `path` read-only the way this OS does it
+    /// ([`crate::portable::set_read_only`]) right before the `nth` call (1-based) of `op`
+    /// runs: someone locking a file part-way through a run. Happens once; `path` is
+    /// checked against `guard` like every test kit write.
+    pub fn make_read_only_before(
+        &self,
+        op: &'static str,
+        nth: usize,
+        guard: &crate::Guard,
+        path: &Path,
+    ) {
+        let p = guard.check(path);
+        self.lock()
+            .read_only_before
+            .push((op, nth, Some(guard.clone()), p));
+    }
+
+    /// As [`FaultyPlatform::make_read_only_before`], with the fake macOS Locked flag of
+    /// [`FaultyPlatform::lock_like_macos`] instead of the OS's own read-only.
+    pub fn lock_like_macos_before(&self, op: &'static str, nth: usize, path: &Path) {
+        self.lock()
+            .read_only_before
+            .push((op, nth, None, path.to_path_buf()));
+    }
+
     /// Whether the file at `path` carries the fake Locked flag now.
     pub fn is_locked_like_macos(&self, path: &Path) -> bool {
         self.fs
@@ -325,6 +354,20 @@ impl FaultyPlatform {
     }
 
     fn before(&self, op: &'static str, path: &Path) -> Action {
+        let (action, read_only) = self.decide(op, path);
+        match read_only {
+            Some((Some(guard), p)) => crate::portable::set_read_only(&guard, &p, true),
+            Some((None, p)) => self.lock_like_macos(&p),
+            None => {}
+        }
+        action
+    }
+
+    fn decide(
+        &self,
+        op: &'static str,
+        path: &Path,
+    ) -> (Action, Option<(Option<crate::Guard>, PathBuf)>) {
         let mut s = self.lock();
         let counted = s.count_only.as_ref().is_none_or(|only| only.contains(&op));
         let n = if counted {
@@ -343,6 +386,14 @@ impl FaultyPlatform {
             op,
             path: path.to_path_buf(),
         });
+        let read_only = s
+            .read_only_before
+            .iter()
+            .position(|(o, k, ..)| *o == op && *k == nth)
+            .map(|i| {
+                let (_, _, g, p) = s.read_only_before.remove(i);
+                (g, p)
+            });
         let rule = s.rules.iter().find(|(t, _)| match t {
             Trigger::Call(k) => counted && *k == n,
             Trigger::Named { op: o, nth: k } => *o == op && *k == nth,
@@ -353,14 +404,15 @@ impl FaultyPlatform {
             path: Some(path.to_path_buf()),
             after,
         };
-        match rule.map(|(_, f)| f.clone()) {
+        let action = match rule.map(|(_, f)| f.clone()) {
             None => Action::Run,
             Some(Fault::Fail(kind, code)) => {
                 Action::Fail(PlatformError::new(op, Some(path), kind, code))
             }
             Some(Fault::Crash) => Action::Crash(crash(false)),
             Some(Fault::CrashAfter) => Action::CrashAfter(crash(true)),
-        }
+        };
+        (action, read_only)
     }
 
     fn run<T>(

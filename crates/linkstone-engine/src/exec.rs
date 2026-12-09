@@ -488,6 +488,7 @@ fn check_expectations(ctx: &Ctx, spec: &UnitSpec) -> Result<(), EngineError> {
                 from,
                 id: crate::steps::IdSource::Known(id),
                 role: role @ (MoveRole::Aside | MoveRole::Park | MoveRole::Relocate),
+                refuse_read_only,
                 ..
             } => {
                 if *role == MoveRole::Relocate {
@@ -497,6 +498,15 @@ fn check_expectations(ctx: &Ctx, spec: &UnitSpec) -> Result<(), EngineError> {
                 if found != Some(*id) {
                     return Err(EngineError::Core(linkstone_core::CoreError::Unexpected {
                         what: format!("{} changed since the plan", from.display_lossy()),
+                    }));
+                }
+                // CP-08: locked since the plan, so never asked about (the move checks
+                // again, for a lock set while this account is being changed).
+                if *refuse_read_only
+                    && crate::steps::locked_since_plan(ctx.platform.fs.as_ref(), &ctx.abs(from))
+                {
+                    return Err(EngineError::Core(linkstone_core::CoreError::Unexpected {
+                        what: crate::steps::locked_since_plan_message(from),
                     }));
                 }
             }

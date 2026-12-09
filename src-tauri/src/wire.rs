@@ -618,9 +618,19 @@ pub enum PlanNote {
     DifferentLogin,
     /// A file where the addon settings folder belongs (EX-14).
     UnexpectedFile,
-    /// The account's copy is newer than the main's (CP-03).
+    /// The account's copy is newer than the main's (CP-03). `mainCount`, `ownCount`: how
+    /// many keybinds or macros the main's file and the account's own file hold; absent
+    /// for the HUD layout, or when a file could not be measured (one that counts none
+    /// but is not empty is not measured). Never sent for an account keybinds or macros
+    /// file that is empty in fact (no bytes, or only blank lines).
     ChangedMoreRecently {
         thing: LinkThing,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[ts(optional, type = "number")]
+        main_count: Option<u64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[ts(optional, type = "number")]
+        own_count: Option<u64>,
     },
     /// A read-only file, left as it is until the user says to replace it (CP-08).
     ReadOnly {
