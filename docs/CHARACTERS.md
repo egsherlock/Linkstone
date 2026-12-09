@@ -26,8 +26,10 @@ invented.
 - **Retail and Classic-family realm folders are the realm's display name.** Forever's are a
   number (`93` here) that is not in the client's data tables; the ruleset can be read
   from `character-list-order.txt` instead. (LOCAL, SOURCE)
-- **Class, level, race and faction are not stored by the game outside addon data.** Three
-  common addons store class in an easy form (section 6). Optional extra only.
+- **Class is stored by the game after all** (2026-12-09, section 8): `EJLootClass` in the
+  character's `config-cache.wtf`, right for about 39 characters in 40 on Retail and
+  Forever. Level, race and faction are not stored outside addon data. Three common
+  addons store class in an easy form (section 5). Optional extra only.
 
 ## 2. Last played
 
@@ -216,6 +218,10 @@ by the rule above).
 
 ## 5. Class, level, race, faction
 
+**Correction 2026-12-09:** class *is* stored by the game, as `EJLootClass` in the
+character's `config-cache.wtf`; see section 8. The rest of this section still holds for
+level, race and faction.
+
 **Not stored by the game outside addon data** (LOCAL): `WTF\SavedVariables\
 Blizzard_GlueSavedVariables.lua` holds three UI flags; `character-list-order.txt` holds
 GUIDs; `config-cache.wtf` (account and character) holds settings only; `Config.wtf` has
@@ -293,4 +299,185 @@ Per character:
 | `last_played` | newest logout-group mtime | high (LOCAL cross-check 5/5) | "Not played on this PC" |
 | `time_trusted` | not in a bulk cluster, not in the future | heuristic | "Unknown" |
 | `probably_current` | in the newest `AddOns.txt` cluster | medium hint | not shown |
-| `class`, `level`, `race`, `faction` | optional: Syndicator, ElvUI, SavedInstances | good if present | no colour, no level |
+| `class` | `EJLootClass` in `config-cache.wtf` (section 8) | high on Retail and Forever; Classic unchecked | no colour |
+| `level`, `race`, `faction` | optional: Syndicator, ElvUI, SavedInstances | good if present | no level |
+
+## 8. Class (2026-12-09)
+
+**Answer: yes on Retail and WoW: Forever, for about 39 characters in 40; unknown on the
+Classic flavours until someone checks a real install.** The game itself saves a class ID
+per character as `SET EJLootClass "<n>"` in that character's `config-cache.wtf`. It is
+the Adventure Guide's loot filter, so it starts as the character's own class but changes
+if the player filters loot by another class, and nothing resets it. Show the colour
+without comment; never print the word "guess" next to a name.
+
+### 8.1 What `EJLootClass` is
+
+- **Meaning:** "Stores the last class that loot was filtered by in the encounter
+  journal". Game setting, **per character**, **default `-1`**, around since 5.x. Its
+  partner `EJLootSpec` (default `0`) stores the filtered specialisation. (SOURCE:
+  warcraft.wiki.gg, `Console_variables/Complete_list`, up to date for 12.2.0 PTR.)
+- **Who writes it:** the game engine, not the interface code. In Blizzard's interface
+  source the only writer is `EJ_SetLootFilter(classID, specID)`, called from the loot
+  filter dropdown (`SetClassAndSpecFilter` inside `EncounterJournal_SetupLootFilterDropdown`,
+  and `EncounterJournal_SetClassAndSpecFilter`, both in
+  `Interface/AddOns/Blizzard_EncounterJournal/Mainline/Blizzard_EncounterJournal.lua`),
+  plus `EJ_ResetLootFilter()` on the filter bar's clear button
+  (`Mainline/Blizzard_EncounterJournal.xml`). `EncounterJournal_OnShow` does not touch
+  the filter. Nothing in the interface code sets it at login. (SOURCE: Gethe/wow-ui-source,
+  branch `live`, 12.1.7.71319.)
+- **Starts as the own class:** a game setting is saved only when it differs from its
+  default, and the default is `-1`, so something sets it. The local count (41 of 41
+  Retail character files, 3 of 3 Forever, 39 of 40 matching an addon's record of the
+  class) says the engine replaces `-1` with the character's own class for every
+  character that logs in. Whether it does so at login or only the first time the
+  Adventure Guide is opened is **UNVERIFIED** (no primary source; the interface code
+  shows it is not done there). The Adventure Guide is load-on-demand, so if it only
+  happened on opening, fewer than 41 of 41 would be expected.
+- **Choosing another class changes it, and it stays:** the dropdown writes the chosen
+  class through `EJ_SetLootFilter`, and nothing resets it at the next login (no reset
+  in the interface code; the one local disagreement, config 9 Warlock against addon 7
+  Shaman, is exactly this case). (SOURCE for the write; the "never reset" part is
+  inferred from the code and the local mismatch.)
+- **"All classes" is `0`:** `UNSPECIFIED_CLASS_FILTER = 0` and the "All classes" radio
+  passes it (`Interface/AddOns/Blizzard_ClassMenu/Blizzard_ClassMenu.lua`,
+  `ClassMenu.InitClassSpecDropdown`). Treat `0` as unknown: no colour. What the clear
+  button (`EJ_ResetLootFilter`) stores is **UNVERIFIED**; the filter bar is hidden only
+  when the class is `0`, which suggests `0`. (SOURCE for `0` = all classes.)
+- **`EJLootSpec`:** a specialisation ID when the player picked a specialisation in the
+  filter, else `0`. Specialisation IDs belong to one class each, so it never adds
+  anything about the character's own class: it always matches the filtered class.
+
+### 8.2 Which game versions have it
+
+| Version | Adventure Guide in game | `EJLootClass` | Class from local game files |
+|---|---|---|---|
+| Retail 12.x, test, beta | yes | yes | yes (LOCAL 41/41) |
+| WoW: Forever 1.60 | yes (Mainline journal code on the `forever` branch) | yes | yes (LOCAL 3/3) |
+| Mists of Pandaria Classic 5.5 | yes, load-on-demand (`Blizzard_EncounterJournal_Mists.toc`) | yes | probably; **UNVERIFIED** (no local install) |
+| Titan (Wrath) 3.80 | no journal code found | registered | **UNVERIFIED** |
+| TBC Anniversary 2.5 | no (only `_Cata` and `_Mists` journal TOCs ship) | registered | **UNVERIFIED** |
+| Classic Era 1.15 | no (same) | registered | **UNVERIFIED** |
+
+- The Classic comparison page lists `EJLootClass` as present in all five flavours
+  (compat mask `0x1f`). Registered does not mean written: on Era and TBC nothing in the
+  interface can change it, so it is written only if the engine also fills in the own
+  class there. One real Era or Anniversary `config-cache.wtf` settles it. (SOURCE:
+  warcraft.wiki.gg `Console_variables/Classic`; that page's Scope column says "Account"
+  for settings the Retail page and the local files show as per character, so its scopes
+  are not trusted.)
+- **No other class-revealing setting was found for Era or TBC.** The Classic setting
+  list has no per-character setting tied to one class that is written by default. Near
+  misses: `minimapShapeshiftTracking` (all flavours) stores tracking spells active in a
+  shapeshift form, so only a druid who tracked something in a form writes it (format
+  **UNVERIFIED**); the hunter stable settings `petStableSort` and
+  `petStableShowExoticOnly` exist only on Retail and Forever and are written only when
+  changed. Pet, stance, totem and rune bar settings are not per-class settings in any
+  flavour's list. (SOURCE: both CVar lists.)
+
+### 8.3 Other local sources
+
+| Source | Reveals class? | How reliable |
+|---|---|---|
+| `config-cache.wtf` `EJLootClass` | yes | about 97% (LOCAL 39/40); wrong only if the player filtered loot by another class |
+| `config-cache.wtf` `EJLootSpec`, `lastTransmogOutfitIDSpec1..3`, `savedClassConfigOne..Three`, `maxLevelSpecsUsed` | no | `maxLevelSpecsUsed` is a bitfield of specialisation **slots** (1 to 4), not IDs (`MainMenuBarMicroButtons.lua`, `GetAnySpellBookAlert`); the transmog ones hold set IDs per slot |
+| `config-cache.wtf` `seenPurchasableClassCapstone` | no | a yes/no flag |
+| `cooldownmanager.txt` (Retail) | possibly | Blizzard's Cooldown Manager saves layouts keyed by `classID * 10 + specSlot`, packed as version, `|`, then Base64 of Deflate of CBOR (`Blizzard_CooldownViewer/CooldownViewerUtil.lua`, `CooldownViewerSettingsDataStoreSerialization.lua`). That this file holds that payload, and whether it is per character, is **UNVERIFIED**; only characters who edited the Cooldown Manager would have it. Corroboration at best. |
+| `click-bindings-cache.txt` | weakly | spell IDs of click-cast bindings, mapped to a class through game data; rare and heavy. Not worth it. |
+| `macros-cache.txt` | weakly | macro text names spells in the player's language; guesswork. No. |
+| `bindings-cache.wtf`, `layout-local.txt`, `chat-cache.txt`, `AddOns.txt` | no | key binds, frame positions, channels, addon list |
+| `character-list-order.txt` | no | GUIDs only (section 4); a GUID does not encode class |
+| `Cache` folder | no | world data (creatures, items, quests), not the player's own characters (**UNVERIFIED** in detail) |
+
+**Level, race, faction:** no game-written local source (section 5 stands for these).
+**Specialisation:** not the active one; `EJLootSpec` is only the last filtered one.
+
+### 8.4 Addon data as a second opinion
+
+**No, not for the first release.** Syndicator, ElvUI and SavedInstances (section 5)
+record the class from the game at each login, so they are right when present and could
+correct the 1 in 40 case. Against that: other players will often not have them, the
+formats can change with any addon update, account-wide files can list another
+licence's characters, and it needs a careful Lua-data reader. The gain is fixing roughly
+one name colour in forty. Revisit only if wrong colours are reported. If it is ever
+added, the addon value wins over `EJLootClass` when both exist and differ.
+
+### 8.5 Class IDs, tokens and colours
+
+| ID | Class | Token | Colour |
+|---|---|---|---|
+| 1 | Warrior | `WARRIOR` | `#C69B6D` |
+| 2 | Paladin | `PALADIN` | `#F48CBA` |
+| 3 | Hunter | `HUNTER` | `#AAD372` |
+| 4 | Rogue | `ROGUE` | `#FFF468` |
+| 5 | Priest | `PRIEST` | `#FFFFFF` |
+| 6 | Death Knight | `DEATHKNIGHT` | `#C41E3A` |
+| 7 | Shaman | `SHAMAN` | `#0070DD` (Classic Era: `#F48CBA`, same as Paladin) |
+| 8 | Mage | `MAGE` | `#3FC7EB` |
+| 9 | Warlock | `WARLOCK` | `#8788EE` |
+| 10 | Monk | `MONK` | `#00FF98` |
+| 11 | Druid | `DRUID` | `#FF7C0A` |
+| 12 | Demon Hunter | `DEMONHUNTER` | `#A330C9` |
+| 13 | Evoker | `EVOKER` | `#33937F` |
+
+- Retail's `RAID_CLASS_COLORS` is filled from `C_ClassColor.GetClassColor`
+  (`Blizzard_SharedXML/ClassColors.lua`), which reads the `ChrClasses` game table; the
+  hex values above are that table's `ClassColorR/G/B` for 12.1.7.71368, and are the same
+  in Forever 1.60.1.71346, Anniversary 2.5.6.71321, Mists 5.5.4.71317 and Titan
+  3.80.2.71312. Classic Era 1.15.9.71313 keeps the original pink Shaman, both in its
+  table and in its interface file (`Blizzard_SharedXML/Vanilla/ClassColors.lua`:
+  `SHAMAN = CreateColor(0.96, 0.55, 0.73)`). (SOURCE: wago.tools DB2 `ChrClasses` per
+  build; Gethe/wow-ui-source `live` and `classic_era`.)
+- Retail's table also has 14 `Adventurer` (`#AAD372`) and 15 `TRAVELER` (`#669999`),
+  not player classes. Show no colour for them.
+- **Valid IDs per version:** Retail 1 to 13; Mists 1 to 11; Titan 1 to 9 and 11;
+  Forever, Anniversary and Era 1 to 5, 7 to 9, 11. A value outside the version's set
+  means no colour. (SOURCE: the same tables.)
+
+**Contrast** (WCAG ratio, computed; 4.5 to 1 needed for normal text):
+
+| Class | on `#14161B` | on `#23262E` | on white |
+|---|---|---|---|
+| Warrior | 7.16 | 5.99 | 2.53 fail |
+| Paladin (and Era Shaman) | 8.02 | 6.70 | 2.26 fail |
+| Hunter | 10.57 | 8.84 | 1.71 fail |
+| Rogue | 15.85 | 13.25 | 1.14 fail |
+| Priest | 18.10 | 15.13 | 1.00 fail |
+| Death Knight | **3.10 fail** | **2.59 fail** | 5.84 |
+| Shaman | **3.76 fail** | **3.14 fail** | 4.81 |
+| Mage | 9.12 | 7.62 | 1.98 fail |
+| Warlock | 5.85 | 4.89 | 3.09 fail |
+| Monk | 13.58 | 11.35 | 1.33 fail |
+| Druid | 7.01 | 5.86 | 2.58 fail |
+| Demon Hunter | **3.30 fail** | **2.75 fail** | 5.49 |
+| Evoker | 4.84 | **4.05 fail** | 3.74 fail |
+
+- On dark surfaces Death Knight, Shaman and Demon Hunter fail (and Evoker on the mid
+  surface). Either lift them for text only (lightness raised, hue kept: Death Knight
+  `#E75F76`, Shaman `#198DFF`, Demon Hunter `#BF6ADB`, Evoker `#369C87` all reach 4.5
+  on `#23262E`, and so on the darker surface too), or keep the name in the normal text
+  colour and put the exact class colour on a non-text mark (a dot or bar, which needs
+  only 3 to 1 and is not read). The mark keeps the game's real colours; preferred.
+- On white, every class but Death Knight, Shaman and Demon Hunter fails: a light theme
+  needs the mark approach.
+
+### 8.6 Recommendation
+
+**Rule:**
+1. Read `config-cache.wtf` in the character folder; take the last `SET EJLootClass "<n>"`.
+2. Parse `n` as an integer. If it is in the valid set for that version (8.5), use it.
+3. `-1`, `0`, missing, unparsable, 14, 15 or out of range: no class, no colour.
+4. No `config-cache.wtf` (never played on this PC): no class, no colour.
+5. Never fall back to another guess (addon data, spells, macros) in the first release.
+6. Colour from a shipped table keyed by version (Era's Shaman differs); show it as a
+   mark beside the name, or as lifted text colours on dark surfaces.
+
+**Confidence label for the docs:** Retail and Forever "high (LOCAL 39 of 40 match; the
+miss is a player-set loot filter)". Mists "probable, unchecked". Era, Anniversary and
+Titan "unknown until a real `config-cache.wtf` is checked".
+
+**Wording:** nothing next to the coloured name in lists. In the character's detail view,
+one quiet line under the class, shown only there: "Class is read from the game's
+Adventure Guide setting." If a hover or help text is wanted: "If this looks wrong, the
+character last filtered Adventure Guide loot by another class. Logging in and setting the
+filter back fixes it." No "best guess" on screen.
