@@ -60,7 +60,8 @@ Nothing is in flight. Every agent's work is committed and pushed.
    reads the real folders, but it reads all of them. `--fake` needs no permission.
 4. **Pushing to GitHub** in a new session, and tags, releases or anything public. (The
    owner asked for the pushes made during the overnight build.)
-5. **Deleting the scratch folders** under "Housekeeping": they are outside this project.
+5. **Deleting the Linux-side build folders** under "Housekeeping": they are outside this
+   project.
 
 ## First real run: checklist
 
@@ -196,15 +197,15 @@ types pushed ahead of the interface that uses them broke CI.
 
 ## Housekeeping
 
-Scratch made during the build. The exact paths are in the owner's WoW Toolkit ledger entry
-for 2026-12-09. Ask the owner before deleting anything outside this project.
+The build's scratch under the Windows temp folder (a `verify` worktree of this repo, the
+reviewers' scratch crates, leftover test folders, logs) was deleted on 2026-12-09 with the
+owner's OK. Nothing is left there, and this repo has no extra worktree. The next
+verification makes its own clean worktree (see "Verify a subagent's work" above) and
+removes it with `git worktree remove` when done.
 
-- Under the session's temp scratchpad: a git worktree of this repo named `verify` with its
-  own build folder (several GB; remove it with `git worktree remove`, not by deleting the
-  folder), a folder `headcheck`, saved rehearsal and CI logs, and a screenshot. Some hold
-  real account and character names: never copy them into this repo.
-- Under the Windows temp folder: four reviewer scratch crates, `linkstone-review-*`,
-  `linkstone-review2-*`, `linkstone-review3`, `linkstone-review4`.
-- In Ubuntu's home: `linkstone-target`, `linkstone-verify-target`, `lsr3`, `lsr4`.
+- In Ubuntu's home, still there (about 9 GB; outside this project, so ask the owner before
+  deleting): `linkstone-target` (the build folder the Linux command above uses; deleting it
+  only makes the next Linux run build from nothing), `linkstone-verify-target`, `lsr3`,
+  `lsr4`.
 - Inside this project, safe to remove but they may hold junctions, so remove them with a
   tool that does not follow links: `target/backup-staging`, `target/rehearsal-check`.
