@@ -57,6 +57,10 @@ fn dir(
                 dir(parts, version, &path, r, plan, depth + 1);
             }
             Ok(Node::File { len, .. }) => {
+                if linkstone_core::platform::is_system_litter(&e.name) {
+                    skip(plan, &r, SkipReason::SystemLitter);
+                    continue;
+                }
                 if !is_plain_file(&path) {
                     skip(plan, &r, SkipReason::NotAPlainFile);
                     continue;
@@ -162,13 +166,28 @@ fn role(rel: &Path, target: Option<&Path>) -> LinkRole {
     }
 }
 
-/// Components for comparison: no `\\?\`, letters folded on Windows.
-fn comparable(p: &Path) -> Vec<String> {
+/// `p` without a `\\?\` prefix, with `.` dropped and `..` taken lexically (a Unix link
+/// with relative text resolves to `<link folder>/../<main>/...`).
+fn lexical(p: &Path) -> PathBuf {
     let s = p.as_os_str().to_string_lossy();
-    let trimmed = s.strip_prefix(r"\\?\").unwrap_or(&s).to_string();
-    PathBuf::from(trimmed)
+    let trimmed = PathBuf::from(s.strip_prefix(r"\\?\").unwrap_or(&s).to_string());
+    let mut out = PathBuf::new();
+    for c in trimmed.components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+/// Components for comparison: see [`lexical`]; letters folded on Windows.
+fn comparable(p: &Path) -> Vec<String> {
+    lexical(p)
         .components()
-        .filter(|c| !matches!(c, Component::CurDir))
         .map(|c| {
             let s = c.as_os_str().to_string_lossy().into_owned();
             if cfg!(windows) {
@@ -187,10 +206,8 @@ pub(crate) fn inside(target: &Path, base: &Path) -> Option<PathBuf> {
     if t.len() <= b.len() || t[..b.len()] != b[..] {
         return None;
     }
-    let raw = target.as_os_str().to_string_lossy();
-    let trimmed = PathBuf::from(raw.strip_prefix(r"\\?\").unwrap_or(&raw).to_string());
     let mut rel = PathBuf::new();
-    for c in trimmed.components().skip(b.len()) {
+    for c in lexical(target).components().skip(b.len()) {
         rel.push(c.as_os_str());
     }
     Some(rel)

@@ -132,6 +132,7 @@ fn reason_words(r: &SkipReason) -> &'static str {
         SkipReason::PathTooLong => "its path is too long for the backup drive",
         SkipReason::ChangedWhileCopying => "it kept changing while it was copied",
         SkipReason::InsideSkippedFolder => "its folder could not be copied",
+        SkipReason::SystemLitter => "Finder's own view settings file, not a game setting",
     }
 }
 

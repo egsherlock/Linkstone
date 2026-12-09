@@ -1,8 +1,9 @@
 //! "Back up everything now" on fake installs built by the test kit in temp folders. The
 //! destination is always inside the same test folder, so the kit's guard applies.
 //!
-//! Windows only: the fixtures make real junctions.
-#![cfg(windows)]
+//! Runs on Windows, Linux and macOS. The test kit's `junction` makes a junction on
+//! Windows and a symlink with absolute text on Unix; cases that exist on one family only
+//! are gated one by one with the reason beside them.
 
 use std::cell::Cell;
 use std::collections::BTreeMap;
@@ -21,6 +22,7 @@ use linkstone_core::platform::{
     LinkOps, Native, Node, PlatformError, PlatformErrorKind, RecreatedLink, RemovedLink,
     VolumeInfo, VolumeProbe,
 };
+use linkstone_testkit::portable::set_read_only;
 use linkstone_testkit::tree::{junction, mkdir, write};
 use linkstone_testkit::{Account, FakeClock, FakeInstall, Fault, FaultyPlatform, Version, ops};
 
@@ -386,7 +388,7 @@ fn odd_names_are_carried_exactly() {
 fn read_only_source_files_are_copied_with_normal_attributes_and_stay_read_only() {
     let fx = Fx::simple();
     let file = fx.v.account("123456789#1").settings().join("WeakAuras.lua");
-    linkstone_testkit::raw::set_read_only(&fx.install.guard().check(&file), true).unwrap();
+    set_read_only(fx.install.guard(), &file, true);
     let (_, o) = backup(&fx);
     let f = final_folder(&o);
     assert_faithful(&fx.src_wtf(), &f.join("WTF"));
@@ -394,7 +396,7 @@ fn read_only_source_files_are_copied_with_normal_attributes_and_stay_read_only()
         Node::File { attributes, .. } => assert!(attributes.read_only),
         other => panic!("{other:?}"),
     }
-    linkstone_testkit::raw::set_read_only(&file, false).unwrap();
+    set_read_only(fx.install.guard(), &file, false);
 }
 
 // ---------------------------------------------------------------------------------------
@@ -469,9 +471,10 @@ fn every_refusal() {
     assert_eq!(b, vec![Blocker::DestinationNotAPlainFolder]);
 
     // Read-only destination folder.
-    linkstone_testkit::raw::set_read_only(&fx.dest, true).unwrap();
+    // (Unix: the folder's write bits cleared, or the Locked flag on macOS.)
+    set_read_only(fx.install.guard(), &fx.dest, true);
     let b = blockers_for(&fx, base.clone());
-    linkstone_testkit::raw::set_read_only(&fx.dest, false).unwrap();
+    set_read_only(fx.install.guard(), &fx.dest, false);
     assert_eq!(b, vec![Blocker::DestinationReadOnly]);
 
     // No source, no settings folder, a settings folder that is a link.
@@ -995,21 +998,38 @@ fn destination_spellings_inside_the_game_are_refused() {
             "{dest:?}: {b:?}"
         );
     };
-    // A junction outside the game that leads to a folder inside it, at several depths.
+    // A link outside the game that leads to a folder inside it (a junction on Windows, a
+    // symlinked parent on Unix), at several depths.
     let link = fx.install.test_dir().join("Shortcut");
     junction(fx.install.guard(), &link, &fx.v.accounts_dir());
     refused(link.join("123456789#1"));
     refused(link.join("123456789#1").join("SavedVariables"));
-    // `\\?\` spelling and a different case.
-    let verbatim = linkstone_core::platform::windows::verbatim_path(&fx.v.accounts_dir()).unwrap();
-    refused(verbatim);
-    refused(PathBuf::from(
-        fx.v.accounts_dir().to_string_lossy().to_uppercase(),
-    ));
-    // An 8.3 short name, where the volume makes them.
-    match linkstone_testkit::raw::short_path(&fx.v.path().join("WTF")) {
-        Some(short) => refused(short),
-        None => println!("this volume makes no 8.3 names; that spelling is not tested"),
+    // Another case: refused where the volume ignores case (Windows, macOS by default);
+    // where it does not (Linux), that spelling is another, missing folder.
+    let root = fx.install.test_dir().path();
+    let rel =
+        fx.v.accounts_dir()
+            .strip_prefix(root)
+            .unwrap()
+            .to_path_buf();
+    let upper = root.join(rel.to_string_lossy().to_uppercase());
+    if std::fs::symlink_metadata(&upper).is_ok() {
+        refused(upper);
+    } else {
+        let mut r = base.clone();
+        r.destination_parent = upper;
+        assert_eq!(blockers_for(&fx, r), vec![Blocker::DestinationMissing]);
+    }
+    #[cfg(windows)]
+    {
+        // Windows only: the `\\?\` prefix and 8.3 short names do not exist on Unix.
+        let verbatim =
+            linkstone_core::platform::windows::verbatim_path(&fx.v.accounts_dir()).unwrap();
+        refused(verbatim);
+        match linkstone_testkit::raw::short_path(&fx.v.path().join("WTF")) {
+            Some(short) => refused(short),
+            None => println!("this volume makes no 8.3 names; that spelling is not tested"),
+        }
     }
 }
 
@@ -1164,4 +1184,184 @@ fn an_unfinished_folder_moved_into_the_game_mid_run_receives_nothing_more() {
         without_time_of(after, &account),
         without_time_of(before_game, &account)
     );
+}
+
+// ---------------------------------------------------------------------------------------
+// Finder's litter, on every OS
+
+/// `.DS_Store` is Finder's view settings, not the game's: on macOS it is left out and
+/// listed as skipped (not as "could not be copied"); elsewhere it is an ordinary file
+/// someone put there and is copied like any other.
+#[test]
+fn finders_ds_store_is_left_out_on_macos_and_copied_elsewhere() {
+    let fx = Fx::simple();
+    let main = fx.v.account("123456789#1");
+    linkstone_testkit::portable::ds_store(fx.install.guard(), &main.settings());
+    let (p, o) = backup(&fx);
+    let f = final_folder(&o);
+    let copied = f
+        .join("WTF")
+        .join("Account")
+        .join("123456789#1")
+        .join("SavedVariables")
+        .join(".DS_Store")
+        .exists();
+    let litter = p
+        .skipped
+        .iter()
+        .filter(|s| s.reason == SkipReason::SystemLitter)
+        .count();
+    if cfg!(target_os = "macos") {
+        assert!(!copied);
+        assert_eq!(litter, 1);
+        assert_eq!(o.files_not_copied, 0);
+    } else {
+        assert!(copied);
+        assert_eq!(litter, 0);
+        assert_faithful(&fx.src_wtf(), &f.join("WTF"));
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Unix: symlinks, permissions and unreadable files
+
+/// Every kind of symlink at every depth is recorded and never followed: relative text
+/// (as Linkstone makes them), absolute text (other tools), one to a file, a broken one,
+/// one deep inside a character folder, and an empty-text one where the OS allows it
+/// (macOS).
+#[cfg(unix)]
+#[test]
+fn unix_symlinks_at_every_depth_are_recorded_and_never_followed() {
+    use linkstone_testkit::portable::link_like_linkstone;
+    let mut empty_text = false;
+    let fx = Fx::new(|v, install| {
+        let g = install.guard();
+        let main = v.add_account("123456789#1");
+        let c = main.add_character("Argent Dawn", "Zoë");
+        // Relative text, as Linkstone stores it on Unix.
+        let two = v.add_account_without_settings("123456789#2");
+        link_like_linkstone(g, &two.settings(), &main.settings());
+        // Absolute text, as other tools store it.
+        v.shared_account("123456789#3", &main);
+        // A link to a file, deep inside a settings folder.
+        std::os::unix::fs::symlink(
+            main.settings().join("WeakAuras.lua"),
+            g.check(&main.settings().join("link to a file.lua")),
+        )
+        .unwrap();
+        // A broken link, deep inside a character folder.
+        std::os::unix::fs::symlink(install.test_dir().join("Gone"), g.check(&c.join("broken")))
+            .unwrap();
+        // An empty-text link: macOS only.
+        empty_text = v.empty_text_link_account("123456789#4").is_some();
+    });
+    let before = listing(fx.install.root());
+    let (p, o) = backup(&fx);
+    let f = final_folder(&o);
+    assert_faithful(&fx.src_wtf(), &f.join("WTF"));
+    let expected = 4 + usize::from(empty_text);
+    assert_eq!(p.links.len(), expected, "{:#?}", p.links);
+    let roles = p
+        .links
+        .iter()
+        .filter(|l| matches!(l.role, LinkRole::AccountSettings { .. }))
+        .count();
+    assert_eq!(
+        roles, 2,
+        "relative and absolute account links both understood"
+    );
+    assert!(p.links.iter().any(|l| !l.resolves), "the broken link");
+    assert_eq!(listing(fx.install.root()), before);
+    let note = std::fs::read_to_string(f.join(HOW_TO_FILE)).unwrap();
+    assert!(
+        note.contains("WoW2's addon settings were a link to WoW1's"),
+        "{note}"
+    );
+}
+
+/// Modified times are carried over; permission bits are not (as on Windows, where no
+/// read-only attribute is carried): every copy is a normal file the owner can change,
+/// so the backup can be put back.
+#[cfg(unix)]
+#[test]
+fn unix_times_are_kept_and_copies_are_normal_files() {
+    use std::os::unix::fs::PermissionsExt;
+    let fx = Fx::simple();
+    let main = fx.v.account("123456789#1");
+    let narrow = main.settings().join("WeakAuras.lua");
+    let read_only = main.settings().join("Details.lua");
+    std::fs::set_permissions(
+        fx.install.guard().check(&narrow),
+        std::fs::Permissions::from_mode(0o600),
+    )
+    .unwrap();
+    std::fs::set_permissions(
+        fx.install.guard().check(&read_only),
+        std::fs::Permissions::from_mode(0o444),
+    )
+    .unwrap();
+    let (_, o) = backup(&fx);
+    let f = final_folder(&o);
+    assert_faithful(&fx.src_wtf(), &f.join("WTF"));
+    let copy = f
+        .join("WTF")
+        .join("Account")
+        .join("123456789#1")
+        .join("SavedVariables");
+    for name in ["WeakAuras.lua", "Details.lua"] {
+        let mode = std::fs::metadata(copy.join(name))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_ne!(mode & 0o200, 0, "{name}: the owner cannot write the copy");
+    }
+    // The source keeps its own permissions.
+    let m = std::fs::metadata(&read_only).unwrap().permissions().mode();
+    assert_eq!(m & 0o777, 0o444);
+    std::fs::set_permissions(&read_only, std::fs::Permissions::from_mode(0o644)).unwrap();
+}
+
+/// A file and a folder this user may not read are "not copied" and the run carries on.
+/// Skipped as root, which reads everything.
+#[cfg(unix)]
+#[test]
+fn unix_unreadable_source_entries_are_not_copied_and_the_run_continues() {
+    use std::os::unix::fs::PermissionsExt;
+    if linkstone_testkit::portable::is_root() {
+        println!("running as root: permissions are not enforced; case not tested");
+        return;
+    }
+    let fx = Fx::simple();
+    let main = fx.v.account("123456789#1");
+    let file = fx
+        .install
+        .guard()
+        .check(&main.settings().join("Details.lua"));
+    let dir = fx.install.guard().check(&main.path().join("Argent Dawn"));
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let env = Env::new();
+    let p = plan(&env.parts(), &fx.request());
+    let o = run(&env.parts(), &p, &mut |_| {}, &|| false);
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let f = final_folder(&o);
+    assert_eq!(o.files_not_copied, 2, "{:?}", o.skipped);
+    assert!(
+        o.skipped
+            .iter()
+            .all(|s| matches!(s.reason, SkipReason::Unreadable { .. })),
+        "{:?}",
+        o.skipped
+    );
+    assert!(
+        f.join("WTF")
+            .join("Account")
+            .join("123456789#1")
+            .join("SavedVariables")
+            .join("WeakAuras.lua")
+            .exists()
+    );
+    let note = std::fs::read_to_string(f.join(HOW_TO_FILE)).unwrap();
+    assert!(note.contains("could not be read"), "{note}");
 }

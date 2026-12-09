@@ -186,6 +186,11 @@ pub enum SkipReason {
     ChangedWhileCopying,
     /// Inside a folder that was itself skipped.
     InsideSkippedFolder,
+    /// A file the system leaves in folders a person browses, not a game setting: Finder's
+    /// `.DS_Store` on macOS (the core's `is_system_litter`). Finder rewrites it whenever
+    /// the folder is opened, so it is left out on purpose and not counted as "could not
+    /// be copied".
+    SystemLitter,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -800,7 +805,12 @@ pub fn run(
     w.outcome.files_not_copied = plan
         .skipped
         .iter()
-        .filter(|s| !matches!(s.reason, SkipReason::NotALink { .. }))
+        .filter(|s| {
+            !matches!(
+                s.reason,
+                SkipReason::NotALink { .. } | SkipReason::SystemLitter
+            )
+        })
         .count() as u64;
     let result =
         copy_all(&mut w, plan, progress, cancel).and_then(|()| finish(&mut w, plan, &final_name));
@@ -910,6 +920,22 @@ fn finish(
             .fs
             .write_new_file(&abs, &bytes)
             .map_err(|e| platform_stop("the manifest could not be written", &e))?;
+    }
+    // Every folder this run made, deepest first, then the new folder itself: the names in
+    // them reach the disk before the rename (a no-op on Windows, where creation is
+    // write-through).
+    let mut made: Vec<&PathBuf> = w.made.keys().collect();
+    made.sort_by_key(|r| std::cmp::Reverse(r.components().count()));
+    for r in made {
+        let abs = if r.as_os_str().is_empty() {
+            w.folder.clone()
+        } else {
+            w.folder.join(r)
+        };
+        w.parts
+            .fs
+            .sync_dir(&abs)
+            .map_err(|e| platform_stop("a folder could not be flushed to disk", &e))?;
     }
     w.check_folder()?;
     names::finalise(
