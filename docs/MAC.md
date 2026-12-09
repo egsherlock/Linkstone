@@ -7,21 +7,30 @@ labelled "Mac: preview, not tested with the game" until a Mac owner has run the 
 in section 8 and a link has survived one game patch. A Mac release needs Developer ID
 signing and notarization, which the owner has not decided to pay for.
 
-**Build state (2026-12-09, at `a55f130`).** The Unix half of the platform layer is built
+**Build state (2026-12-09, at `af6b961`).** The Unix half of the platform layer is built
 (`crates/linkstone-core/src/platform/unix.rs`): relative symlinks built beside P and
 renamed into place, exclusive renames with a safe fallback, identity by `(st_dev, st_ino)`,
-`F_FULLFSYNC` flushes, the Locked flag as read-only, an allow list of file systems, cloud
-folder and App Translocation checks, and finding the running game by its app bundle. The
-engine's whole test suite is written to run on Linux and macOS as well as Windows; it has
-run on Linux (WSL, the overseer's record; CI's Linux job runs it from the next push). The
-Mac app is packaged by `.github/workflows/mac-app.yml` (by hand only) with the macOS
-settings in `src-tauri/tauri.macos.conf.json`. **What has run on a Mac:** only GitHub's
-macOS runner, once, by hand, at `f3c530f`: the core, test kit and detection tests, with one
-failure (an empty-text link) fixed afterwards in `dfae105` and not yet re-run there. The
-engine's tests and the app itself have never run on a Mac, no Mac build has been made yet,
-and nothing has run on a real Mac with the game. The game's behaviour through a symlink is
-still the deciding unknown. Notes marked **As built** below say where the code settles or
-departs from this file.
+`F_FULLFSYNC` flushes, the Locked flag as read-only (cleared on the file itself only for a
+file the user agreed to replace, and set again on roll-back), Finder's `.DS_Store` never
+counted as content, an allow list of file systems, cloud folder and App Translocation
+checks, and finding the running game by its app bundle. Linkstone's own files are never
+opened through a link. The engine's, the backup's and the app's tests are written to run
+on macOS as well as Windows; the engine and backup suites run on Linux in CI on every push.
+The Mac app is packaged by `.github/workflows/mac-app.yml` (by hand only) with the macOS
+settings in `src-tauri/tauri.macos.conf.json`.
+
+**What has run on a Mac.** Only GitHub's macOS runner, by hand, twice. At `f3c530f`: the
+core, test kit and detection tests, with one failure (an empty-text link), fixed in
+`dfae105`. At `df0e7ee`: the core, test kit, detection, backup and engine suites; all
+passed except four engine tests (the crash suite passed entirely). The four were the Locked
+flag (a file the user agreed to replace was not unlocked first) and Finder's `.DS_Store`
+counted in a plan's fingerprint and in an empty settings folder. Both are fixed in
+`4e2437b` and `af6b961` and proven on Windows and Linux through fakes; **the fixes have not
+yet been re-run on a Mac.** The app's tests are run by the macOS job but were skipped at
+`df0e7ee` because the step before failed: **they have not yet run on macOS.** No Mac app
+has been built yet, and nothing has run on a real Mac with the game. The game's behaviour
+through a symlink is still the deciding unknown. Notes marked **As built** below say where
+the code settles or departs from this file.
 
 **A symlink to a file differs by platform.** On macOS and Linux a symlink has no file or
 folder kind, so every symlink at a settings path is treated as a link, and one that leads to
@@ -526,9 +535,10 @@ practical route. Every update repeats it, and any privacy grant is asked for aga
 ### What CI runs on macOS (as built, 2026-12-09)
 
 - `test.yml`, job `macos` (by hand, weekly and on tags): clippy for every crate but the
-  app, the tests of the core, the test kit, detection and the engine on the runner's real
-  APFS volume (real symlinks, `pathconf`, the Locked flag, `F_FULLFSYNC`, libproc), then
-  `cargo check` of the app crate, look-only and with `changes`.
+  app, the tests of the core, the test kit, detection, the engine and the backup on the
+  runner's real APFS volume (real symlinks, `pathconf`, the Locked flag, `F_FULLFSYNC`,
+  libproc), then the app crate's tests, look-only and with `changes` (end to end on fake
+  installs).
 - `mac-app.yml` (by hand only): builds and ad-hoc signs the look-only app and the tester's
   changes app for Apple silicon, each as a zipped `.app` and a `.dmg`, kept 5 days.
 

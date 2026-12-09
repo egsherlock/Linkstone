@@ -3,8 +3,8 @@
 What the user sees and why. Agreed 2026-12-08 after an independent review; updated
 2026-12-09 with the owner's decisions (`DECISIONS.md`), the mandatory amendments of
 `FAILURE-MODES.md`, the interface direction in `docs/ux/DIRECTION.md`, and, that evening,
-the screens as built after the polish pass (commit `7de65ab`) and the copy options of
-`COPY-OPTIONS.md`.
+the screens as built after the polish pass (commit `7de65ab`) and later interface commits up
+to `af6b961`, and the copy options of `COPY-OPTIONS.md`.
 
 Where to find the detail:
 
@@ -84,14 +84,26 @@ The user learns one idea and one habit, said once on the finished screen and in 
 on your main, Linkstone offers to update the others." The app compares the main's copied
 files and settings groups by content and says when they have changed.
 
-**A main that looks wiped** (`IMPROVEMENTS.md` 1.3). If the main's keybinds, macros or HUD
-layout hold far less than what the other accounts got last time (a game update can reset
-them), Linkstone asks before any run, on the review and before a one-press Update or Fix:
-"Your main's macros look reset (53 before, none now). Copy them to your other accounts
-anyway?", with "Skip macros this time" first and default, and "Copy anyway". Unanswered,
-that thing is left out and the rest goes ahead. The same is asked when every setting of a
-chosen game-options group has gone from the main. On a first copy there is nothing to
-compare with yet; that check is in progress (2026-12-09).
+**A main that looks wiped** (`IMPROVEMENTS.md` 1.3). Keybinds and macros reach Blizzard's
+servers at the next logout, so a wiped main must never spread. Linkstone asks before any
+run, on the review and before a one-press Update or Fix:
+
+- After an earlier copy, when the main holds far less than what the accounts got last
+  time: "Your main's macros look reset (53 before, none now). Copy them to your other
+  accounts anyway?", with "Skip macros this time" first and default, and "Copy anyway".
+- On a first link, when the main holds far less than an account's own: "Your main has 2
+  keybinds; WoW3 has 200. Copy your main's keybinds to it anyway?". Only the accounts at
+  risk are held back; the others get the copy, and the review row says what was held back.
+- Whenever the main's file holds none at all while an account has some, it always asks.
+- The same for a chosen game-options group the main's file lacks.
+
+Unanswered, that thing is left out and the rest goes ahead. Very small sets (under 10
+keybinds or 3 macros) are below the guard's floor and are copied without a question.
+
+**Read-only files** are never a blocking question. A read-only keybinds, macros or layout
+file on an account shows a quiet line on its review row ("Keybinds are read-only on this
+account and will be left alone.") with "Replace anyway"; it is replaced only if the user
+presses that. A read-only game options file is always left alone, with a line saying so.
 
 ## Version names and icons
 
@@ -158,6 +170,20 @@ states are plain lines, not cards.
 If one account fails, the others stay done. The failed one is put back exactly as it was
 and shows the reason in plain words with "Try again".
 
+**Questions that must be answered** have their own screen before anything runs, and an
+unanswered one is refused by name, never guessed:
+
+- Others already use another main: "Your accounts already use WoW1's addon settings" with
+  "Keep WoW1 as the main" or "Make WoW3 the main" (WoW1's are kept as a backup).
+- Changed links, on an undo: the list of links that were inside an account's settings
+  folder is missing or damaged, or an old link would now lead into the game folder, with
+  "Leave WoW3 as it is" or "Undo anyway".
+- A partly missing backup, on an undo: "5 of 6 files are still in the backup. Bring back
+  what's there?" with "Bring back what's there" or "Don't bring it back".
+
+An undo with several questions asks them in turn ("Question 1 of 2"). If anything changed
+on disk after the review, the new plan is shown again and needs a fresh press.
+
 ### Home: a version's page
 
 - **Left rail:** each installed version's icon and name in a fixed order. A dot appears only
@@ -182,6 +208,8 @@ and shows the reason in plain words with "Try again".
   "Change main". The folder name appears here only.
 - **Every card that asks for something carries the button for it**, or a short numbered
   how-to when the way out is outside Linkstone.
+- **At large text** the left rail folds to its icons, and dialog footers never clip: with
+  three buttons, Cancel moves to the left or the buttons stack with the main one first.
 - **Take over another tool's setup:** where an account's addon settings point somewhere
   other than the main, the card offers "Let Linkstone manage this", through the review.
   Accounts another tool already linked correctly are "Linked"; when that tool linked only
@@ -359,7 +387,13 @@ The situation and the gist; the exact words are in `src/text/en.ts`. Refusals le
 | Only one account | "Only one account found for Retail, so there's nothing to link yet. Bought another licence? Log in on it once, then come back." |
 | Other account has its own addon settings (review row) | Replaced, and kept in a backup |
 | Main looks wiped | "Your main's macros look reset (53 before, none now). Copy them to your other accounts anyway?" + "Skip macros this time", "Copy anyway" |
-| Options file can't be read as settings | "Its game options file couldn't be read as settings, so its game options are left as they are." |
+| Main has far less on a first link | "Your main has 2 keybinds; WoW3 has 200. Copy your main's keybinds to it anyway?" |
+| Copy held back (review row) | "Keybinds not copied: your main has far fewer" or "...: your main's look reset" |
+| Read-only file (review row) | "Keybinds are read-only on this account and will be left alone." + "Replace anyway" |
+| Read-only game options file | "Game options left alone: this account's game settings file is read-only." |
+| Options file can't be read as settings | Game options left alone, with the reason |
+| Others already use another main | "Your accounts already use WoW1's addon settings" + "Keep WoW1 as the main", "Make WoW3 the main" |
+| Partly missing backup (undo) | "5 of 6 files are still in the backup. Bring back what's there?" |
 | Unsupported drive | "Can't link accounts here: WoW is on a drive that doesn't allow it." |
 | Cloud folder | "Can't link accounts here: WoW is inside your OneDrive folder, which keeps copies of everything in it." |
 | A file is in use, program known | "Couldn't link WoW2: CurseForge has some of its files open. Close CurseForge, then press Try again." |
@@ -386,7 +420,6 @@ The situation and the gist; the exact words are in `src/text/en.ts`. Refusals le
 | Backup folder moved | "Linkstone's backup folder for Retail has been moved. Put it back in the game folder to make changes." |
 | Settings were reset | "It looks like Retail's settings were reset. Your old ones are still in the game folder. Link your accounts again?" |
 | Main has no macros (finished) | "Your main has no saved macros yet, so other accounts' macros were left as they are." |
-| Read-only file | "WoW3's keybinds file is locked (read-only). Replace it anyway?" + "Replace it", "Skip" |
 | Character keybinds (finished) | "12 characters use their own keybinds, so those weren't changed." |
 | Copies keep changing back | "WoW3's keybinds keep changing back. They may be saved on Blizzard's servers for that licence." |
 | After bringing back keybinds | "WoW3's old keybinds are back. If you've logged in on WoW3 since it was linked, the game may bring your main's back from Blizzard's servers." |

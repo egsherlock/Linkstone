@@ -5,8 +5,63 @@ other doc. The owner sets the direction; the overseeing session acts as architec
 fills in the detail. Everything here stands until the owner overturns it. Entries marked
 "reconciled" were choices made while making the docs agree.
 
-From 2026-12-09 evening the newest section is placed first, here; the sections after it run
-oldest first, as they were written.
+From 2026-12-09 evening the newest sections are placed first, newest at the top; the
+sections after them run oldest first, as they were written.
+
+## 2026-12-09, night: the third review closed, the fourth review, plan identity (newest first)
+
+Recorded from the commits `f1354a6` to `af6b961` and the code at `af6b961`. Each says what
+was decided and why. Where an older entry below disagrees, these win.
+
+1. **No silent defaults in the file layer.** The `Fs` and `LinkOps` traits have no default
+   method bodies; every implementation and wrapper implements every call or names a
+   shared fallback (`linkstone_core::platform::fallback`). Reason: three calls with default
+   bodies had silently gone around the app's look-only wrapper.
+2. **A read-only `config-cache.wtf` is left alone**, with a note; nothing is unlocked and
+   nothing is asked. Reason: a player who locked the file meant it, and the game options
+   are optional.
+3. **On macOS a Locked file the user agreed to replace is unlocked, replaced, and locked
+   again if the change is rolled back; Finder's own files never count** in a decision, a
+   count or a plan's fingerprint. Reason: the four engine tests that failed on GitHub's
+   macOS runner at `df0e7ee`. The fixes are proven on Windows and Linux through fakes and
+   have not yet been re-run on a Mac.
+4. **The guard asks whenever the main holds none at all**, and its keybind floor is ten
+   (fourth review L4-1). Reason: a player with a few custom binds or macros lost them
+   silently on a wiped main.
+5. **A plan's id is bound to its request, every answer and the disk it was built from**; a
+   rebuilt plan gets a new id and must be shown and pressed again (fourth review L4-2).
+   **Read-only files are replaced only when listed** (`replaceReadOnly`; empty or absent
+   means leave alone, L4-3). **Undo answers name the accounts and counts they answer**
+   and are refused if the question changed (L4-5). Reason: the user must have seen the plan
+   that runs, and a safe default must not depend on what the client sends.
+6. **Read-only files are never a blocking question**: a quiet line on the account's review
+   row with "Replace anyway". Reason: one locked file should not stop every other account.
+7. **The fourth independent review** (`REVIEW-ENGINE-4.md`, at `f6e6e41`) confirmed the
+   third pass's findings closed by experiment and found five Lows, none able to lose data;
+   all five are fixed (`4961e8e`, `30055c9`, `4e2437b`). Its verdict: on Windows nothing in
+   the engine stands between the code and the first supervised run on one real non-main
+   account, under its conditions; the four game-option switches may be offered, off by
+   default. Reason: the same standard as the earlier reviews.
+8. **Every engine question reaches the interface, and a must-answer question has its own
+   screen** (others already use another main, changed links, a partly missing backup; an
+   undo with several asks them in turn). An unanswered one is refused by name. The app's
+   mappings of questions, notes, blockers and causes have no catch-all, so a new engine
+   variant does not build until it is mapped. Reason: a question the interface could not
+   show was a question nobody could answer.
+9. **The first-copy guard is built** (`MainHasFarLess`, `SettingsMissingOnMain`): on a
+   first copy the main is compared with each account's own file, and only the accounts at
+   risk are held back, each with a note. Supersedes the "in progress" in the evening
+   section, item 11. Reason: third review N3-1, the case where a wiped main matters most.
+10. **The settings merge became tolerant on reading and strict on writing**: an oddly
+    written line is never treated as missing; a value with a quote or a control byte is
+    never written; the composed file is read back and checked before it replaces
+    anything. Reason: third review N3-2 to N3-4.
+11. **The backup's and the app's tests run beyond Windows**: the backup suite on Linux and
+    macOS in CI, the app's tests in the macOS job (written to run there; not yet run).
+    Reason: the Mac app needs the same proof as the engine.
+12. **The core's unused record of links kept inside a restore point (`links.json`) is
+    removed**; inner links are recorded in the journal and `links-taken-out.json` only.
+    Reason: dead code describing an abandoned design misleads readers.
 
 ## 2026-12-09, evening: backup, copy options, unlinking, polish, macOS (newest first)
 
@@ -64,7 +119,8 @@ was decided and why. Where an older entry below disagrees, these win.
     `SettingsLookReset`): a thing whose main file holds less than half of what the
     accounts got last time (above a small floor) is left out unless the user answers "Copy
     anyway". A first-copy version comparing with the account's own file
-    (`MainHasFarLess`, `SettingsMissingOnMain`) is in progress on 2026-12-09. Reason:
+    (`MainHasFarLess`, `SettingsMissingOnMain`) is in progress on 2026-12-09 (*built since:
+the night section, item 9*). Reason:
     keybinds and macros reach Blizzard's servers at the next logout, so a wiped main would
     spread beyond the PC (`IMPROVEMENTS.md` 1.3, third review N3-1).
 12. **Copy options reworked** (`COPY-OPTIONS.md`): eight things; addon settings, keybinds,

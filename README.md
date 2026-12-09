@@ -30,14 +30,16 @@ class) and shows what it would do, but every write under a game folder is refuse
 folder to a folder you pick outside the game and checks every file. The part that changes
 files (the engine) is switched on only in a separate build (`npm run app:build:full`, the
 Cargo feature `changes`). It has been tested on fake installs, including crashes at every
-step, on Windows and Linux, reviewed independently three times, and rehearsed on a copy of
-a real install with the original left unchanged. No build that changes files has been run
-against a real install. Not built yet: the opt-in notice after a game update, and noticing
-when the Battle.net app is busy updating a version. The four game-option copies (camera,
-nameplates, chat options, gameplay options) stay off by default until an in-game test shows
-the game accepts the merged file. Nothing has run on a real Mac. The exe is not
-code-signed, and what SmartScreen does with it, and what happens on a PC without WebView2,
-have not been tried.
+step, on Windows and Linux, reviewed independently four times (the last found nothing that
+stands in the way of a first supervised run on one real account on Windows), and rehearsed
+on a copy of a real install with the original left unchanged. No build that changes files
+has been run against a real install. Not built yet: the opt-in notice after a game update,
+and noticing when the Battle.net app is busy updating a version. The four game-option
+copies (camera, nameplates, chat options, gameplay options) stay off by default until an
+in-game test shows the game accepts the merged file. On macOS only GitHub's test runner has
+run the tests, and the latest macOS fixes have not been re-run there; nothing has run on a
+real Mac. The exe is not code-signed, and what SmartScreen does with it, and what happens on
+a PC without WebView2, have not been tried.
 
 ## Build, test and run
 
@@ -83,7 +85,7 @@ word (`CLAUDE.md`). `rehearsal --fake` runs a whole 16-step life cycle on a buil
 - `docs/ux/`: the interface direction and its specs (flow, clarity, motion, polish).
 - `docs/ARCHITECTURE.md`: how it is built, tested and shipped.
 - `docs/FAILURE-MODES.md`: every failure case, the journal and recovery rules, the test list.
-- `docs/REVIEW-ENGINE.md`, `-2.md`, `-3.md`: the three independent engine reviews.
+- `docs/REVIEW-ENGINE.md` to `-4.md`: the four independent engine reviews.
 - `docs/COPY-OPTIONS.md`: what each settings file holds and what Linkstone copies.
 - `docs/IMPROVEMENTS.md`: an independent product review, with what is built marked.
 - `docs/RESEARCH.md`, `docs/CHARACTERS.md`, `docs/MAC.md`: the facts the design rests on.

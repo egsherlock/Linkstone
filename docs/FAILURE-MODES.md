@@ -18,8 +18,8 @@ be re-checked from Rust. Every amendment in section 5 was accepted; `DECISIONS.m
 each one and where it was folded in.
 
 **Build note (2026-12-09, later).** The core, engine and app now exist (`ARCHITECTURE.md`)
-and were reviewed against this file three times (`REVIEW-ENGINE.md`, `REVIEW-ENGINE-2.md`,
-`REVIEW-ENGINE-3.md`; a later review wins where they differ). This file stays the authority for the cases; notes marked
+and were reviewed against this file four times (`REVIEW-ENGINE.md` to
+`REVIEW-ENGINE-4.md`; a later review wins where they differ). This file stays the authority for the cases; notes marked
 **As built** say where the code departs from or settles what is written here. No build
 that changes files has been run against a real install. The messages quoted in section 3
 are the wording of the morning of 2026-12-09 and say "share"; the words on screen now use
@@ -678,9 +678,11 @@ nothing is written.
 **As built (the wiped-main guard, `IMPROVEMENTS.md` 1.3):** before a copy, if the main's
 keybinds, macros or HUD layout hold less than half of what the accounts hold from the last
 copy (above a small floor), that thing is left out with a question, and a settings group
-whose names all vanished from the main asks the same. On a first copy there is no "last
-copy" to compare with (third review N3-1); a check against the account's own file is in
-progress on 2026-12-09.
+whose names all vanished from the main asks the same. On a first copy (third review N3-1,
+closed) the main is compared with each account's own file, and only the accounts at risk
+are held back (`MainHasFarLess`, `SettingsMissingOnMain`). A main file that is there but
+holds none at all always asks when an account holds any (fourth review L4-1). Floors: 10
+keybinds, 3 macros, 200 bytes of layout; below them a copy goes ahead without a question.
 
 **CP-01 Main's file missing.** Skip; keep the target. Message (finished screen, one line):
 "Your main has no saved macros yet, so other accounts' macros were left as they are."
@@ -710,6 +712,13 @@ them; say so when found: "12 characters use their own keybinds, so those weren't
 Replace fails with 5 (TESTED E15). Never clear it silently. Message: "WoW3's keybinds file
 is locked (read-only). Replace it anyway?" Buttons "Replace it", "Skip". Hidden targets
 replace fine but lose the hidden flag (TESTED E15).
+**As built:** not a blocking question. The file is left alone unless the user presses
+"Replace anyway" on that account's review row; the request lists exactly the files agreed
+to (`replaceReadOnly`; empty or absent means leave all alone, fourth review L4-3). An
+agreed file has its read-only flag (the Locked flag on macOS) cleared on the file itself,
+is replaced, and is locked again if the change is rolled back. A read-only account-level
+`config-cache.wtf` is never unlocked for the settings merge: its game options are left
+alone with a note.
 
 **CP-09 Main's file is read-only.** Windows file copy carries attributes over
 (SOURCE https://doc.rust-lang.org/std/fs/fn.copy.html and
@@ -857,6 +866,11 @@ Another agent owns the details; these are the traps to carry over.
   the WoW folder.
 - Case-insensitive APFS by default, case-sensitive possible (EX-25 analogue).
 - Game-running check by process path; Time Machine does not follow symlinks.
+- **As built (Finder's files):** `.DS_Store` and similar files Finder writes never count as
+  content: a settings folder holding only one is empty (K2), they never make a plan stale,
+  and they are left out of restore point manifests and backups.
+- **As built (the Locked flag):** treated as read-only; cleared on the object itself only
+  for a file the user agreed to replace, and set again on roll-back.
 
 ---
 

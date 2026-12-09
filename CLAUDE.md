@@ -10,17 +10,19 @@ macOS is built for from day one and released later as a preview.
 Stack: Tauri 2 (pinned to the current 2.x minor), Rust stable (MSVC toolchain on Windows),
 web UI in React 19 + TypeScript + Vite + Tailwind 4.
 
-**Status (2026-12-09, evening): built, not released.** Detection, the interface, the app
-and "Back up everything now" are built. The default build is look-only: it reads game
-folders and refuses every write under them in code; outside its own app data folder it
-writes only a backup, when asked, in a folder the user picks outside the game. The
-engine that changes files is built, tested on fake installs on Windows and Linux, and
-reviewed three times (the third review's findings are being fixed); it is wired into the
-app only with the Cargo feature `changes` (`npm run app:build:full`). The rehearsal has
-run on a copy of a real install with the source left unchanged (the overseer's record).
-No build with `changes` on has been run against a real install, and nothing has run on a
-real Mac. What is not built or not verified is listed in `docs/ARCHITECTURE.md` section
-11.
+**Status (2026-12-09, night, at `af6b961`): built, not released.** Detection, the
+interface, the app and "Back up everything now" are built. The default build is look-only:
+it reads game folders and refuses every write under them in code; outside its own app data
+folder it writes only a backup, when asked, in a folder the user picks outside the game.
+The engine that changes files is built, tested on fake installs on Windows and Linux, and
+reviewed four times; the fourth review found no blocker for the first supervised run on
+one real non-main account on Windows, under its conditions. It is wired into the app only
+with the Cargo feature `changes` (`npm run app:build:full`). The rehearsal has run on a copy
+of a real install with the source left unchanged (the overseer's record). No build with
+`changes` on has been run against a real install. On macOS only GitHub's runner has run the
+tests: four engine failures there are fixed but not yet re-run on a Mac, the app's tests
+have not run there, and nothing has run on a real Mac. What is not built or not verified is
+listed in `docs/ARCHITECTURE.md` section 11.
 
 ## Every session
 
@@ -49,7 +51,7 @@ real Mac. What is not built or not verified is listed in `docs/ARCHITECTURE.md` 
 | `src/api/CONTRACT.md` | Changing a command or a type that crosses between the interface and Rust |
 | `docs/ARCHITECTURE.md` | Any code: crates, platform layer, journal, engine, the app, tests, CI, release |
 | `docs/FAILURE-MODES.md` | Any engine code or engine test. The authority for every failure case, the journal and recovery state machine, and the test list. Do not copy its cases elsewhere; cite them by ID (EX-05, I-7) |
-| `docs/REVIEW-ENGINE.md`, `docs/REVIEW-ENGINE-2.md`, `docs/REVIEW-ENGINE-3.md` | Engine, backup or platform work. Findings are cited by ID (H-1, N-1, N3-1) in code comments. Never edited |
+| `docs/REVIEW-ENGINE.md` to `docs/REVIEW-ENGINE-4.md` | Engine, backup or platform work. Four independent reviews; findings are cited by ID (H-1, N-1, N3-1, L4-2) in code comments. Never edited |
 | `docs/COPY-OPTIONS.md` | Anything about what is copied: the settings files, the eight copy switches, the settings merge |
 | `docs/IMPROVEMENTS.md` | Product work: the independent product review, with what is built marked |
 | `docs/RESEARCH.md` | Anything that touches game files: detection, the link procedure, copy rules, change main, undo |
@@ -59,7 +61,7 @@ real Mac. What is not built or not verified is listed in `docs/ARCHITECTURE.md` 
 
 If two docs disagree: the code as committed shows what is built; `DECISIONS.md` (newest
 entry first) wins on what was decided; then, for engine, backup and platform behaviour,
-`FAILURE-MODES.md` and the three reviews (a later review over an earlier one); for what is
+`FAILURE-MODES.md` and the four reviews (the newest review over the older); for what is
 copied, `COPY-OPTIONS.md`; for what users see, `docs/ux/DIRECTION.md`, then `POLISH.md`
 (look and components), then `DESIGN.md`. `IMPROVEMENTS.md` is a review, not a decision:
 an item in it stands only once built or decided. Fix the doc that is wrong; don't guess.

@@ -6,8 +6,15 @@ nameplates, chat options and gameplay options off, merged into the account's own
 `crates/linkstone-engine/src/settings.rs`), with addon settings as the eighth thing (the
 link itself, no switch); the whole-file game settings and chat windows copies are retired.
 The four groups stay off by default until an in-game test shows the game accepts a merged
-file at login. The third review (`REVIEW-ENGINE-3.md` N3-2 to N3-4) found parsing gaps in
-the merge that are being fixed. Facts marked **(measured)**
+file at login. The third review's merge findings (N3-2 to N3-4) are fixed (`faed082`) and the
+fourth review confirmed them closed: a main line in a form the strict parser does not read
+(a BOM, extra spaces, a tab, lower-case `set`) is skipped, never treated as missing; a
+value holding a quote or a control byte is never written; the composed file is read back
+and checked before it replaces anything; a read-only `config-cache.wtf` is left alone with
+a note. A main file that is missing or lacks a chosen group asks before the group is
+copied (`SettingsLookReset`, `SettingsMissingOnMain`). The group lists in
+`settings.rs` match the names in section 6's table, and a test pins each group's size.
+Facts marked **(measured)**
 come from names and counts taken read-only from a real install (Retail 12.x, nine
 accounts; WoW: Forever, two accounts). **(source)** means a primary source listed at the
 end, **(report)** a forum or addon page, **(inference)** reasoning not yet checked in game,

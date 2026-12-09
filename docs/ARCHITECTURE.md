@@ -2,11 +2,12 @@
 
 How Linkstone is built, tested and shipped. Written 2026-12-09 for Tauri 2 (Rust core, web
 UI), Windows first, macOS second, and brought into line with the code twice the same day
-(last at commit `a55f130`). `DESIGN.md` and `docs/ux/` say what the user sees;
+(last at commit `af6b961`). `DESIGN.md` and `docs/ux/` say what the user sees;
 `RESEARCH.md`, `CHARACTERS.md` and `COPY-OPTIONS.md` hold the file facts;
 `FAILURE-MODES.md` is the authority for every failure case, the journal and recovery state
 machine, and the engine test list; `REVIEW-ENGINE.md`, `REVIEW-ENGINE-2.md` and
-`REVIEW-ENGINE-3.md` are the three independent reviews; `MAC.md` holds the macOS facts;
+`REVIEW-ENGINE-3.md` and `REVIEW-ENGINE-4.md` are the four independent reviews (a later one
+over an earlier one); `MAC.md` holds the macOS facts;
 `DECISIONS.md` records why.
 
 **Where things stand.** Six Rust crates and a React interface are built. The default build
@@ -369,7 +370,15 @@ traits in `linkstone_core::platform`. Code outside that module never calls `wind
 | `VolumeProbe` | `volume` (file system, link support, remote), `free_space`, `cloud_sync`, `case_sensitive_dir` |
 | `ProcessProbe` | `running_processes` (full exe paths) |
 | `Clock` | `now` |
-| `Fs` | `move_exclusive` (fails if the destination exists), `replace_file` (the one deliberate replace, for a verified temp file; the engine does not use it), `write_new_file`, `append_sync`, `create_dir`, `read_file`, `read_own_file` (Linkstone's own files, never through a link), `read_dir`, `file_info`, `sync_dir`, `clear_read_only`, `remove_own_file`, `remove_own_empty_dir` (both by identity, I-11), `try_lock`, `lock_held` (probes without taking the lock), `hash_file` and `copy_file_fresh` (streamed) |
+| `Fs` | `move_exclusive` (fails if the destination exists), `replace_file` (the one deliberate replace, for a verified temp file; the engine does not use it), `write_new_file`, `append_sync`, `create_dir`, `read_file`, `read_own_file` (Linkstone's own files, never through a link), `read_dir`, `file_info`, `sync_dir`, `clear_read_only` and `restore_read_only` (unlock a file the user agreed to replace, lock it again on roll-back), `is_system_litter` (Finder's `.DS_Store` and the like, never counted), `remove_own_file`, `remove_own_empty_dir` (both by identity, I-11), `try_lock`, `lock_held` (probes without taking the lock), `hash_file` and `copy_file_fresh` (streamed) |
+
+**No default methods.** The `Fs` and `LinkOps` traits have no default bodies: every
+implementation, including every wrapper (the look-only guard, the backup's writer, the test
+kit's fault injector), must implement every call or name a shared fallback from
+`linkstone_core::platform::fallback` explicitly. Reason: three calls with default bodies
+had silently gone around the app's wrapper (commit `af6b961`). Linkstone's own files (the
+journal, the lock, manifests, the app's preference files) are never opened through a link,
+on either platform.
 
 **Windows** (`platform/windows.rs`): every path carries the `\\?\` prefix and is built from
 names as enumerated, never trimmed (I-10). Links are NTFS junctions made at T by
@@ -560,15 +569,29 @@ accounts or the chosen ones).
   checked, and moved into place, the old one going into the restore point. The old
   whole-file copies of game settings and chat windows are retired. These four stay off by
   default until an in-game test shows a merged file is accepted at login.
-- **The wiped-main guard.** Before copying keybinds, macros or HUD layout, the planner
-  compares the main's file with what the accounts hold from the last copy: when the
-  accounts' copy was at least a floor (20 binds, 3 macros, 200 bytes of layout) and the
-  main now has less than half of it, that thing is left out with the question
-  `MainLooksReset` ("Copy anyway?") and the rest proceeds. For a settings group, every name
-  of the group gone from the main's file asks `SettingsLookReset`. Its limit (third review
-  N3-1): with no earlier copy there is nothing to compare with, so a first copy is not
-  guarded. A first-copy check against the account's own file (`MainHasFarLess`,
-  `SettingsMissingOnMain`) is in progress on 2026-12-09.
+- **The settings merge's safety** (third review N3-2 to N3-4, closed in the fourth): a main
+  line written in a form the parser does not read strictly (a BOM, extra spaces, a tab,
+  lower-case `set`) is skipped, never treated as missing, so the account keeps its value; a
+  value holding a quote or a control byte is never written; the composed file is read back
+  and checked (every new line a strict setting of a chosen name with a safe value, no
+  must-not-travel name, the line count right) before it replaces anything. A read-only
+  `config-cache.wtf` on an account is left alone with a note: nothing is unlocked and
+  nothing is asked.
+- **The wiped-main guards.** Before copying keybinds, macros or HUD layout:
+  - *After an earlier copy* (`MainLooksReset`): the main's file is compared with what the
+    accounts hold from the last copy; when that was at least a floor (10 binds, 3 macros,
+    200 bytes of layout) and the main now has less than half, that thing is left out for
+    every account and the rest proceeds. For a settings group, every name of the group gone
+    from the main asks `SettingsLookReset`.
+  - *On a first copy* (`MainHasFarLess`, third review N3-1): the main is compared with each
+    account's own file, with the same floors and fraction; only the accounts at risk are
+    left out (each with a "held back" note), the others get the copy.
+    `SettingsMissingOnMain` does the same for a settings group the main's file lacks.
+  - Whenever the main's file is there but holds none at all (0 binds, 0 macros) while an
+    account holds any, it asks, whatever the floor (fourth review L4-1). A main file that
+    is missing or empty is never copied, so it needs no question.
+  - Unanswered, the thing stays left out; the answer "Copy anyway" names the things it
+    answers.
 - **The main of record comes from the install.** The main is the one named by the last
   committed operation in the version's own journal, not the app's preferences (first review
   H-1). A caller whose main disagrees gets a blocker; the app corrects its preferences.
@@ -576,7 +599,17 @@ accounts or the chosen ones).
   asks first (second review N-2).
 - **The plan shown is the plan run.** A plan carries a hash of everything it was built
   from; `exec` takes the lock, rebuilds the plan and refuses a stale one with the fresh
-  plan to show (I-3).
+  plan to show (I-3). In the app a plan's id is derived from the version, the whole
+  request (kind, accounts, switches, every answer) and the disk fingerprint of each engine
+  plan, so a rebuilt plan always has a new id and must be shown and pressed again (fourth
+  review L4-2). Read-only files are replaced only when listed in `replaceReadOnly` (empty
+  or absent means leave them alone, L4-3), and undo answers name the accounts and the
+  `have/total` counts they were shown for, and are refused if the question has changed
+  (L4-5).
+- **Every question reaches the interface.** Each engine question, note, blocker and cause
+  maps to its own kind in the app with no catch-all, so a new engine variant does not
+  build until it is mapped. A must-answer question still open refuses the run by name,
+  in `apply_plan` and in `undo`.
 - **Account by account.** Every step is journalled with an intent before and a done after
   (I-4), through the version fence. The game is checked before and after each account. A
   failure puts that account back and the others stay done. Refused writes are retried
@@ -668,9 +701,9 @@ Run with `cargo test --workspace`. Every fixture is a fake install built by
 | `linkstone-core` | classification, journal, restore points, own files, streaming, sessions and probes, engine support; `windows_fs`, `windows_links` (real junctions) and `std_behaviour` on Windows; `unix_platform` and `unix_links_and_mac` on Unix |
 | `linkstone-testkit` | the kit itself, including the fence |
 | `linkstone-engine` | `link`, `safety`, `crash` (7.2), `props` (property tests), `copy_options`, `rehearsal_findings`, `review` and `review2` (the reviews' scenarios), `unix` (where Unix differs). The suite is written to run on Windows, Linux and macOS through the test kit's portable fixtures |
-| `linkstone-backup` | `backup` (Windows only: the fixtures make real junctions) |
+| `linkstone-backup` | `backup`, on Windows, Linux and macOS (cases that exist on one platform only are gated one by one) |
 | `linkstone-scan` | detection, proposals, status, settings watch, engine findings, view and report (`insta` snapshots) |
-| `linkstone-app` | `commands` (every command's result against `CONTRACT.md`, and nothing in the fake game folder changed); `changes` (7.4, Windows only) |
+| `linkstone-app` | `commands` (every command's result against `CONTRACT.md`, and nothing in the fake game folder changed); `changes` (7.4) |
 
 ### 7.2 Crash recovery
 
@@ -708,7 +741,8 @@ kind including unlinking chosen accounts and undo for chosen accounts, waiting f
 and cancelling, the game opening mid-run, stale plans, a crash and recovery at the next
 start, `busy`, read-only files, a look-only version, the main's folder replaced mid-run,
 links inside a settings folder, undo across a main change, the close guard. After every
-step the disk and what `version_detail` reports are both checked. Windows only. There are
+step the disk and what `version_detail` reports are both checked. Written to run on Windows
+and macOS (run so far on Windows; the macOS CI job runs it but has not yet reached it). There are
 no WebDriver tests of the real window.
 
 ### 7.5 Examples that read the real install
@@ -733,14 +767,15 @@ In `crates/linkstone-scan/examples/`. Run only as `CLAUDE.md` allows.
 ### 7.6 By hand on a real install (the owner, per run, with permission)
 
 Never automated. Each run needs the owner's say for that specific run. Before the first
-supervised run on one real non-main account, `REVIEW-ENGINE-3.md` section 5 lists the
-conditions: the exhaustive suite and `src-tauri/tests/changes.rs` green on Windows from a
-clean checkout; N3-1 fixed or the main's keybinds, macros and layout checked by hand; the
-four game-option switches off; a "Back up everything" to a plain local folder outside the
-game, confirmed complete; the rehearsal repeated on a fresh copy; one account, not the
-main, with no links inside its folder. Then FAILURE-MODES section 6 items 25-28, Forever and
-one Classic version, a test realm, an unsigned exe downloaded through a browser, a PC
-without WebView2, a Windows 10 PC. Mac: the checklist in `MAC.md` section 8, run by a Mac
+supervised run on one real non-main account, `REVIEW-ENGINE-4.md` section 4 gives the
+verdict: on Windows nothing in the engine stands in the way, with these conditions: the
+app's `changes` tests green from the commit used; "Back up everything" first, to a plain
+local folder; one account, not the main, with no links inside its folder, the game closed
+and Battle.net idle. (Its fourth condition, a rebuilt plan reviewed again, is met by
+L4-2's fix.) The four game-option switches may be offered, off by default, and tried on
+the rehearsal copy first. Then FAILURE-MODES section 6 items 25-28, Forever and one Classic
+version, a test realm, an unsigned exe downloaded through a browser, a PC without
+WebView2, a Windows 10 PC. Mac: the checklist in `MAC.md` section 8, run by a Mac
 tester.
 
 ---
@@ -754,18 +789,26 @@ Actions are pinned by commit. Jobs:
 | Job | Runner | Runs |
 |---|---|---|
 | `windows` | `windows-latest` | `npm ci`; the ban grep; `cargo fmt --all --check`; `cargo clippy --workspace --all-targets -- -D warnings`; `cargo test --workspace` (real junctions); `git diff --exit-code src/bindings`; `npm run typecheck`, `lint`, `test`, `build`; `npm run app:build` and the exe uploaded as an artifact for 7 days |
-| `linux` | `ubuntu-latest` | `cargo fmt`; clippy on the workspace without the app crate (it needs WebKitGTK); the tests of the core, test kit, detection and engine (real symlinks) |
+| `linux` | `ubuntu-latest` | `cargo fmt`; clippy on the workspace without the app crate (it needs WebKitGTK); the tests of the core, test kit, detection, engine and backup (real symlinks) |
 | `deny` | `ubuntu-latest` | `cargo deny check` |
-| `macos` | `macos-latest`, **only weekly, on tags and when run by hand** | clippy without the app crate; the tests of the core, test kit, detection and engine on APFS; `cargo check` of the app crate, look-only and with `changes`. No web or app build |
+| `macos` | `macos-latest`, **only weekly, on tags and when run by hand** | clippy without the app crate; the tests of the core, test kit, detection, engine and backup on APFS; then the app crate's tests, look-only and with `changes` (end to end on fake installs). No web or app build |
 
-**Not run in CI:** the app's end-to-end tests (`--features changes`), the exhaustive engine
-suite, the backup crate's tests outside Windows, and any build with `changes` on for
-Windows. **What has run:** the last push that ran CI was `e9f479c` (all green on Windows
-and Linux; macOS skipped); later commits, including the one that made the engine suite run
-on Linux and macOS (`a55f130`), had not been through CI when this was written. The macOS job
-has run once, by hand, at `f3c530f`: the core, test kit and detection tests ran there with
-one failure (an empty-text link on macOS), fixed afterwards in `dfae105` but not yet re-run
-on macOS; the engine's tests were still Windows-only at that commit.
+**Not run in CI:** the exhaustive engine suite; the app's `changes` tests on Windows (the
+Windows job runs `cargo test --workspace` without the feature); any app build with
+`changes` on.
+
+**What has run (as recorded on GitHub):** the latest push run is `f6e6e41`, green on
+Windows and Linux (macOS skipped, as on every push); the Linux job there ran the core, test
+kit, detection, engine and backup suites. The macOS job has run twice, by hand. At
+`f3c530f` the core, test kit and detection tests ran with one failure (an empty-text link),
+fixed in `dfae105`. At `df0e7ee` the core, test kit, detection, backup and engine suites
+ran: all passed except four engine tests (the crash suite passed entirely). The four were
+the Locked flag (a file the user agreed to replace was not unlocked first) and Finder's
+`.DS_Store` counted in a plan's fingerprint and in an empty settings folder; both are
+fixed in `4e2437b` and `af6b961` and proven on Windows and Linux through fakes, but **the
+fixes have not yet been re-run on a Mac**. Because that step failed, the app's tests were
+skipped: **they have not yet run on macOS**. Later commits (from `4961e8e`) had not been
+through CI when this was written.
 
 ### 8.2 `mac-app.yml` and releases
 
@@ -816,56 +859,58 @@ marked there.
 | Risk | Mitigation |
 |---|---|
 | **The engine has never touched a real install** | The look-only default build; the rehearsal on a copy; then one real non-main account under `REVIEW-ENGINE-3.md` section 5's conditions |
-| **A wiped main spread to every account** on a first copy (N3-1) | The guard covers later copies; the first-copy check is in progress; until then the owner checks the main by hand before the first run |
-| **The settings merge and the game** | The four game-option switches are off by default until an in-game test; the third review's merge findings (N3-2 to N3-4) are being fixed |
+| **A wiped main spread to every account** | The guards for later and first copies, asking whenever the main holds none at all; small sets under the floors (fewer than 10 binds, 3 macros) are still copied without a question, by design |
+| **The settings merge and the game** | The merge resisted every form the reviews tried; the four game-option switches stay off by default until an in-game test shows the game accepts a merged file |
 | **WebView2 missing or broken** (AP-01) | Checked before the window with a native message box (built, not tried) |
 | **Antivirus and SmartScreen** on an unsigned exe | CI-only release builds, hashes, WDSI submission, signing when possible, no packers (3.5). Not tried yet |
 | **Unsafe platform code** | Confined to the platform layer, the WebView2 check and the close guard; real-NTFS tests on every push, real symlinks on Linux |
 | **Two languages and an IPC boundary** can drift | ts-rs generated types, the command-name and capability tests, mocks typed by the bindings, the CI diff check |
 | **Destructive file code** | Workspace-wide clippy bans, no recursive delete, a walker that never follows links, the version fence, crash and link tests |
-| **macOS**: never run on a real Mac; Unix races the third review lists (N3-8, N3-9); no Apple signing | Labelled "Mac: preview, not tested with the game"; no Mac release without Developer ID, notarisation and the `MAC.md` checklist |
+| **macOS**: never run on a real Mac; the fixes for the four macOS test failures not yet re-run there; a Unix race window the reviews accept (N3-9, no call removes a name only if it is a given inode); no Apple signing | Labelled "Mac: preview, not tested with the game"; no Mac release without Developer ID, notarisation and the `MAC.md` checklist |
 | **Dependency tree** | `cargo deny` in CI, committed lockfile, minimal features |
 
 ---
 
-## 11. Where things stand (2026-12-09, at `a55f130`)
+## 11. Where things stand (2026-12-09, at `af6b961`)
 
 **Built:** detection (installs, versions, accounts, licence names, characters with class
 where the game records one, last played, old installs, hand-added folders, login groups);
 checks (game running by identity, drives on final paths, cloud folders and placeholders,
 elevation and other-user starts, case-sensitive folders, the lock probe, App Translocation
 on macOS); the engine (journal, restore points without links, planner, executor, recovery,
-bring back for chosen accounts, unlink for chosen accounts, change main, take over, the
-eight copy things with the settings merge, the wiped-main guard for later copies, what each
-account had before linking); "Back up everything now"; the app in two builds, with the
-close guard and Windows shutdown reason; one combined History; the interface after the
-polish pass, with class colours; the Unix platform layer; CI on Windows, Linux and (weekly)
-macOS; the Mac packaging workflow.
+bring back and unlink for chosen accounts, change main, take over, the eight copy things
+with the settings merge and its read-back check, the wiped-main guards for later and first
+copies, what each account had before linking); "Back up everything now"; the app in two
+builds, with plan ids bound to request, answers and disk, every engine question mapped,
+the close guard and the Windows shutdown reason; one combined History; the interface after
+the polish pass, with class colours and screens for every must-answer question; the Unix
+platform layer; CI on Windows, Linux and (weekly or by hand) macOS; the Mac packaging
+workflow.
+
+**Reviews:** four independent reviews. The fourth (`REVIEW-ENGINE-4.md`, at `f6e6e41`)
+confirmed the third's findings closed by experiment and found five Lows, none able to lose
+data, fixed in `4961e8e`, `30055c9` and `4e2437b`; its verdict is that on Windows nothing in
+the engine stands between the code and the first supervised run on one real non-main
+account, under the conditions in 7.6. The Unix race residual (N3-9) stays, as the code
+says.
 
 **Not built:** the opt-in update notice (6.8); waiting for the Battle.net app while it
 updates a version (`battleNetBusy` is always false); a ReFS self-test (FAILURE-MODES
 FS-02); "Check my files" for a damaged history (CR-03); a Windows release workflow; code
 signing; a real process kill test.
 
-**In progress on 2026-12-09:** the third review's findings: N3-1 (the wiped-main guard on
-a first copy, `MainHasFarLess` and `SettingsMissingOnMain`) and the twelve Lows (merge
-parsing gaps N3-2 to N3-4, backup edge cases N3-5 to N3-7, Unix following and races N3-8
-and N3-9, and others). Check the code before relying on any of them.
-
 **Not verified:** any run of a `changes` build against a real install; the four game-option
-copies being accepted by the game at login; anything on a real Mac (the engine's tests and
-the app have never run on a Mac; the platform and detection tests ran once on GitHub's macOS
-runner, see 8.1); the engine suite in CI on Linux (it runs there from the next push);
-the exhaustive engine suite and the app's end-to-end tests outside a developer machine
-(not in CI); Windows code signing; SmartScreen; the missing-WebView2 path; startup time.
+copies being accepted by the game at login; anything on a real Mac; the macOS fixes in
+`4e2437b` and `af6b961` on a Mac; the app's tests on macOS; the exhaustive engine suite in
+CI; commits from `4961e8e` on in CI; Windows code signing; SmartScreen; the missing-WebView2
+path; startup time.
 
-**Next, in order:** finish the third review's fixes; run the exhaustive suite and
-`src-tauri/tests/changes.rs` green on Windows from a clean checkout; repeat the rehearsal on
-a fresh copy; then, with the owner's word for that run, a `changes` build on one real
-non-main account under `REVIEW-ENGINE-3.md` section 5.
+**Next, in order:** run the exhaustive suite and `src-tauri/tests/changes.rs` green on
+Windows from a clean checkout of the commit to be used; re-run the macOS job; repeat the
+rehearsal on a fresh copy; then, with the owner's word for that run, a `changes` build on
+one real non-main account under 7.6's conditions.
 
 ---
-
 
 ## Sources
 

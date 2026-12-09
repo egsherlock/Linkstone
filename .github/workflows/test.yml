@@ -45,6 +45,10 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Rust tests (fake installs in temp folders only; real junctions)
         run: cargo test --workspace
+      - name: The app that can change files, end to end on fake installs
+        run: |
+          cargo clippy -p linkstone-app --features changes --all-targets -- -D warnings
+          cargo test -p linkstone-app --features changes
       - name: TypeScript bindings are up to date
         run: git diff --exit-code src/bindings
       - run: npm run typecheck
