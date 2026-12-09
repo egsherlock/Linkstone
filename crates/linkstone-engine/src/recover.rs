@@ -2,13 +2,14 @@
 //! the journal, reconcile every unfinished operation from what is on disk ("put back if
 //! the link is not yet in place, finish if it is"), then tidy Linkstone's own leftover
 //! temp names (EX-18). Anything that matches no expected state is left alone and the
-//! version goes look-only (safe mode). Recovery journals what it does, so it can itself
-//! be interrupted and run again.
+//! version goes look-only, with a precise reason and a step a person can follow
+//! ([`RecoveryReport::attention`]). Recovery journals what it does, so it can itself be
+//! interrupted and run again.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 
-use linkstone_core::journal::{Journal, Phase, steps as core_steps};
+use linkstone_core::journal::{Journal, LINKSTONE_DIR, Phase, steps as core_steps};
 use linkstone_core::model::{AccountId, EncodedPath, OpId, temp_names};
 use linkstone_core::platform::{Node, Platform};
 use linkstone_core::restore::{
@@ -18,6 +19,7 @@ use linkstone_core::{CoreError, ErrorCode};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use crate::attention::Attention;
 use crate::error::EngineError;
 use crate::exec::{ExecOptions, unit_accounts, wait_for_game};
 use crate::fence::Fence;
@@ -25,7 +27,7 @@ use crate::game::GameCheck;
 use crate::input::{VersionInput, account_rel};
 use crate::plan::{OpHeader, OpKind};
 use crate::progress::{AccountStep, ProgressEvent, ProgressSink};
-use crate::runner::{End, Runner, StepHook, UnitResult, UnitSpec, view};
+use crate::runner::{End, OpView, Runner, StepHook, UnitResult, UnitSpec, view};
 use crate::steps::{Ctx, IdSource, MoveRole, Step};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -45,6 +47,9 @@ pub struct RecoveryReport {
     pub ops: Vec<OpId>,
     /// For the report.
     pub notes: Vec<String>,
+    /// For each state that matched nothing: what, where, and what a person can do.
+    #[serde(default)]
+    pub attention: Vec<Attention>,
 }
 
 struct Hook<'a> {
@@ -97,10 +102,11 @@ pub fn recover(
         }
         Err(e) => return Err(e.into()),
     };
+    let linkstone_id = platform
+        .identity
+        .identity_no_follow(&version.folder.join(LINKSTONE_DIR))
+        .ok();
     let unfinished: BTreeSet<OpId> = contents.unfinished_ops().into_iter().collect();
-    if !unfinished.is_empty() && !wait_for_game(game, sink) {
-        return Err(EngineError::Cancelled);
-    }
     let options = ExecOptions::default();
     let ops = view(&contents);
     let mut stuck_ops = BTreeSet::new();
@@ -112,6 +118,7 @@ pub fn recover(
                 fence: &fence,
                 store: &store,
                 retry: &options.retry_delays,
+                linkstone_id,
             },
             journal: &journal,
             op: o.op,
@@ -121,6 +128,10 @@ pub fn recover(
         for (u, uv) in &o.units {
             if uv.end.is_some() {
                 continue;
+            }
+            // I-9, L-1: the game is closed before each account is reconciled.
+            if !wait_for_game(game, sink) {
+                return Err(EngineError::Cancelled);
             }
             let accounts = unit_accounts(version, &uv.spec);
             let mut hook = Hook {
@@ -140,6 +151,9 @@ pub fn recover(
                     stuck = true;
                     report.needs_attention.extend(accounts);
                     report.notes.push(error.to_string());
+                    if let Some(a) = error.attention() {
+                        report.attention.push(a.clone());
+                    }
                 }
             }
         }
@@ -158,29 +172,80 @@ pub fn recover(
         report.look_only = Some(ErrorCode::Unknown);
         return Ok(report);
     }
-    report.swept = sweep(platform, version, &fence, &store, &journal, &options)?;
+    let ctx = Ctx {
+        platform,
+        fence: &fence,
+        store: &store,
+        retry: &options.retry_delays,
+        linkstone_id,
+    };
+    let (swept, notes) = sweep(&ctx, version, &journal, &ops, game, sink)?;
+    report.swept = swept;
+    report.notes.extend(notes);
     Ok(report)
 }
 
+/// L-2: the stored target each known operation recorded for its temp and parked links.
+fn recorded_targets(ops: &[OpView]) -> BTreeMap<EncodedPath, EncodedPath> {
+    let mut out = BTreeMap::new();
+    for o in ops {
+        for uv in o.units.values() {
+            for (i, s) in uv.spec.steps.iter().enumerate() {
+                match s {
+                    Step::Move {
+                        to,
+                        role: MoveRole::Park,
+                        link: Some(note),
+                        ..
+                    } => {
+                        out.insert(to.clone(), note.stored.clone());
+                    }
+                    Step::RecreateLink { temp, note } => {
+                        out.insert(temp.clone(), note.stored.clone());
+                    }
+                    Step::MakeLink { temp, .. } => {
+                        if let Some(stored) = uv
+                            .outs
+                            .get(&i)
+                            .and_then(|o| o.get("stored"))
+                            .and_then(|v| serde_json::from_value::<EncodedPath>(v.clone()).ok())
+                        {
+                            out.insert(temp.clone(), stored);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    out
+}
+
 /// EX-18: Linkstone temp names beside account settings whose operation is finished or
-/// unknown. Links are removed under I-7 (their target noted in a restore point); anything
-/// else is moved into a restore point named "Unfinished work found". Done as its own
-/// journalled operation that only ever moves forward.
+/// unknown. Links are removed under I-7 (their target noted in a restore point) when
+/// their stored target is the one the journal recorded for them, or when their
+/// operation is not in the journal at all; anything else is moved into a restore point
+/// named "Unfinished work found". Done as its own journalled operation that only ever
+/// moves forward.
 fn sweep(
-    platform: &Platform,
+    ctx: &Ctx,
     version: &VersionInput,
-    fence: &Fence,
-    store: &Store,
     journal: &Journal,
-    options: &ExecOptions,
-) -> Result<u32, EngineError> {
+    ops: &[OpView],
+    game: &dyn GameCheck,
+    sink: &dyn ProgressSink,
+) -> Result<(u32, Vec<String>), EngineError> {
+    let platform = ctx.platform;
     let fs = platform.fs.as_ref();
     let links = platform.links.as_ref();
     let idp = platform.identity.as_ref();
     let op = OpId::new();
     let now = platform.clock.now();
+    let known_ops: BTreeSet<OpId> = ops.iter().map(|o| o.op).collect();
+    let recorded = recorded_targets(ops);
     let mut units = Vec::new();
     let mut count = 0u32;
+    let mut notes = Vec::new();
     for a in &version.accounts {
         let dir_rel = account_rel(&a.folder);
         let dir = version.folder.join(&dir_rel);
@@ -191,38 +256,53 @@ fn sweep(
             continue;
         };
         let mut items = Vec::new();
+        let mut inner_links = Vec::new();
         let mut removed = Vec::new();
         let mut moves = Vec::new();
         let mut drops = Vec::new();
         for e in entries {
-            if temp_names::parse(&e.name).is_none() {
+            let Some((_, item_op, _)) = temp_names::parse(&e.name) else {
                 continue;
-            }
-            let rel = dir_rel.join(&e.name);
-            let path = version.folder.join(&rel);
+            };
+            let rel = EncodedPath::from(dir_rel.join(&e.name));
+            let path = version.folder.join(rel.as_path());
             match links.inspect(&path)? {
                 Node::DirLink(l) => {
+                    if known_ops.contains(&item_op)
+                        && let Some(expected) = recorded.get(&rel)
+                        && expected.as_os_str() != l.stored_target
+                    {
+                        notes.push(format!(
+                            "left alone: {} does not point where its record says",
+                            rel.display_lossy()
+                        ));
+                        continue;
+                    }
                     removed.push(RemovedLinkNote {
-                        at: EncodedPath::from(rel.as_path()),
+                        at: rel.clone(),
                         stored_target: EncodedPath::new(&l.stored_target),
                         label: format!("A leftover link beside {}'s addon settings", a.label),
                     });
                     drops.push(Step::DropParked {
-                        park: EncodedPath::from(rel.as_path()),
+                        park: rel.clone(),
                         stored: EncodedPath::new(&l.stored_target),
                     });
                 }
                 Node::File { identity, .. } | Node::Directory { identity, .. } => {
-                    match restore::describe(
+                    match restore::describe_keeping_links(
                         fs,
+                        links,
                         &path,
-                        EncodedPath::from(rel.as_path()),
+                        rel.clone(),
                         format!("Unfinished work found beside {}'s settings", a.label),
                     ) {
-                        Ok(item) => items.push(item),
+                        Ok((item, inner)) => {
+                            items.push(item);
+                            inner_links.extend(inner);
+                        }
                         Err(_) => continue,
                     }
-                    moves.push((EncodedPath::from(rel.as_path()), identity));
+                    moves.push((rel.clone(), identity));
                 }
                 _ => continue,
             }
@@ -245,10 +325,14 @@ fn sweep(
         };
         let slots: Vec<EncodedPath> = manifest.items.iter().map(|i| i.original.clone()).collect();
         let rp = manifest.id.clone();
-        let mut steps = vec![Step::MakeRestorePoint { manifest, slots }];
+        let mut steps = vec![Step::MakeRestorePoint {
+            manifest,
+            slots,
+            links: inner_links,
+        }];
         for (from, id) in moves {
             let to = EncodedPath::from(
-                std::path::Path::new(linkstone_core::journal::LINKSTONE_DIR)
+                std::path::Path::new(LINKSTONE_DIR)
                     .join(restore::RESTORE_POINTS_DIR)
                     .join(rp.as_str())
                     .join(restore::FILES_DIR)
@@ -260,35 +344,31 @@ fn sweep(
                 id: IdSource::Known(id),
                 role: MoveRole::Aside,
                 link: None,
+                rp: Some(rp.clone()),
             });
         }
         steps.extend(drops);
+        let account = Some(EncodedPath::new(&a.folder));
+        let records =
+            crate::records::name_steps(crate::records::Family::Sweep, &steps, account.as_ref());
         units.push(UnitSpec {
-            account: Some(EncodedPath::new(&a.folder)),
+            account,
             accounts: vec![EncodedPath::new(&a.folder)],
             steps,
             // Always finishes once begun: removing a leftover link cannot be put back.
             pivot: 0,
             before: None,
-            records: Vec::new(),
+            records,
         });
-        let last = units.last_mut().expect("pushed");
-        last.records = crate::records::name_steps(
-            crate::records::Family::Sweep,
-            &last.steps,
-            last.account.as_ref(),
-        );
     }
     if units.is_empty() {
-        return Ok(0);
+        return Ok((0, notes));
     }
     let header = OpHeader {
         kind: OpKind::Sweep,
         version_name: version.name.clone(),
-        main: version
-            .main_account()
-            .map(|a| a.folder.to_string_lossy().into_owned()),
-        main_path: version.main_account().map(|a| EncodedPath::new(&a.folder)),
+        main: None,
+        main_path: None,
         previous_main: None,
         from: None,
         labels: Vec::new(),
@@ -303,21 +383,24 @@ fn sweep(
     let runner = Runner {
         ctx: Ctx {
             platform,
-            fence,
-            store,
-            retry: &options.retry_delays,
+            fence: ctx.fence,
+            store: ctx.store,
+            retry: ctx.retry,
+            linkstone_id: ctx.linkstone_id,
         },
         journal,
         op,
     };
     for (u, spec) in units.iter().enumerate() {
+        // L-1: the tidy changes nothing while the game runs.
+        if !wait_for_game(game, sink) {
+            return Err(EngineError::Cancelled);
+        }
         match runner.run_live(u, spec, None, &mut crate::runner::NoHook) {
-            UnitResult::Committed { .. } => {}
-            UnitResult::Stuck { error } => return Err(error),
-            UnitResult::RolledBack { error } => return Err(error),
-            UnitResult::GameStarted => {}
+            UnitResult::Committed { .. } | UnitResult::GameStarted => {}
+            UnitResult::Stuck { error } | UnitResult::RolledBack { error } => return Err(error),
         }
     }
     journal.done(op, None, core_steps::COMMIT, json!({}))?;
-    Ok(count)
+    Ok((count, notes))
 }

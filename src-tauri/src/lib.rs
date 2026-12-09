@@ -2,15 +2,22 @@
 //! work is in `linkstone-scan` (detection, statuses, preferences, report) and, from
 //! phase 2, `linkstone-engine` (changes, recovery, history).
 //!
-//! Phase 1 (this build) only reads game folders: see [`guard`].
+//! Built without the `changes` feature (the default) the app only reads game folders:
+//! see [`guard`] and [`CHANGES`].
 
 #![deny(unsafe_code)]
+
+/// Whether this build may change game files. The one switch: without the `changes`
+/// feature the core holds no writable platform for game folders at all, and every
+/// command that would change them answers `notAvailableYet`.
+pub const CHANGES: bool = cfg!(feature = "changes");
 
 pub mod app_prefs;
 pub mod bindings;
 pub mod command_names;
 pub mod commands;
 pub mod core;
+pub mod engine_map;
 pub mod guard;
 pub mod history;
 pub mod probes;
@@ -58,6 +65,7 @@ fn real_core(app_dir: PathBuf, version: String, webview_version: Option<String>)
         app_version: version,
         webview_version,
         run_from_zip: std::env::current_exe().is_ok_and(|p| run_from_zip(&p)),
+        game_wait: Duration::from_secs(2),
     })
 }
 

@@ -69,8 +69,8 @@ fn game_running_at_start_waits_then_carries_on() {
 
 #[test]
 fn game_opening_between_accounts_waits_before_the_next() {
-    // Test 16 (between, LK-02): checks are start, before account 1, before its link goes
-    // in, before account 2...
+    // Test 16 (after and between, LK-02, L-1): checks are start, before account 1, before
+    // its link goes in, after it (running here), then waiting until it closes.
     let fx = two();
     let p = fx.plan(&link());
     fx.game.then(&[false, false, false, true, true, false]);
@@ -95,7 +95,9 @@ fn game_starting_right_before_a_link_puts_that_account_back() {
     let fx = two();
     let before = fx.snap_accounts();
     let p = fx.plan(&link());
-    fx.game.then(&[false, false, false, false, true]);
+    // Checks: start, before account 1, before its link, after it, before account 2,
+    // before account 2's link (running).
+    fx.game.then(&[false, false, false, false, false, true]);
     let r = fx.exec(&p);
     assert_eq!(r.done, vec![fx.acct(1)]);
     assert_eq!(r.failed.len(), 1);
@@ -408,6 +410,9 @@ impl VolumeProbe for FakeVolume {
     }
     fn cloud_sync(&self, _p: &Path) -> Option<CloudProvider> {
         self.cloud
+    }
+    fn case_sensitive_dir(&self, _p: &Path) -> Result<bool, PlatformError> {
+        Ok(false)
     }
 }
 

@@ -18,11 +18,16 @@ Conventions:
 - Ids (`VersionId`, `AccountId`, `CharacterId`, `HistoryId`, `PlanId`) are opaque strings,
   stable for the life of the install.
 - Errors: a rejected command carries a `UiError`.
-- Look-only build (phase 1 of the app): every command that would change game files
-  (`build_plan`, `apply_plan`, `cancel_waiting`, `preview_undo`, `undo`,
-  `backup_everything`, `set_update_notice`) is declared with its final signature and
-  rejects with `UiError { code: 'notAvailableYet' }`; `recover_pending` answers an empty
-  report.
+- Two builds. The look-only build (the default; `AppInfo.lookOnly` true) rejects every
+  command that would change game files (`build_plan`, `apply_plan`, `cancel_waiting`,
+  `preview_undo`, `undo`) with `UiError { code: 'notAvailableYet' }`, and
+  `recover_pending` answers an empty report. The build with changes (`lookOnly` false)
+  runs them for real. `backup_everything` and `set_update_notice` answer
+  `notAvailableYet` in both builds for now.
+- One change at a time across the whole app: a second `apply_plan` or `undo` while one
+  runs resolves with `refused: { code: 'busy' }`.
+- The main of record lives with the install: when a version's history names a main, it
+  wins over the main saved in preferences (which is corrected).
 - Progress: long commands take an `onProgress` channel (`tauri::ipc::Channel<ProgressEvent>`).
 - Status is **not** sent. The interface works out one status per account from
   `isMain`, `include`, `isNew`, `conditions` and the version's card
@@ -33,7 +38,7 @@ Conventions:
 | Command | Request | Response | Notes |
 |---|---|---|---|
 | `app_info` | none | `AppInfo` | First call at start. |
-| `recover_pending` | none | `RecoveryReport` | Before the scan. Finishes or puts back a run that was interrupted. Called again every second while `waitingForGame` is not empty. |
+| `recover_pending` | none | `RecoveryReport` | Before the scan. Finishes or puts back a run that was interrupted. Called again every second while `waitingForGame` is not empty. Until it has run, `apply_plan` and `undo` resolve with `refused`; a version it puts in `safeMode` stays look-only. |
 | `scan` | `{ force: boolean }` | `ScanResult` | Also on window focus, at most every 2 s. |
 | `version_detail` | `{ versionId }` | `VersionDetail` | Accounts in licence order. |
 | `list_characters` | `{ versionId, accountId }` | `Character[]` | Every character folder of the account, newest first (order below). For the Details panel. |
@@ -42,9 +47,9 @@ Conventions:
 | `put_off_first_run` | `{ versionId }` | none | "Do this later". The version's `firstRunState` becomes `putOff`; it is no longer offered as "Next: …". |
 | `build_plan` | `{ req: BuildPlanRequest }` | `Plan` | Changes nothing. |
 | `blockers` | `{ versionId }` | `Blocker[]` | Polled every 2 s while the review screen is shown. |
-| `apply_plan` | `{ planId, onProgress }` | `ApplyResult` | Streams `ProgressEvent`s. |
+| `apply_plan` | `{ planId, onProgress }` | `ApplyResult` | Streams `ProgressEvent`s. If the game is open it waits (`blockedByGame`, then `unblocked`) and carries on by itself; a plan with only the `gameRunning` blocker may be applied. If something on disk changed since the plan was built, nothing changes and it resolves with `refused: { code: 'planChanged' }`; the same `planId` then holds the rebuilt plan, but the interface should call `build_plan` again and show the review. Afterwards the main and the Link switches are saved. |
 | `cancel_waiting` | `{ planId }` | none | Only while `apply_plan` is waiting for the game or Battle.net and no account has started. `apply_plan` then resolves with `cancelled: true`. |
-| `history` | `{ versionId? }` | `HistoryResult` | Newest first. |
+| `history` | `{ versionId? }` | `HistoryResult` | Newest first. Only finished entries; start-up tidying is not listed. `undoable` is false in the look-only build and once an entry was undone. |
 | `preview_undo` | `{ historyId }` | `UndoPreview` | Changes nothing. |
 | `undo` | `{ historyId, acceptPartial, onProgress }` | `ApplyResult` | Backs up the current state first; writes a `bringBack` entry and sets `undoneBy` on the undone one. |
 | `backup_everything` | `{ versionId, onProgress }` | `{ path?: string, bytes: number }` | The user picks the folder (native dialog in the core). |
@@ -85,6 +90,7 @@ Conventions:
 | `webviewVersion` | string or null | |
 | `runFromZip` | boolean | Started from inside a zip: the app only says to unzip it. |
 | `preferencesReadOnly` | boolean | Preferences cannot be saved; everything else works. |
+| `lookOnly` | boolean | The look-only build: nothing that changes game files is available; show the quiet preview notice. Always sent; optional in the type until the mock sends it. |
 
 ### ScanResult
 
@@ -253,7 +259,8 @@ there is no need to slow anything down.
 
 `UiError`: `code` (`fileInUse`, `accessDenied`, `programFilesNoPermission`,
 `ransomwareProtection`, `notEnoughSpace`, `gameRunning`, `otherWindow`, `busy`, `unknown`,
-`notAvailableYet`: the look-only build cannot do this yet),
+`notAvailableYet`: the look-only build cannot do this yet, `planChanged`: something on disk
+changed since the plan was built, nothing was changed, review again),
 `program?` (fileInUse, when known), `drive?`, `neededBytes?`, `freeBytes?` (notEnoughSpace),
 `detail?` (for the report only).
 

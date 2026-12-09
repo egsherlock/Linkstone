@@ -4,6 +4,13 @@
 //! recovery at every one of its calls and recover again; inject failures (access denied,
 //! disk full, sharing violation, destination exists) at every call and assert a clean
 //! per-account roll-back.
+//!
+//! Two depths:
+//! - `cargo test -p linkstone-engine`: a representative sample of crash and failure
+//!   points per request kind (about two minutes for the whole engine suite).
+//! - `LINKSTONE_EXHAUSTIVE=1 cargo test -p linkstone-engine`: every crash point in both
+//!   forms, crashes inside recovery at every one of its calls for 16 exec points spread
+//!   over each run, and every failure at every call (CI runs this; about 15 minutes).
 #![cfg(windows)]
 
 mod common;
@@ -17,6 +24,24 @@ use linkstone_engine::{
     Answers, EngineError, ExecReport, NullSink, Request, RequestKind, Winner, exec, recover,
 };
 use linkstone_testkit::{Fault, Snapshot, catch_crash};
+
+/// `LINKSTONE_EXHAUSTIVE=1` (read by the tests only) runs every point.
+fn exhaustive() -> bool {
+    std::env::var_os("LINKSTONE_EXHAUSTIVE").is_some_and(|v| v != "0")
+}
+
+/// Every call 1..=n when exhaustive; otherwise about `sample` calls spread evenly over the
+/// run, always including the first and the last.
+fn points(n: usize, sample: usize) -> Vec<usize> {
+    if exhaustive() || n <= sample {
+        return (1..=n).collect();
+    }
+    let mut out: Vec<usize> = (0..sample)
+        .map(|i| 1 + i * (n - 1) / (sample - 1))
+        .collect();
+    out.dedup();
+    out
+}
 
 struct Scenario {
     name: &'static str,
@@ -107,7 +132,7 @@ fn recover_is_idempotent(fx: &Fx, what: &str) {
 fn crash_every_call(s: &Scenario) -> usize {
     let b = baseline(s);
     assert!(b.n > 0);
-    for k in 1..=b.n {
+    for k in points(b.n, 12) {
         for fault in [Fault::Crash, Fault::CrashAfter] {
             let what = format!("{} crash {:?} at {k}/{}", s.name, fault, b.n);
             let (fx, req) = (s.build)();
@@ -134,8 +159,13 @@ fn crash_during_recovery(s: &Scenario) -> (usize, usize) {
     let mut total = 0;
     // Every recovery call is crashed (both forms) for exec crash points spread over the
     // whole run; every exec crash point itself is covered by `crash_every_call`.
-    let stride = (b.n / 16).max(1);
-    for k in (1..=b.n).step_by(stride) {
+    let exec_points = if exhaustive() {
+        let stride = (b.n / 16).max(1);
+        (1..=b.n).step_by(stride).collect()
+    } else {
+        points(b.n, 3)
+    };
+    for k in exec_points {
         for fault in [Fault::Crash, Fault::CrashAfter] {
             let mut j = 1;
             loop {
@@ -175,7 +205,7 @@ fn fail_every_call(s: &Scenario) {
         Fault::Fail(PlatformErrorKind::SharingViolation, Some(32)),
         Fault::Fail(PlatformErrorKind::AlreadyExists, Some(183)),
     ];
-    for k in 1..=b.n {
+    for k in points(b.n, 6) {
         for fault in &faults {
             let what = format!("{} {:?} at {k}/{}", s.name, fault, b.n);
             let (fx, req) = (s.build)();
@@ -366,7 +396,25 @@ fn sc_bring_back() -> (Fx, Request) {
     (fx, Request::new(RequestKind::BringBack { from: r.op }))
 }
 
+/// The reviewer's X10: a chain (100#3 -> 100#2 -> main) and a main change to its middle.
+fn sc_change_main_chain() -> (Fx, Request) {
+    let fx = Fx::new(|v| {
+        let m = v.add_account("100#1");
+        let b = v.shared_account("100#2", &m);
+        let c = v.add_account_without_settings("100#3");
+        linkstone_testkit::tree::junction(v.guard(), &c.settings(), &b.settings());
+        names(&["100#1", "100#2", "100#3"])
+    });
+    let nm = fx.acct(1);
+    (fx, Request::new(RequestKind::ChangeMain { new_main: nm }))
+}
+
 const SCENARIOS: &[Scenario] = &[
+    Scenario {
+        name: "change main, chain",
+        build: sc_change_main_chain,
+        all_or_nothing: true,
+    },
     Scenario {
         name: "link",
         build: sc_link,
@@ -483,4 +531,10 @@ suite!(
     crash_in_recovery_bring_back,
     fail_bring_back,
     "bring back"
+);
+suite!(
+    crash_change_main_chain,
+    crash_in_recovery_change_main_chain,
+    fail_change_main_chain,
+    "change main, chain"
 );

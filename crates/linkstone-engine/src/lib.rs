@@ -12,6 +12,7 @@
 //! 4. [`history`] for the History screen; "bring back" is a plan with
 //!    [`RequestKind::BringBack`].
 
+pub mod attention;
 pub mod error;
 pub mod exec;
 pub mod fence;
@@ -25,13 +26,18 @@ pub mod recover;
 pub mod runner;
 pub mod steps;
 
-pub use error::EngineError;
+pub use attention::{Attention, AttentionKind};
+pub use error::{EngineError, InUseCause};
 pub use exec::{AccountFailure, ExecOptions, ExecReport, exec};
 pub use game::{GameCheck, NotRunning, ProcessGameCheck};
-pub use history::{BackupState, EntryState, History, HistoryEntry, OlderBackup, history};
+pub use history::{
+    BackupState, EntryState, History, HistoryEntry, MovedBack, OlderBackup, history,
+};
 pub use input::{
     AccountInput, Answers, CopyFile, Loss, Request, RequestKind, VersionInput, Winner,
 };
-pub use plan::{AccountPlan, Action, Blocker, Change, Note, OpKind, Plan, Question, plan};
+pub use plan::{
+    AccountPlan, Action, Blocker, Change, Note, OpKind, Plan, Question, current_main, plan,
+};
 pub use progress::{AccountStep, NullSink, ProgressEvent, ProgressSink, VecSink};
 pub use recover::{RecoveryReport, recover};

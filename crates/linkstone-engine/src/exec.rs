@@ -5,21 +5,22 @@
 use std::time::Duration;
 
 use linkstone_core::ErrorCode;
-use linkstone_core::journal::{Journal, steps as core_steps};
+use linkstone_core::journal::{Journal, LINKSTONE_DIR, steps as core_steps};
 use linkstone_core::model::{AccountId, OpId};
-use linkstone_core::platform::Platform;
+use linkstone_core::platform::{Node, Platform};
 use linkstone_core::restore::Store;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::error::EngineError;
+use crate::attention::Attention;
+use crate::error::{EngineError, InUseCause};
 use crate::fence::Fence;
 use crate::game::GameCheck;
 use crate::input::VersionInput;
-use crate::plan::{Plan, build};
+use crate::plan::{Blocker, Built, Plan, build};
 use crate::progress::{AccountStep, ProgressEvent, ProgressSink};
 use crate::runner::{Runner, StepHook, UnitResult, UnitSpec};
-use crate::steps::{Ctx, MoveRole, Step};
+use crate::steps::{Ctx, MoveRole, Step, Target};
 
 /// Knobs for a run.
 #[derive(Debug, Clone)]
@@ -48,6 +49,9 @@ pub struct AccountFailure {
     pub rolled_back: bool,
     /// For the report only.
     pub detail: String,
+    /// For "in use": which of PM-01's three causes, with program names (A-10).
+    #[serde(default)]
+    pub cause: Option<InUseCause>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -64,6 +68,12 @@ pub struct ExecReport {
     pub notes: Vec<String>,
     /// After a main change: the main the caller must record from now on.
     pub new_main: Option<AccountId>,
+    /// For each state that matched nothing: what, where, and what a person can do.
+    #[serde(default)]
+    pub attention: Vec<Attention>,
+    /// H-2: the main's settings folder changed during the run; the run stopped.
+    #[serde(default)]
+    pub main_folder_changed: bool,
 }
 
 pub(crate) fn unit_accounts(version: &VersionInput, spec: &UnitSpec) -> Vec<AccountId> {
@@ -98,7 +108,9 @@ impl StepHook for Hook<'_> {
                 role: MoveRole::Aside | MoveRole::Park,
                 ..
             } => AccountStep::SavingBackup,
-            Step::Verify { .. } | Step::VerifyMoved { .. } => AccountStep::Checking,
+            Step::Verify { .. } | Step::VerifyMoved { .. } | Step::VerifyLink { .. } => {
+                AccountStep::Checking
+            }
             _ => AccountStep::Linking,
         };
         // Steps only move forward on screen: backup, link, check (copies interleave
@@ -146,8 +158,44 @@ pub(crate) fn wait_for_game(game: &dyn GameCheck, sink: &dyn ProgressSink) -> bo
     }
 }
 
+fn main_changed(blockers: &[Blocker]) -> Option<EngineError> {
+    blockers.iter().find_map(|b| match b {
+        Blocker::MainChanged { main, folder } => Some(EngineError::MainChanged {
+            main: main.clone(),
+            folder: folder.clone(),
+        }),
+        _ => None,
+    })
+}
+
+/// Rebuild the plan and refuse it if it differs from the one shown.
+fn rebuilt(
+    platform: &Platform,
+    version: &VersionInput,
+    plan: &Plan,
+    op: OpId,
+    lock_held_by_us: bool,
+) -> Result<Built, EngineError> {
+    let built = build(platform, version, &plan.request, None, op, lock_held_by_us)?;
+    if let Some(e) = main_changed(&built.plan.blockers) {
+        return Err(e);
+    }
+    if built.plan.basis != plan.basis {
+        return Err(EngineError::StalePlan {
+            fresh: Box::new(built.plan),
+        });
+    }
+    if !built.plan.can_apply() {
+        return Err(EngineError::NotApplicable {
+            reason: format!("blockers {:?}", built.plan.blockers),
+        });
+    }
+    Ok(built)
+}
+
 /// Apply a plan. Refuses a plan that is stale (the disk changed since it was built), has
-/// blockers or unanswered questions, or a version whose recovery has not run.
+/// blockers or unanswered questions, a main the install does not record, or a version
+/// whose recovery has not run.
 pub fn exec(
     platform: &Platform,
     version: &VersionInput,
@@ -156,6 +204,9 @@ pub fn exec(
     sink: &dyn ProgressSink,
     options: &ExecOptions,
 ) -> Result<ExecReport, EngineError> {
+    if let Some(e) = main_changed(&plan.blockers) {
+        return Err(e);
+    }
     if !plan.can_apply() {
         return Err(EngineError::NotApplicable {
             reason: format!(
@@ -170,8 +221,17 @@ pub fn exec(
     let fs = platform.fs.as_ref();
     let fence = Fence::new(fs, platform.identity.as_ref(), &version.folder)?;
     let store = Store::new(&version.folder);
-    // EX-21 before the lock can even be taken: Linkstone's folders are plain folders on
-    // the version's volume (created when absent).
+    let op = OpId::new();
+    // L-3: Linkstone's folders are made only for a plan that still holds. When they do
+    // not exist yet nobody can hold the lock, so the plan is checked first without it,
+    // and again under it.
+    if matches!(
+        platform.links.inspect(&store.linkstone_dir())?,
+        Node::Absent
+    ) {
+        rebuilt(platform, version, plan, op, false)?;
+    }
+    // EX-21: Linkstone's folders are plain folders on the version's volume.
     store.prepare(fs, platform.identity.as_ref(), platform.links.as_ref())?;
     let (journal, contents) = Journal::open(
         platform.fs.clone(),
@@ -181,18 +241,11 @@ pub fn exec(
     if !contents.unfinished_ops().is_empty() {
         return Err(EngineError::RecoveryNeeded);
     }
-    let op = OpId::new();
-    let built = build(platform, version, &plan.request, None, op, true)?;
-    if built.plan.basis != plan.basis {
-        return Err(EngineError::StalePlan {
-            fresh: Box::new(built.plan),
-        });
-    }
-    if !built.plan.can_apply() {
-        return Err(EngineError::NotApplicable {
-            reason: format!("blockers {:?}", built.plan.blockers),
-        });
-    }
+    let built = rebuilt(platform, version, plan, op, true)?;
+    let linkstone_id = platform
+        .identity
+        .identity_no_follow(&version.folder.join(LINKSTONE_DIR))
+        .ok();
     let mut report = ExecReport {
         op,
         done: Vec::new(),
@@ -201,6 +254,8 @@ pub fn exec(
         needs_attention: Vec::new(),
         notes: Vec::new(),
         new_main: None,
+        attention: Vec::new(),
+        main_folder_changed: false,
     };
     sink.event(ProgressEvent::Started {
         total_accounts: built.units.len() as u32,
@@ -233,6 +288,7 @@ pub fn exec(
         fence: &fence,
         store: &store,
         retry: &options.retry_delays,
+        linkstone_id,
     };
     let runner = Runner {
         ctx,
@@ -253,8 +309,10 @@ pub fn exec(
             report.not_started.extend(accounts);
             continue;
         }
-        // I-3: what the plan saw is still there.
+        // I-3, H-2: what the plan saw is still there, and the main's folder is still the
+        // one every link must reach.
         if let Err(e) = check_expectations(&runner.ctx, spec) {
+            let main_gone = matches!(e, EngineError::MainFolderChanged { .. });
             report
                 .failed
                 .extend(accounts.iter().map(|a| AccountFailure {
@@ -262,6 +320,7 @@ pub fn exec(
                     code: e.code(),
                     rolled_back: true,
                     detail: e.to_string(),
+                    cause: None,
                 }));
             for a in &accounts {
                 sink.event(ProgressEvent::Account {
@@ -271,6 +330,10 @@ pub fn exec(
                         rolled_back: true,
                     },
                 });
+            }
+            if main_gone {
+                report.main_folder_changed = true;
+                stopped = true;
             }
             continue;
         }
@@ -289,6 +352,15 @@ pub fn exec(
             }
             UnitResult::RolledBack { error } => {
                 let code = classify_failure(error);
+                let cause = match error {
+                    EngineError::InUse { cause, .. } => Some(cause.clone()),
+                    _ => None,
+                };
+                // H-2: stop before touching another account.
+                if matches!(error, EngineError::MainFolderChanged { .. }) {
+                    report.main_folder_changed = true;
+                    stopped = true;
+                }
                 report
                     .failed
                     .extend(accounts.iter().map(|a| AccountFailure {
@@ -296,6 +368,7 @@ pub fn exec(
                         code,
                         rolled_back: true,
                         detail: error.to_string(),
+                        cause: cause.clone(),
                     }));
                 AccountStep::Failed {
                     code,
@@ -310,6 +383,7 @@ pub fn exec(
                         code: ErrorCode::GameRunning,
                         rolled_back: true,
                         detail: "the game started".into(),
+                        cause: None,
                     }));
                 AccountStep::Failed {
                     code: ErrorCode::GameRunning,
@@ -320,6 +394,9 @@ pub fn exec(
                 stopped = true;
                 report.needs_attention.extend(accounts.clone());
                 report.notes.push(error.to_string());
+                if let Some(a) = error.attention() {
+                    report.attention.push(a.clone());
+                }
                 AccountStep::Failed {
                     code: classify_failure(error),
                     rolled_back: false,
@@ -331,6 +408,10 @@ pub fn exec(
                 account: a.clone(),
                 step: event_step.clone(),
             });
+        }
+        // I-9: checked after each account too; the next waits until the game closes.
+        if !stopped && game.is_running() && !wait_for_game(game, sink) {
+            stopped = true;
         }
     }
     // A unit left for recovery keeps the operation open, so recovery reconciles it.
@@ -353,34 +434,49 @@ pub fn exec(
     Ok(report)
 }
 
-/// PM-01 after retries: a sharing violation or "access denied" on a move or removal is
-/// most often something holding a file; the core cannot yet tell it from a real
-/// permission problem (no Restart Manager or permission probe), so both report as in use.
 fn classify_failure(e: &EngineError) -> ErrorCode {
-    match e {
-        EngineError::Core(linkstone_core::CoreError::AccessDenied { .. }) => ErrorCode::FileInUse,
-        other => other.code(),
-    }
+    e.code()
 }
 
 /// I-3: right before a unit, the items its first steps act on are still the ones the plan
-/// saw (by identity).
+/// saw (by identity); H-2: the main's settings folder is still the pinned plain folder.
 fn check_expectations(ctx: &Ctx, spec: &UnitSpec) -> Result<(), EngineError> {
     let idp = ctx.platform.identity.as_ref();
+    let mut relocated = false;
     for s in &spec.steps {
-        if let Step::Move {
-            from,
-            id: crate::steps::IdSource::Known(id),
-            role: MoveRole::Aside | MoveRole::Park | MoveRole::Relocate,
-            ..
-        } = s
-        {
-            let found = idp.identity_no_follow(&ctx.abs(from)).ok();
-            if found != Some(*id) {
-                return Err(EngineError::Core(linkstone_core::CoreError::Unexpected {
-                    what: format!("{} changed since the plan", from.display_lossy()),
-                }));
+        match s {
+            Step::Move {
+                from,
+                id: crate::steps::IdSource::Known(id),
+                role: role @ (MoveRole::Aside | MoveRole::Park | MoveRole::Relocate),
+                ..
+            } => {
+                if *role == MoveRole::Relocate {
+                    relocated = true;
+                }
+                let found = idp.identity_no_follow(&ctx.abs(from)).ok();
+                if found != Some(*id) {
+                    return Err(EngineError::Core(linkstone_core::CoreError::Unexpected {
+                        what: format!("{} changed since the plan", from.display_lossy()),
+                    }));
+                }
             }
+            // The link target only exists at its place before a main change moves it.
+            Step::MakeLink {
+                target: target @ Target::Rel(_),
+                pin: Some(pin),
+                ..
+            } if !relocated => {
+                let t = ctx.target(target);
+                let ok = matches!(
+                    ctx.platform.links.inspect(&t),
+                    Ok(Node::Directory { identity, .. }) if identity == *pin
+                );
+                if !ok {
+                    return Err(EngineError::MainFolderChanged { path: t });
+                }
+            }
+            _ => {}
         }
     }
     Ok(())

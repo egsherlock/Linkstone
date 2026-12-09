@@ -626,10 +626,15 @@ fn bring_back_in_any_order() {
     };
     assert_eq!(p_only(&fx.snap_accounts()), p_only(&s1));
     assert_nothing_lost(&before, &fx.snap());
-    // Op 1's restore point is used up now: History says it is partly missing.
+    // Op 1's restore point was used by a bring back: History says "moved back on <date>"
+    // by that bring back, not "partly missing" (departure 9).
     let h = history(&fx.platform, &fx.input).unwrap();
     let e1 = h.entries.iter().find(|e| e.op == r1.op).unwrap();
-    assert_ne!(e1.backup, linkstone_engine::BackupState::Ok);
+    assert_eq!(e1.backup, linkstone_engine::BackupState::Ok);
+    assert_eq!(e1.moved_back.len(), 1);
+    assert_eq!(e1.moved_back[0].by, b1.op);
+    assert!(e1.moved_back[0].files > 0);
+    assert!(h.stored_bytes > 0);
 }
 
 #[test]

@@ -8,4 +8,9 @@ runFromZip: boolean,
 /**
  * Preferences could not be saved; everything else works.
  */
-preferencesReadOnly: boolean, };
+preferencesReadOnly: boolean, 
+/**
+ * The look-only build: nothing that changes game files is available. Always sent;
+ * optional in the TypeScript only until the mock backend sends it too.
+ */
+lookOnly?: boolean, };

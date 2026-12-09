@@ -3,7 +3,7 @@
 //! `linkstone-testkit` in temp folders. Every result is checked against CONTRACT.md's field
 //! lists, and every test ends by checking that nothing in the fake game folder changed.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use linkstone_app::core::{AppCore, CoreConfig};
@@ -80,6 +80,7 @@ impl Fixture {
             app_version: "0.1.0-test".into(),
             webview_version: Some("131.0.0.0".into()),
             run_from_zip: false,
+            game_wait: std::time::Duration::from_millis(5),
         })
     }
 
@@ -311,10 +312,12 @@ fn app_info_and_recovery() {
             "webviewVersion",
             "runFromZip",
             "preferencesReadOnly",
+            "lookOnly",
         ],
         &[],
     );
     assert_eq!(info["version"], json!("0.1.0-test"));
+    assert_eq!(info["lookOnly"], json!(!linkstone_app::CHANGES));
     assert_eq!(info["preferencesReadOnly"], json!(false));
     let rec = to_json(&core.recover_pending());
     assert_eq!(
@@ -562,89 +565,17 @@ fn history_is_empty_without_a_journal() {
     );
 }
 
-/// A committed "share" written the way the detection crate reads journals.
-fn write_journal(version: &Path, op: &str) {
-    use linkstone_core::journal::{Phase, Record, encode_line};
-    use linkstone_core::model::{EncodedPath, OpId};
-    let op = OpId::parse(op).unwrap();
-    let rec = |seq: u64, unit: Option<&str>, step: &str, phase: Phase, data: Value| Record {
-        v: 1,
-        seq,
-        op,
-        unit: unit.map(EncodedPath::new),
-        step: step.into(),
-        phase,
-        ts: "2026-12-01T10:00:00Z".into(),
-        data,
-    };
-    let two = account(2);
-    let lines = [
-        rec(
-            1,
-            None,
-            "begin",
-            Phase::Intent,
-            json!({"kind": "share", "main": account(1)}),
-        ),
-        rec(2, Some(&two), "S5", Phase::Done, json!({})),
-        rec(3, None, "commit", Phase::Done, json!({})),
-    ];
-    let dir = version.join("Linkstone");
-    std::fs::create_dir_all(&dir).unwrap();
-    let text: String = lines
-        .iter()
-        .map(|r| encode_line(r).unwrap() + "\n")
-        .collect();
-    std::fs::write(dir.join("journal.jsonl"), text).unwrap();
-}
-
-#[test]
-fn history_reads_a_committed_operation() {
-    let f = Fixture::retail();
-    let op = "0190f5a0-1234-7000-8000-000000000001";
-    write_journal(f.retail.path(), op);
-    let f = Fixture {
-        before: Snapshot::take(f.install.root()),
-        ..f
-    };
-    let core = f.core_with_install();
-    let id = f.retail_id(&core);
-    let h = to_json(&core.history(Some(&id)).unwrap());
-    let entries = h["entries"].as_array().unwrap();
-    assert_eq!(entries.len(), 1, "{h}");
-    let e = &entries[0];
-    assert_shape(
-        "HistoryEntry",
-        e,
-        &[
-            "id",
-            "versionId",
-            "when",
-            "kind",
-            "accountIds",
-            "things",
-            "undoable",
-            "backup",
-            "restorePointBytes",
-        ],
-        &["newMain", "undid", "undoneBy", "savedTo"],
-    );
-    assert_eq!(e["id"], json!(op));
-    assert_eq!(e["kind"], json!("link"));
-    assert_eq!(e["accountIds"], json!([account(2)]));
-    assert_eq!(e["things"], json!(["addonSettings"]));
-    assert_eq!(e["undoable"], json!(false));
-    assert_eq!(e["backup"], json!({"kind": "missing"}));
-    f.assert_game_untouched();
-}
-
 #[test]
 fn copy_report_has_no_personal_data() {
     let f = Fixture::retail();
     let core = f.core_with_install();
     let report = core.copy_report();
     assert!(report.starts_with("Linkstone report"), "{report}");
-    assert!(report.contains("Cards (look-only build):"));
+    assert!(report.contains(if linkstone_app::CHANGES {
+        "Cards:"
+    } else {
+        "Cards (look-only build):"
+    }));
     for secret in [LOGIN, "Thunderhoof", "Silvermoon", "Kazzak"] {
         assert!(
             !report.contains(secret),
@@ -947,28 +878,35 @@ fn block_on<T>(f: impl std::future::Future<Output = T>) -> T {
     tauri::async_runtime::block_on(f)
 }
 
+/// The look-only build: every command that would change game files says so, and the core
+/// holds no writable platform for them.
+#[cfg(not(feature = "changes"))]
 #[test]
 fn write_commands_answer_not_available_yet() {
     use linkstone_app::commands as c;
     use tauri::ipc::Channel;
+    let f = Fixture::retail();
+    let core = f.core_with_install();
+    let id = f.retail_id(&core);
     let channel = || Channel::new(|_| Ok(()));
     let req = BuildPlanRequest {
-        version_id: "v".into(),
+        version_id: id.clone(),
         kind: PlanKind::Link,
-        include: vec![],
+        include: vec![account(2)],
         link: LinkSet::default(),
-        main: None,
+        main: Some(account(1)),
         new_main: None,
         winner: None,
         skip_read_only: None,
         take_over: None,
     };
+    let quiet = |_: linkstone_app::wire::ProgressEvent| {};
     let errors = [
-        block_on(c::build_plan(req)).unwrap_err(),
-        block_on(c::apply_plan("p".into(), channel())).unwrap_err(),
-        block_on(c::cancel_waiting("p".into())).unwrap_err(),
-        block_on(c::preview_undo("h".into())).unwrap_err(),
-        block_on(c::undo("h".into(), false, channel())).unwrap_err(),
+        core.build_plan(req).unwrap_err(),
+        core.apply_plan("p", &quiet).unwrap_err(),
+        core.cancel_waiting("p").unwrap_err(),
+        core.preview_undo("h").unwrap_err(),
+        core.undo("h", false, &quiet).unwrap_err(),
         block_on(c::backup_everything("v".into(), channel())).unwrap_err(),
         block_on(c::set_update_notice(true)).unwrap_err(),
     ];
@@ -979,6 +917,23 @@ fn write_commands_answer_not_available_yet() {
         to_json(&errors[0]),
         json!({"code": "notAvailableYet", "detail": "build_plan is not available in this look-only build"})
     );
+    // Recovery reports nothing to do and touches nothing.
+    assert_eq!(
+        to_json(&core.recover_pending()),
+        json!({"finished": [], "rolledBack": [], "waitingForGame": [], "needsAttention": [], "safeMode": []})
+    );
+    f.assert_game_untouched();
+}
+
+/// Not in this phase in either build.
+#[test]
+fn backup_and_update_notice_are_not_available_yet() {
+    use linkstone_app::commands as c;
+    use tauri::ipc::Channel;
+    let e = block_on(c::backup_everything("v".into(), Channel::new(|_| Ok(())))).unwrap_err();
+    assert_ui_error(&e, ErrorCode::NotAvailableYet);
+    let e = block_on(c::set_update_notice(true)).unwrap_err();
+    assert_ui_error(&e, ErrorCode::NotAvailableYet);
 }
 
 #[test]

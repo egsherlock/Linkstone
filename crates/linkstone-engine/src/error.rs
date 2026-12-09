@@ -2,9 +2,31 @@
 
 use std::path::PathBuf;
 
+use linkstone_core::model::AccountId;
 use linkstone_core::{CoreError, ErrorCode};
+use serde::{Deserialize, Serialize};
 
+use crate::attention::Attention;
 use crate::plan::Plan;
+
+/// Why something could not be moved or removed, after PM-01's retries, as the core's
+/// `denial::diagnose` found it (A-10). Three messages: named programs, unnamed holder,
+/// no permission.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum InUseCause {
+    /// Named programs have files open inside ("CurseForge has one of its files open").
+    ProgramsHaveFilesOpen { programs: Vec<String> },
+    /// The folder or file itself is held open (a folder window, a program sitting on it).
+    ItemHeld,
+    /// Something unnamed holds it: a program Restart Manager cannot see, or a command
+    /// window whose working folder is inside (LK-07).
+    HeldUnnamed,
+    /// Windows refuses the change: a real permission problem (PM-01, PM-05).
+    NoPermission,
+    /// The cause could not be told.
+    Unknown,
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum EngineError {
@@ -36,6 +58,29 @@ pub enum EngineError {
     /// The caller gave up waiting for the game to close; nothing more was changed.
     #[error("cancelled while waiting for the game to close")]
     Cancelled,
+
+    /// H-1: the caller's main is not the main the install's journal records. Re-read the
+    /// main (`current_main`) and ask again. `main` is the journal's main, when it is one
+    /// of the accounts given.
+    #[error("the main has changed: the install says {main:?}")]
+    MainChanged {
+        main: Option<AccountId>,
+        folder: Option<String>,
+    },
+
+    /// H-2: the main's settings folder is no longer the folder the plan saw (it moved, was
+    /// replaced, or became a link). The current account was put back and the run stopped.
+    #[error("the main's settings folder changed during the run: {path:?}")]
+    MainFolderChanged { path: PathBuf },
+
+    /// PM-01 after retries, diagnosed (A-10).
+    #[error("{path:?} is in use or protected: {cause:?}")]
+    InUse { cause: InUseCause, path: PathBuf },
+
+    /// A state that matches nothing expected: nothing more is changed and the version is
+    /// look-only until a person has looked (section 4.5).
+    #[error("needs attention: {}", attention.help)]
+    NeedsAttention { attention: Box<Attention> },
 }
 
 impl EngineError {
@@ -43,12 +88,29 @@ impl EngineError {
     pub fn code(&self) -> ErrorCode {
         match self {
             EngineError::Core(e) => e.code(),
-            EngineError::OutsideVersion { .. } => ErrorCode::MovedByAnotherTool,
+            EngineError::OutsideVersion { .. } | EngineError::MainFolderChanged { .. } => {
+                ErrorCode::MovedByAnotherTool
+            }
+            EngineError::InUse {
+                cause: InUseCause::NoPermission,
+                ..
+            } => ErrorCode::AccessDenied,
+            EngineError::InUse { .. } => ErrorCode::FileInUse,
             EngineError::StalePlan { .. }
             | EngineError::NotApplicable { .. }
             | EngineError::RecoveryNeeded
             | EngineError::BadRequest(_)
-            | EngineError::Cancelled => ErrorCode::Unknown,
+            | EngineError::Cancelled
+            | EngineError::MainChanged { .. }
+            | EngineError::NeedsAttention { .. } => ErrorCode::Unknown,
+        }
+    }
+
+    /// The attention record, when this is one.
+    pub fn attention(&self) -> Option<&Attention> {
+        match self {
+            EngineError::NeedsAttention { attention } => Some(attention),
+            _ => None,
         }
     }
 }

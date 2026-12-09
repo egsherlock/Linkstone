@@ -2,9 +2,9 @@
 //! thread (never on the UI thread) and return `Result<T, UiError>`. Names, argument names
 //! and shapes are `src/api/CONTRACT.md`'s; Tauri maps `version_id` to `versionId`.
 //!
-//! Phase 1 is look-only. The commands that would change game files are declared with
-//! their final signatures and answer `notAvailableYet`; `recover_pending` answers an
-//! empty report.
+//! The commands that change game files are real only in the `changes` build; the
+//! look-only build answers `notAvailableYet` from them, and `recover_pending` reports
+//! nothing to do. `backup_everything` and `set_update_notice` are not in this phase.
 
 use std::sync::Arc;
 
@@ -203,42 +203,56 @@ pub async fn open_system_settings(app: AppHandle, page: SystemPage) -> Res<()> {
 }
 
 // ---------------------------------------------------------------------------------------
-// Changing game files: final signatures, not available in the look-only build
+// Changing game files: real in the `changes` build, `notAvailableYet` otherwise (the core
+// decides, from `crate::CHANGES`).
 
-#[tauri::command]
-pub async fn build_plan(req: BuildPlanRequest) -> Res<Plan> {
-    let _ = req;
-    Err(UiError::not_available_yet("build_plan"))
+/// Sends progress through the channel; a closed window just stops receiving.
+fn forward(channel: Channel<ProgressEvent>) -> impl Fn(ProgressEvent) + Send + Sync {
+    move |e| {
+        if let Err(err) = channel.send(e) {
+            log::warn!("progress could not be sent: {err}");
+        }
+    }
 }
 
 #[tauri::command]
-pub async fn apply_plan(plan_id: String, on_progress: Channel<ProgressEvent>) -> Res<ApplyResult> {
-    let _ = (plan_id, on_progress);
-    Err(UiError::not_available_yet("apply_plan"))
+pub async fn build_plan(core: Core<'_>, req: BuildPlanRequest) -> Res<Plan> {
+    blocking(core, move |c| c.build_plan(req)).await
 }
 
 #[tauri::command]
-pub async fn cancel_waiting(plan_id: String) -> Res<()> {
-    let _ = plan_id;
-    Err(UiError::not_available_yet("cancel_waiting"))
+pub async fn apply_plan(
+    core: Core<'_>,
+    plan_id: String,
+    on_progress: Channel<ProgressEvent>,
+) -> Res<ApplyResult> {
+    blocking(core, move |c| c.apply_plan(&plan_id, &forward(on_progress))).await
 }
 
 #[tauri::command]
-pub async fn preview_undo(history_id: String) -> Res<UndoPreview> {
-    let _ = history_id;
-    Err(UiError::not_available_yet("preview_undo"))
+pub async fn cancel_waiting(core: Core<'_>, plan_id: String) -> Res<()> {
+    blocking(core, move |c| c.cancel_waiting(&plan_id)).await
+}
+
+#[tauri::command]
+pub async fn preview_undo(core: Core<'_>, history_id: String) -> Res<UndoPreview> {
+    blocking(core, move |c| c.preview_undo(&history_id)).await
 }
 
 #[tauri::command]
 pub async fn undo(
+    core: Core<'_>,
     history_id: String,
     accept_partial: bool,
     on_progress: Channel<ProgressEvent>,
 ) -> Res<ApplyResult> {
-    let _ = (history_id, accept_partial, on_progress);
-    Err(UiError::not_available_yet("undo"))
+    blocking(core, move |c| {
+        c.undo(&history_id, accept_partial, &forward(on_progress))
+    })
+    .await
 }
 
+/// Not in this phase: a full backup needs a save dialog and the zip writer.
 #[tauri::command]
 pub async fn backup_everything(
     version_id: String,
@@ -248,6 +262,7 @@ pub async fn backup_everything(
     Err(UiError::not_available_yet("backup_everything"))
 }
 
+/// Not in this phase: the sign-in check of ARCHITECTURE 6.8.
 #[tauri::command]
 pub async fn set_update_notice(on: bool) -> Res<()> {
     let _ = on;

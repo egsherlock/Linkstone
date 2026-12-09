@@ -16,6 +16,13 @@ path = "src/lib.rs"
 name = "linkstone"
 path = "src/main.rs"
 
+[features]
+# Off by default: without it the app only ever reads game folders (the look-only build).
+# With it, the commands that change game files are real. `crate::CHANGES` is the one
+# constant the code reads.
+default = []
+changes = []
+
 [lints]
 workspace = true
 
@@ -25,6 +32,8 @@ tauri-build.workspace = true
 [dependencies]
 linkstone-core.workspace = true
 linkstone-scan.workspace = true
+linkstone-engine.workspace = true
+uuid.workspace = true
 tauri.workspace = true
 tauri-plugin-single-instance.workspace = true
 tauri-plugin-log.workspace = true

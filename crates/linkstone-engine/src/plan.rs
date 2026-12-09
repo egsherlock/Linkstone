@@ -1,19 +1,24 @@
 //! The planner: turns a request into a plan without changing anything. A plan carries a
 //! hash of everything it was built from (`basis`); `exec` rebuilds the plan under the
 //! install lock and refuses a stale one (I-3).
+//!
+//! The main comes from the install, not only from the caller (review H-1): the last
+//! committed operation in the journal that names a main is the main. A caller whose main
+//! disagrees gets [`Blocker::MainChanged`] (and `exec` the error
+//! [`EngineError::MainChanged`]); read it with [`current_main`] and ask again.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
 use linkstone_core::ErrorCode;
 use linkstone_core::classify::{self, Classification, Context, Kind, OtherSettings};
-use linkstone_core::journal::{self, Contents, Health, JOURNAL_FILE, LINKSTONE_DIR, LOCK_FILE};
+use linkstone_core::journal::{self, Contents, Health, JOURNAL_FILE, LINKSTONE_DIR};
 use linkstone_core::model::{AccountId, EncodedPath, OpId, VersionId, temp_names};
-use linkstone_core::platform::{FileIdentity, Node, Platform, PlatformErrorKind};
+use linkstone_core::platform::{FileIdentity, LinkInfo, Node, Platform, PlatformErrorKind};
 use linkstone_core::restore::{
-    self, FILES_DIR, MANIFEST_VERSION, Manifest, ManifestItem, RESTORE_POINTS_DIR, RemovedLinkNote,
-    RestorePointId, Store,
+    self, FILES_DIR, InnerLink, MANIFEST_VERSION, Manifest, ManifestItem, RESTORE_POINTS_DIR,
+    RemovedLinkNote, RestorePointId, Store,
 };
 use linkstone_core::walk;
 use serde::{Deserialize, Serialize};
@@ -158,7 +163,8 @@ pub enum Note {
     LinksInsideSkipped {
         count: u64,
     },
-    /// A link inside the account's own settings; restore points never hold links.
+    /// Not used any more: a settings folder holding links is backed up with them
+    /// ([`Note::LinksInsideKept`]). Kept so older plans still read.
     LinksInside,
     /// A file Linkstone does not replace (a folder, a link...).
     TargetNotAFile {
@@ -173,12 +179,27 @@ pub enum Note {
         have: u64,
         total: u64,
     },
-    /// A link that pointed at a folder that no longer exists cannot come back.
+    /// A link to a folder that no longer exists: it comes back exactly, still broken.
     LinkTargetGone,
     /// The main's own folder is never replaced.
     IsMain,
     /// MC-06: nothing is copied by a main change.
     NothingCopied,
+    /// Departure 7: this account's real folder is the one `count` other accounts use now;
+    /// it goes into the backup and they will use the main's instead.
+    UsedByOthers {
+        count: u32,
+    },
+    /// EX-25 / L-5: the account folder treats names case-sensitively; left alone.
+    CaseSensitiveFolder,
+    /// M-4: linked before by another tool and reset by a game update (an empty folder,
+    /// or one holding only the game's own Blizzard files). Fix links it again.
+    ResetByGameUpdate,
+    /// Links found inside the settings folder go into the backup as links (never
+    /// followed) and come back with it.
+    LinksInsideKept {
+        count: u32,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -241,12 +262,21 @@ pub enum Blocker {
     NewMainNeedsFixing,
     /// The past operation cannot be brought back from here.
     NotUndoable,
+    /// H-1: the caller's main is not the main the install records. `main` is the
+    /// install's main (when it is one of the accounts given), `folder` its folder name.
+    MainChanged {
+        main: Option<AccountId>,
+        folder: Option<String>,
+    },
+    /// H-1: the operation was done before the main changed; bringing it back now could
+    /// replace the folder the accounts use. Change the main back first.
+    MainChangedSince,
 }
 
 // ---------------------------------------------------------------------------------------
-// Entry point
+// Entry points
 
-/// Build a plan. Changes nothing on disk.
+/// Build a plan. Changes nothing on disk and never takes the install lock (M-3).
 pub fn plan(
     platform: &Platform,
     version: &VersionInput,
@@ -254,6 +284,40 @@ pub fn plan(
     game: &dyn GameCheck,
 ) -> Result<Plan, EngineError> {
     Ok(build(platform, version, request, Some(game), OpId::new(), false)?.plan)
+}
+
+/// The main as the install's journal records it (the last committed operation that names
+/// one), by account; `Ok(None)` when no operation has named one yet (or the journal is
+/// missing, CR-04). An `Err` for a journal that cannot be read.
+pub fn current_main(
+    platform: &Platform,
+    version: &VersionInput,
+) -> Result<Option<AccountId>, EngineError> {
+    let path = version.folder.join(LINKSTONE_DIR).join(JOURNAL_FILE);
+    let contents = journal::read(platform.fs.as_ref(), &path)?;
+    Ok(journal_main(&view(&contents))
+        .and_then(|f| version.account_by_folder(f.as_os_str()))
+        .map(|a| a.id.clone()))
+}
+
+/// The main's folder name by the last committed operation that names one.
+pub(crate) fn journal_main(ops: &[OpView]) -> Option<EncodedPath> {
+    let mut main = None;
+    for o in ops {
+        if o.end != Some(End::Committed) {
+            continue;
+        }
+        if let Some(h) = o
+            .header
+            .as_ref()
+            .and_then(|h| serde_json::from_value::<OpHeader>(h.clone()).ok())
+            && h.kind != OpKind::Sweep
+            && let Some(m) = h.main_path
+        {
+            main = Some(m);
+        }
+    }
+    main
 }
 
 /// The kinds of operation as the journal and History name them.
@@ -284,7 +348,7 @@ pub struct OpHeader {
     pub version_name: String,
     /// The main's folder name after the operation, as text (display; see `main_path`).
     pub main: Option<String>,
-    /// The same, lossless.
+    /// The same, lossless. The engine reads the main back from this (H-1).
     pub main_path: Option<EncodedPath>,
     /// For a main change: the main before it.
     pub previous_main: Option<EncodedPath>,
@@ -318,8 +382,10 @@ pub(crate) struct Facts {
     pub input: AccountInput,
     pub dir: PathBuf,
     pub p: PathBuf,
-    /// The account folder is not a plain folder (EX-09) or could not be read.
+    /// The account folder is not a plain folder (EX-09), is case-sensitive (EX-25), or
+    /// could not be read.
     pub dir_problem: Option<ErrorCode>,
+    pub case_sensitive: bool,
     pub class: Option<Classification>,
 }
 
@@ -353,7 +419,7 @@ pub(crate) fn survey(
     platform: &Platform,
     version: &VersionInput,
     game: Option<&dyn GameCheck>,
-    lock_held: bool,
+    lock_held_by_us: bool,
 ) -> Result<Survey, EngineError> {
     let fs = platform.fs.as_ref();
     let idp = platform.identity.as_ref();
@@ -413,10 +479,12 @@ pub(crate) fn survey(
 
     // EX-21: Linkstone's own folders, if they exist, must be plain folders on this volume.
     let ls = vdir.join(LINKSTONE_DIR);
+    let mut ls_exists = false;
     for dir in [ls.clone(), ls.join(RESTORE_POINTS_DIR)] {
         match links.inspect(&dir)? {
             Node::Absent => break,
             Node::Directory { identity, .. } => {
+                ls_exists = true;
                 if let Some(f) = &s.fence
                     && identity.volume != f.identity().volume
                 {
@@ -455,16 +523,8 @@ pub(crate) fn survey(
         s.contents = Some(contents);
     }
 
-    // CR-05: another window holds the lock. Only probed when the lock file exists, so
-    // planning creates nothing.
-    if !lock_held
-        && let Ok(Node::File { .. }) = links.inspect(&ls.join(LOCK_FILE))
-        && let Err(e) = fs.try_lock(&ls.join(LOCK_FILE))
-        && matches!(
-            e.kind,
-            PlatformErrorKind::Locked | PlatformErrorKind::SharingViolation
-        )
-    {
+    // CR-05: another window holds the lock. Asked without taking it (M-3).
+    if !lock_held_by_us && ls_exists && journal::lock_held(fs, &ls).unwrap_or(false) {
         push_blocker(&mut s.blockers, Blocker::OtherWindow);
     }
 
@@ -474,11 +534,12 @@ pub(crate) fn survey(
         push_blocker(&mut s.blockers, Blocker::GameRunning);
     }
 
-    // Accounts: I-2 walk, then K0-K9 (I-3).
+    // Accounts: I-2 walk, EX-25, then K0-K9 (I-3).
     for a in &version.accounts {
         let dir = vdir.join(account_rel(&a.folder));
         let p = dir.join(SETTINGS);
-        let dir_problem = match idp.require_real_components(&dir, vdir) {
+        let mut case_sensitive = false;
+        let mut dir_problem = match idp.require_real_components(&dir, vdir) {
             Ok(()) => None,
             Err(e) => Some(match e.kind {
                 PlatformErrorKind::ComponentIsLink { .. } => ErrorCode::SetUpByAnotherTool,
@@ -488,11 +549,18 @@ pub(crate) fn survey(
                 _ => ErrorCode::Unknown,
             }),
         };
+        // L-5: a folder whose case-sensitivity cannot be told is refused too.
+        if dir_problem.is_none() && !matches!(platform.volumes.case_sensitive_dir(&dir), Ok(false))
+        {
+            case_sensitive = true;
+            dir_problem = Some(ErrorCode::Unknown);
+        }
         s.accounts.push(Facts {
             input: a.clone(),
             dir,
             p,
             dir_problem,
+            case_sensitive,
             class: None,
         });
     }
@@ -506,7 +574,7 @@ pub(crate) fn survey(
         .map(|m| s.accounts[m].p.clone());
     s.main_id = match &main_p {
         Some(m) => match links.inspect(m)? {
-            Node::Directory { .. } => idp.identity(m).ok(),
+            Node::Directory { identity, .. } => Some(identity),
             _ => None,
         },
         None => None,
@@ -547,6 +615,22 @@ pub(crate) fn survey(
     if let Some(m) = s.main_id {
         s.basis.push(format!("main {m}"));
     }
+
+    // H-1: the install's main against the caller's.
+    if let Some(jm) = journal_main(&s.ops) {
+        let caller = s.main.map(|m| s.accounts[m].input.folder.clone());
+        if caller.as_deref() != Some(jm.as_os_str()) {
+            push_blocker(
+                &mut s.blockers,
+                Blocker::MainChanged {
+                    main: version
+                        .account_by_folder(jm.as_os_str())
+                        .map(|a| a.id.clone()),
+                    folder: Some(jm.display_lossy()),
+                },
+            );
+        }
+    }
     Ok(s)
 }
 
@@ -565,6 +649,16 @@ fn basis_line(f: &Facts, c: &Classification) -> String {
         c.contents,
         c.other
     )
+}
+
+/// What is needed to set an old link aside and bring it back exactly.
+fn link_note(l: &LinkInfo) -> LinkNote {
+    LinkNote {
+        stored: EncodedPath::new(&l.stored_target),
+        target: l.target_path.as_deref().map(EncodedPath::from),
+        kind: Some(l.kind),
+        print: l.print_name.as_ref().map(EncodedPath::new),
+    }
 }
 
 // ---------------------------------------------------------------------------------------
@@ -615,13 +709,15 @@ struct Builder<'a> {
     questions: Vec<Question>,
     blockers: Vec<Blocker>,
     needed: u64,
-    late_units: Vec<UnitSpec>,
+    /// L-4: every folder or file is read and hashed once per build.
+    described: HashMap<PathBuf, (ManifestItem, Vec<InnerLink>)>,
 }
 
 /// One unit under construction.
 #[derive(Default)]
 struct UnitDraft {
     items: Vec<ManifestItem>,
+    inner: Vec<InnerLink>,
     removed: Vec<RemovedLinkNote>,
     steps: Vec<Step>,
     pivot: Option<usize>,
@@ -639,8 +735,25 @@ fn slot_rel(rp: &RestorePointId, original: &Path) -> EncodedPath {
         .join(original))
 }
 
+fn mv(
+    from: EncodedPath,
+    to: EncodedPath,
+    id: IdSource,
+    role: MoveRole,
+    link: Option<LinkNote>,
+) -> Step {
+    Step::Move {
+        from,
+        to,
+        id,
+        role,
+        link,
+        rp: None,
+    }
+}
+
 impl<'a> Builder<'a> {
-    fn fs(&self) -> &dyn linkstone_core::platform::Fs {
+    fn fs(&self) -> &'a dyn linkstone_core::platform::Fs {
         self.platform.fs.as_ref()
     }
 
@@ -679,6 +792,37 @@ impl<'a> Builder<'a> {
         self.s.main.map(|m| self.label(m)).unwrap_or_default()
     }
 
+    /// Read and hash a folder or file once, keeping links inside it as links.
+    fn describe(
+        &mut self,
+        path: &Path,
+        original: EncodedPath,
+        label: String,
+    ) -> Result<(ManifestItem, Vec<InnerLink>), linkstone_core::CoreError> {
+        if let Some((item, inner)) = self.described.get(path) {
+            let mut item = item.clone();
+            item.label = label;
+            item.original = original.clone();
+            let inner = inner
+                .iter()
+                .map(|l| InnerLink {
+                    item: original.clone(),
+                    ..l.clone()
+                })
+                .collect();
+            return Ok((item, inner));
+        }
+        let got = restore::describe_keeping_links(
+            self.platform.fs.as_ref(),
+            self.platform.links.as_ref(),
+            path,
+            original,
+            label,
+        )?;
+        self.described.insert(path.to_path_buf(), got.clone());
+        Ok(got)
+    }
+
     fn new_manifest(
         &self,
         label: String,
@@ -704,8 +848,9 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// Turn a draft into a unit: a restore point first when anything is kept, with every
-    /// `Slot` placeholder rewritten to the restore point's own path.
+    /// Turn a draft into a unit: a restore point first when anything is kept (or a temp
+    /// item could be left by a power cut), with every slot placeholder rewritten to the
+    /// restore point's own path.
     fn finish(
         &self,
         draft: UnitDraft,
@@ -725,21 +870,21 @@ impl<'a> Builder<'a> {
             || draft
                 .steps
                 .iter()
-                .any(|s| matches!(s, Step::CopyTree { .. }));
+                .any(|s| matches!(s, Step::CopyTree { .. } | Step::WriteTemp { .. }));
         let mut rp_id = None;
         if needs_rp {
             let slots: Vec<EncodedPath> = draft.items.iter().map(|i| i.original.clone()).collect();
             let manifest = self.new_manifest(rp_label, draft.items, draft.removed);
             rp_id = Some(manifest.id.clone());
-            steps.push(Step::MakeRestorePoint { manifest, slots });
+            steps.push(Step::MakeRestorePoint {
+                manifest,
+                slots,
+                links: draft.inner,
+            });
             offset = 1;
         }
         for mut st in draft.steps {
-            if let Some(id) = &rp_id {
-                rewrite_slots(&mut st, id, offset);
-            } else {
-                shift_ids(&mut st, offset);
-            }
+            rewrite(&mut st, rp_id.as_ref(), offset);
             steps.push(st);
         }
         let pivot = draft.pivot.map(|p| p + offset).unwrap_or(steps.len() - 1);
@@ -764,24 +909,26 @@ fn slot_placeholder(original: &Path) -> EncodedPath {
     rel(Path::new(SLOT).join(original))
 }
 
-fn rewrite_slots(step: &mut Step, rp: &RestorePointId, offset: usize) {
-    let fix = |p: &mut EncodedPath| {
-        if let Ok(rest) = p.as_path().strip_prefix(SLOT) {
-            *p = slot_rel(rp, rest);
+fn rewrite(step: &mut Step, rp: Option<&RestorePointId>, offset: usize) {
+    if let Some(rp) = rp {
+        let fix = |p: &mut EncodedPath| {
+            if let Ok(rest) = p.as_path().strip_prefix(SLOT) {
+                *p = slot_rel(rp, rest);
+            }
+        };
+        match step {
+            Step::Move {
+                from, to, rp: r, ..
+            } => {
+                fix(from);
+                fix(to);
+                *r = Some(rp.clone());
+            }
+            Step::CopyTree { rp: r, .. } => *r = rp.clone(),
+            Step::WriteTemp { rp: r, .. } => *r = Some(rp.clone()),
+            _ => {}
         }
-    };
-    match step {
-        Step::Move { from, to, .. } => {
-            fix(from);
-            fix(to);
-        }
-        Step::CopyTree { rp: r, .. } => *r = rp.clone(),
-        _ => {}
     }
-    shift_ids(step, offset);
-}
-
-fn shift_ids(step: &mut Step, offset: usize) {
     match step {
         Step::Move {
             id: IdSource::Step(k),
@@ -789,6 +936,10 @@ fn shift_ids(step: &mut Step, offset: usize) {
         }
         | Step::VerifyMoved {
             id: IdSource::Step(k),
+            ..
+        }
+        | Step::Place {
+            link: Some(IdSource::Step(k)),
             ..
         } => *k += offset,
         _ => {}
@@ -801,9 +952,9 @@ pub(crate) fn build(
     request: &Request,
     game: Option<&dyn GameCheck>,
     op: OpId,
-    lock_held: bool,
+    lock_held_by_us: bool,
 ) -> Result<Built, EngineError> {
-    let s = survey(platform, version, game, lock_held)?;
+    let s = survey(platform, version, game, lock_held_by_us)?;
     let blockers = s.blockers.clone();
     let mut b = Builder {
         platform,
@@ -817,7 +968,7 @@ pub(crate) fn build(
         questions: Vec::new(),
         blockers,
         needed: 0,
-        late_units: Vec::new(),
+        described: HashMap::new(),
     };
     for a in &request.accounts {
         if version.account(a).is_none() {
@@ -826,6 +977,11 @@ pub(crate) fn build(
     }
     let mut new_main = None;
     if b.s.fence.is_some() && !b.s.accounts.is_empty() {
+        for j in 0..b.s.accounts.len() {
+            if b.s.accounts[j].case_sensitive {
+                b.not_included(j, ErrorCode::Unknown, Some(Note::CaseSensitiveFolder));
+            }
+        }
         match &request.kind {
             RequestKind::Link => b.link_like(LinkMode::Link)?,
             RequestKind::TakeOver => b.link_like(LinkMode::TakeOver)?,
@@ -839,8 +995,7 @@ pub(crate) fn build(
             RequestKind::BringBack { from } => b.bring_back(*from)?,
         }
     }
-    let mut units = std::mem::take(&mut b.units);
-    units.append(&mut b.late_units);
+    let units = std::mem::take(&mut b.units);
 
     // FS-13 / UN-03.
     let free = platform.volumes.free_space(&version.folder).ok();
@@ -920,7 +1075,9 @@ fn unit_basis(u: &UnitSpec) -> String {
     let mut parts = Vec::new();
     for s in &u.steps {
         match s {
-            Step::MakeRestorePoint { manifest, .. } => {
+            Step::MakeRestorePoint {
+                manifest, links, ..
+            } => {
                 for i in &manifest.items {
                     parts.push(format!(
                         "item {:?} {}",
@@ -935,10 +1092,14 @@ fn unit_basis(u: &UnitSpec) -> String {
                 for l in &manifest.removed_links {
                     parts.push(format!("link {:?} {:?}", l.at, l.stored_target));
                 }
+                for l in links {
+                    parts.push(format!("inner {:?} {:?}", l.path, l.stored_target));
+                }
             }
             Step::Move { id, role, .. } => parts.push(format!("move {role:?} {id:?}")),
             Step::WriteTemp { source, sha, .. } => parts.push(format!("copy {source:?} {sha}")),
             Step::Adopt { id, .. } => parts.push(format!("adopt {id}")),
+            Step::MakeLink { pin, .. } => parts.push(format!("link pin {pin:?}")),
             other => parts.push(other.name().to_string()),
         }
     }
@@ -957,6 +1118,7 @@ impl Builder<'_> {
     fn chosen(&self) -> Vec<usize> {
         let all: Vec<usize> = (0..self.s.accounts.len())
             .filter(|&j| Some(j) != self.s.main)
+            .filter(|&j| !self.s.accounts[j].case_sensitive)
             .collect();
         if self.request.accounts.is_empty() {
             all
@@ -1002,7 +1164,9 @@ impl Builder<'_> {
     fn not_included(&mut self, j: usize, reason: ErrorCode, note: Option<Note>) {
         let p = self.plan_mut(j);
         p.change = Change::NotIncluded { reason };
-        if let Some(n) = note {
+        if let Some(n) = note
+            && !p.notes.contains(&n)
+        {
             p.notes.push(n);
         }
     }
@@ -1016,12 +1180,37 @@ impl Builder<'_> {
         }
     }
 
+    /// M-4: linked before by another tool and reset by a game update, judged without the
+    /// journal. The rule: the main is established (checked by the caller), the request
+    /// names this account explicitly, and its settings folder is absent, empty, or holds
+    /// only the game's own `Blizzard_*` files; or, whatever the request says, the old
+    /// script's `SavedVariables_backup_*` folder sits beside an absent or empty one.
+    fn reset_by_game_update(&self, j: usize, c: &Classification) -> bool {
+        let f = &self.s.accounts[j];
+        let old_script = older_backups(self.fs(), &f.dir).iter().any(|n| {
+            n.to_string_lossy()
+                .to_ascii_lowercase()
+                .starts_with("savedvariables_backup_")
+        });
+        let named = self.request.accounts.contains(&f.input.id);
+        match c.kind {
+            Kind::Absent | Kind::RealEmpty => named || old_script,
+            Kind::RealWithContent => named && only_game_files(self.fs(), &f.p),
+            _ => false,
+        }
+    }
+
     fn link_like(&mut self, mode: LinkMode) -> Result<(), EngineError> {
         let Some(m) = self.require_main() else {
             return Ok(());
         };
         let before = linked_before(&self.s.ops);
-        let main_items = self.describe_settings(m).ok();
+        let main_p = self.s.accounts[m].p.clone();
+        let main_rel = rel(settings_rel(self.s.accounts[m].folder()));
+        let main_items = self
+            .describe(&main_p, main_rel, String::new())
+            .ok()
+            .map(|(i, _)| i);
         let share = if mode == LinkMode::Fix {
             None
         } else {
@@ -1041,7 +1230,9 @@ impl Builder<'_> {
             };
             let folder = self.s.accounts[j].input.folder.clone();
             let id = self.s.accounts[j].input.id.clone();
-            let was_linked = before.contains(&folder);
+            let journal_says = before.contains(&folder);
+            let reset = mode == LinkMode::Fix && !journal_says && self.reset_by_game_update(j, &c);
+            let was_linked = journal_says || reset;
             // Which kinds this request acts on.
             let act = match (mode, c.kind) {
                 (_, Kind::OtherReparse) => {
@@ -1080,7 +1271,10 @@ impl Builder<'_> {
                 (LinkMode::Fix, _) => false,
                 (LinkMode::Link, _) => true,
             };
-            self.kind_notes(j, &c, main_items.as_ref(), was_linked);
+            self.kind_notes(j, &c, main_items.as_ref(), journal_says);
+            if reset && act {
+                self.plan_mut(j).notes.push(Note::ResetByGameUpdate);
+            }
             if !act {
                 if c.kind == Kind::SharedWithMain {
                     self.plan_mut(j).change = Change::AlreadyLinked;
@@ -1088,7 +1282,7 @@ impl Builder<'_> {
                 }
                 continue;
             }
-            let fix_label = mode == LinkMode::Fix && was_linked;
+            let fix_label = mode == LinkMode::Fix && journal_says;
             if let Some(unit) = self.link_unit(j, m, &c, share, link_folder, fix_label, &before)? {
                 if matches!(
                     c.kind,
@@ -1117,38 +1311,47 @@ impl Builder<'_> {
         main_items: Option<&ManifestItem>,
         was_linked: bool,
     ) {
-        let note = match c.kind {
-            Kind::SharedWithAccount => Some(Note::SharedWithAccount {
+        let mut notes = Vec::new();
+        match c.kind {
+            Kind::SharedWithAccount => notes.push(Note::SharedWithAccount {
                 account: c.other.map(|o| self.s.accounts[o].input.id.clone()),
                 chain: c.chain_to_main,
             }),
-            Kind::Broken => Some(Note::Broken { code: c.code }),
-            Kind::File => Some(Note::StrayFile),
-            Kind::RealEmpty if was_linked => Some(Note::EmptyFolder),
-            Kind::RealWithContent if was_linked => Some(Note::SavedWhileSharingOff),
+            Kind::Broken => notes.push(Note::Broken { code: c.code }),
+            Kind::File => notes.push(Note::StrayFile),
+            Kind::RealEmpty if was_linked => notes.push(Note::EmptyFolder),
+            Kind::RealWithContent if was_linked => notes.push(Note::SavedWhileSharingOff),
             Kind::RealWithContent => {
+                let p = self.s.accounts[j].p.clone();
+                let original = rel(settings_rel(self.s.accounts[j].folder()));
                 let same = main_items.is_some_and(|mi| {
-                    self.describe_settings(j)
-                        .map(|own| same_entries(&own, mi))
+                    self.describe(&p, original, String::new())
+                        .map(|(own, _)| same_entries(&own, mi))
                         .unwrap_or(false)
                 });
-                same.then_some(Note::CopyOfMain)
+                if same {
+                    notes.push(Note::CopyOfMain);
+                }
             }
-            _ => None,
-        };
-        if let Some(n) = note {
-            self.plan_mut(j).notes.push(n);
+            _ => {}
         }
-    }
-
-    fn describe_settings(&self, j: usize) -> Result<ManifestItem, EngineError> {
-        let f = &self.s.accounts[j];
-        Ok(restore::describe(
-            self.fs(),
-            &f.p,
-            rel(settings_rel(f.folder())),
-            format!("{}'s addon settings", f.input.label),
-        )?)
+        // Departure 7: a real folder other accounts use now.
+        if matches!(c.kind, Kind::RealWithContent | Kind::RealEmpty) {
+            let count = self
+                .s
+                .accounts
+                .iter()
+                .filter(|f| {
+                    f.class
+                        .as_ref()
+                        .is_some_and(|o| o.kind == Kind::SharedWithAccount && o.other == Some(j))
+                })
+                .count() as u32;
+            if count > 0 {
+                notes.push(Note::UsedByOthers { count });
+            }
+        }
+        self.plan_mut(j).notes.extend(notes);
     }
 
     /// The link part and the copies for one account (FAILURE-MODES section 4 "Share one
@@ -1170,7 +1373,6 @@ impl Builder<'_> {
         let mut d = UnitDraft::default();
         let mut actions = Vec::new();
         let mut loses = Vec::new();
-        let mut expect_ok = true;
 
         if let Some(share) = share {
             self.copies(j, m, &share, &mut d, &mut actions, &mut loses)?;
@@ -1185,6 +1387,7 @@ impl Builder<'_> {
         ));
         let m_rel = settings_rel(&self.s.accounts[m].input.folder);
         let target = Target::Rel(rel(&m_rel));
+        let pin = self.s.main_id;
         let mut change = if d.steps.is_empty() {
             Change::Nothing
         } else {
@@ -1209,7 +1412,7 @@ impl Builder<'_> {
                 }
                 Kind::Absent => {
                     change = Change::Link;
-                    self.push_link_steps(&mut d, &t_rel, &p_rel, &target, &mut actions);
+                    push_link_steps(&mut d, &t_rel, &p_rel, &target, pin, &mut actions);
                 }
                 Kind::RealWithContent | Kind::RealEmpty | Kind::File => {
                     change = Change::Link;
@@ -1224,63 +1427,63 @@ impl Builder<'_> {
                         }
                         _ => format!("{label}'s addon settings"),
                     };
-                    let item = match restore::describe(
-                        self.fs(),
-                        &self.s.accounts[j].p,
-                        rel(&p_rel),
-                        item_label,
-                    ) {
-                        Ok(i) => i,
+                    let p = self.s.accounts[j].p.clone();
+                    let (item, inner) = match self.describe(&p, rel(&p_rel), item_label) {
+                        Ok(x) => x,
                         Err(linkstone_core::CoreError::Unexpected { .. }) => {
-                            self.not_included(j, ErrorCode::Unknown, Some(Note::LinksInside));
+                            self.not_included(
+                                j,
+                                ErrorCode::ManagedByAnotherProgram,
+                                Some(Note::LinksInside),
+                            );
                             return Ok(None);
                         }
                         Err(e) => return Err(e.into()),
                     };
                     let id = match &c.node {
                         Node::Directory { identity, .. } | Node::File { identity, .. } => *identity,
-                        _ => {
-                            expect_ok = false;
-                            FileIdentity { volume: 0, file: 0 }
-                        }
+                        _ => return Ok(None),
                     };
+                    if !inner.is_empty() {
+                        self.plan_mut(j).notes.push(Note::LinksInsideKept {
+                            count: inner.len() as u32,
+                        });
+                    }
                     d.items.push(item);
+                    d.inner.extend(inner);
                     if c.kind == Kind::RealWithContent {
                         loses.push(Loss::AddonSettings);
                     }
-                    d.steps.push(Step::Move {
-                        from: rel(&p_rel),
-                        to: slot_placeholder(&p_rel),
-                        id: IdSource::Known(id),
-                        role: MoveRole::Aside,
-                        link: None,
-                    });
+                    d.steps.push(mv(
+                        rel(&p_rel),
+                        slot_placeholder(&p_rel),
+                        IdSource::Known(id),
+                        MoveRole::Aside,
+                        None,
+                    ));
                     actions.push(Action::MoveIntoBackup);
-                    self.push_link_steps(&mut d, &t_rel, &p_rel, &target, &mut actions);
+                    push_link_steps(&mut d, &t_rel, &p_rel, &target, pin, &mut actions);
                 }
                 Kind::SharedWithAccount | Kind::SharedOutside | Kind::Broken => {
                     change = Change::Relink;
                     let Some(l) = c.link() else {
                         return Ok(None);
                     };
-                    let note = LinkNote {
-                        stored: EncodedPath::new(&l.stored_target),
-                        target: l.target_path.as_deref().map(EncodedPath::from),
-                    };
+                    let note = link_note(l);
                     d.removed.push(RemovedLinkNote {
                         at: rel(&p_rel),
                         stored_target: note.stored.clone(),
                         label: format!("{label}'s addon settings"),
                     });
-                    d.steps.push(Step::Move {
-                        from: rel(&p_rel),
-                        to: rel(&park_rel),
-                        id: IdSource::Known(l.identity),
-                        role: MoveRole::Park,
-                        link: Some(note.clone()),
-                    });
+                    d.steps.push(mv(
+                        rel(&p_rel),
+                        rel(&park_rel),
+                        IdSource::Known(l.identity),
+                        MoveRole::Park,
+                        Some(note.clone()),
+                    ));
                     actions.push(Action::SetAsideOldLink);
-                    self.push_link_steps(&mut d, &t_rel, &p_rel, &target, &mut actions);
+                    push_link_steps(&mut d, &t_rel, &p_rel, &target, pin, &mut actions);
                     d.steps.push(Step::DropParked {
                         park: rel(&park_rel),
                         stored: note.stored,
@@ -1289,9 +1492,6 @@ impl Builder<'_> {
                 }
                 _ => return Ok(None),
             }
-        }
-        if !expect_ok {
-            return Ok(None);
         }
         let rp_label = format!("Before linking {label} to {main_label}");
         let unit = self.finish(
@@ -1317,32 +1517,6 @@ impl Builder<'_> {
         Ok(unit)
     }
 
-    fn push_link_steps(
-        &self,
-        d: &mut UnitDraft,
-        t_rel: &Path,
-        p_rel: &Path,
-        target: &Target,
-        actions: &mut Vec<Action>,
-    ) {
-        d.steps.push(Step::MakeLink {
-            temp: rel(t_rel),
-            target: target.clone(),
-        });
-        d.pivot = Some(d.steps.len());
-        d.steps.push(Step::Place {
-            temp: rel(t_rel),
-            at: rel(p_rel),
-            target: target.clone(),
-        });
-        d.steps.push(Step::Verify {
-            at: rel(p_rel),
-            target: target.clone(),
-        });
-        actions.push(Action::Link);
-        actions.push(Action::Check);
-    }
-
     /// CP-01 to CP-14 for one account: which files to copy, each as write temp, move the
     /// old one into the restore point, move the temp into place.
     fn copies(
@@ -1354,7 +1528,7 @@ impl Builder<'_> {
         actions: &mut Vec<Action>,
         loses: &mut Vec<Loss>,
     ) -> Result<(), EngineError> {
-        let fs = self.platform.fs.as_ref();
+        let fs = self.fs();
         let links = self.platform.links.as_ref();
         let folder = self.s.accounts[j].input.folder.clone();
         let main_folder = self.s.accounts[m].input.folder.clone();
@@ -1385,12 +1559,11 @@ impl Builder<'_> {
                 notes.push(Note::MainFileEmpty { file });
                 continue;
             }
-            let bytes = fs.read_file(&src)?;
-            let sha = restore::sha256_hex(&bytes);
+            let sha = restore::sha256_hex(&fs.read_file(&src)?);
             let tgt_rel = account_rel(&folder).join(name);
             let tgt = self.version.folder.join(&tgt_rel);
-            let existing = match links.inspect(&tgt)? {
-                Node::Absent => None,
+            let (existing, target_sha) = match links.inspect(&tgt)? {
+                Node::Absent => (None, None),
                 Node::File {
                     identity,
                     attributes,
@@ -1400,7 +1573,13 @@ impl Builder<'_> {
                     if identity == src_info.identity {
                         continue;
                     }
-                    let tsha = restore::sha256_hex(&fs.read_file(&tgt)?);
+                    let (item, _) =
+                        self.describe(&tgt, rel(&tgt_rel), format!("{label}'s {}", file.label()))?;
+                    let tsha = item
+                        .entries
+                        .first()
+                        .map(|e| e.sha256.clone())
+                        .unwrap_or_default();
                     if tsha == sha {
                         continue;
                     }
@@ -1427,7 +1606,8 @@ impl Builder<'_> {
                     self.s
                         .basis
                         .push(format!("target {tgt_rel:?} {identity} {tsha}"));
-                    Some(identity)
+                    d.items.push(item);
+                    (Some(identity), Some(tsha))
                 }
                 _ => {
                     notes.push(Note::TargetNotAFile { file });
@@ -1437,10 +1617,6 @@ impl Builder<'_> {
             self.s.basis.push(format!("source {src_rel:?} {sha}"));
             let temp_rel =
                 account_rel(&folder).join(temp_names::for_file(OsStr::new(name), self.op));
-            let target_sha = match existing {
-                Some(_) => Some(restore::sha256_hex(&fs.read_file(&tgt)?)),
-                None => None,
-            };
             d.steps.push(Step::Mark {
                 data: serde_json::json!({
                     "thing": thing(file),
@@ -1454,34 +1630,28 @@ impl Builder<'_> {
                 temp: rel(&temp_rel),
                 source: rel(&src_rel),
                 sha,
+                rp: None,
             });
             if let Some(tid) = existing {
-                let item = restore::describe(
-                    fs,
-                    &tgt,
+                d.steps.push(mv(
                     rel(&tgt_rel),
-                    format!("{label}'s {}", file.label()),
-                )?;
-                d.items.push(item);
-                d.steps.push(Step::Move {
-                    from: rel(&tgt_rel),
-                    to: slot_placeholder(&tgt_rel),
-                    id: IdSource::Known(tid),
-                    role: MoveRole::Aside,
-                    link: None,
-                });
+                    slot_placeholder(&tgt_rel),
+                    IdSource::Known(tid),
+                    MoveRole::Aside,
+                    None,
+                ));
                 if !loses.contains(&file.loss()) {
                     loses.push(file.loss());
                 }
             }
-            d.steps.push(Step::Move {
-                from: rel(&temp_rel),
-                to: rel(&tgt_rel),
-                id: IdSource::Step(w),
-                role: MoveRole::Install,
-                link: None,
-            });
-            self.needed += bytes.len() as u64;
+            d.steps.push(mv(
+                rel(&temp_rel),
+                rel(&tgt_rel),
+                IdSource::Step(w),
+                MoveRole::Install,
+                None,
+            ));
+            self.needed += src_info.len;
             actions.push(Action::CopyFile { file });
             if matches!(file, CopyFile::Keybinds | CopyFile::Macros) {
                 keybind_like = true;
@@ -1552,7 +1722,7 @@ impl Builder<'_> {
         let Some(m) = self.require_main() else {
             return Ok(());
         };
-        let fs = self.platform.fs.as_ref();
+        let fs = self.fs();
         let m_rel = settings_rel(&self.s.accounts[m].input.folder);
         let mut extra = 0u64;
         for j in self.chosen() {
@@ -1598,7 +1768,7 @@ impl Builder<'_> {
             let totals = walk::totals(&entries);
             self.s
                 .basis
-                .push(format!("unlink source {:?} {:?}", src_path, totals));
+                .push(format!("unlink source {src_path:?} {totals:?}"));
             extra += totals.bytes;
             let p_rel = settings_rel(&folder);
             let t_rel =
@@ -1608,10 +1778,7 @@ impl Builder<'_> {
                 self.op,
             ));
             let label = self.label(j);
-            let note = LinkNote {
-                stored: EncodedPath::new(&l.stored_target),
-                target: l.target_path.as_deref().map(EncodedPath::from),
-            };
+            let note = link_note(l);
             let mut d = UnitDraft::default();
             d.removed.push(RemovedLinkNote {
                 at: rel(&p_rel),
@@ -1624,21 +1791,21 @@ impl Builder<'_> {
                 temp: rel(&t_rel),
                 rp: RestorePointId::new(self.now, 0),
             });
-            d.steps.push(Step::Move {
-                from: rel(&p_rel),
-                to: rel(&park_rel),
-                id: IdSource::Known(l.identity),
-                role: MoveRole::Park,
-                link: Some(note.clone()),
-            });
+            d.steps.push(mv(
+                rel(&p_rel),
+                rel(&park_rel),
+                IdSource::Known(l.identity),
+                MoveRole::Park,
+                Some(note.clone()),
+            ));
             d.pivot = Some(d.steps.len());
-            d.steps.push(Step::Move {
-                from: rel(&t_rel),
-                to: rel(&p_rel),
-                id: IdSource::Step(copy_index),
-                role: MoveRole::Install,
-                link: None,
-            });
+            d.steps.push(mv(
+                rel(&t_rel),
+                rel(&p_rel),
+                IdSource::Step(copy_index),
+                MoveRole::Install,
+                None,
+            ));
             d.steps.push(Step::VerifyMoved {
                 at: rel(&p_rel),
                 id: IdSource::Step(copy_index),
@@ -1705,7 +1872,7 @@ impl Builder<'_> {
             || (bc.kind == Kind::SharedWithAccount && bc.chain_to_main);
         let winner = match bc.kind {
             Kind::RealWithContent => match self.request.answers.winner {
-                Some(w) => Some(w),
+                Some(w) => w,
                 None => {
                     self.questions.push(Question::Winner {
                         new_main: new_main.clone(),
@@ -1713,15 +1880,13 @@ impl Builder<'_> {
                     return Ok(());
                 }
             },
-            Kind::Absent | Kind::RealEmpty | Kind::Broken => Some(Winner::Current),
-            _ if b_linked => Some(Winner::Current),
+            Kind::Absent | Kind::RealEmpty | Kind::Broken => Winner::Current,
+            _ if b_linked => Winner::Current,
             _ => {
                 push_blocker(&mut self.blockers, Blocker::NewMainNeedsFixing);
                 return Ok(());
             }
         };
-        let winner = winner.unwrap_or(Winner::Current);
-        let fs = self.platform.fs.as_ref();
         let a_folder = self.s.accounts[a].input.folder.clone();
         let b_folder = self.s.accounts[bj].input.folder.clone();
         let a_p = settings_rel(&a_folder);
@@ -1744,52 +1909,60 @@ impl Builder<'_> {
             account_rel(folder).join(temp_names::for_folder(OsStr::new(SETTINGS), op))
         };
 
+        // H-2: what every link made here must reach, by identity: the folder that is the
+        // shared settings after the change.
+        let pin = match winner {
+            Winner::Current => a_id,
+            Winner::NewMainsOwn => match &bc.node {
+                Node::Directory { identity, .. } => *identity,
+                _ => return Ok(()),
+            },
+        };
+
         match winner {
             Winner::Current => {
                 // B's own place is cleared first (MC-03, MC-02 "shared settings win").
                 match bc.kind {
                     Kind::RealWithContent | Kind::RealEmpty => {
-                        let item = restore::describe(
-                            fs,
-                            &self.s.accounts[bj].p,
+                        let bpath = self.s.accounts[bj].p.clone();
+                        let (item, inner) = self.describe(
+                            &bpath,
                             rel(&b_p),
                             format!("{b_label}'s own addon settings"),
                         )?;
                         d.items.push(item);
+                        d.inner.extend(inner);
                         let id = match &bc.node {
                             Node::Directory { identity, .. } => *identity,
                             _ => return Ok(()),
                         };
-                        d.steps.push(Step::Move {
-                            from: rel(&b_p),
-                            to: slot_placeholder(&b_p),
-                            id: IdSource::Known(id),
-                            role: MoveRole::Aside,
-                            link: None,
-                        });
+                        d.steps.push(mv(
+                            rel(&b_p),
+                            slot_placeholder(&b_p),
+                            IdSource::Known(id),
+                            MoveRole::Aside,
+                            None,
+                        ));
                     }
                     Kind::Absent => {}
                     _ => {
                         let Some(l) = bc.link() else {
                             return Ok(());
                         };
-                        let note = LinkNote {
-                            stored: EncodedPath::new(&l.stored_target),
-                            target: l.target_path.as_deref().map(EncodedPath::from),
-                        };
+                        let note = link_note(l);
                         d.removed.push(RemovedLinkNote {
                             at: rel(&b_p),
                             stored_target: note.stored.clone(),
                             label: format!("{b_label}'s addon settings"),
                         });
                         let pk = park(&b_folder, self.op);
-                        d.steps.push(Step::Move {
-                            from: rel(&b_p),
-                            to: rel(&pk),
-                            id: IdSource::Known(l.identity),
-                            role: MoveRole::Park,
-                            link: Some(note.clone()),
-                        });
+                        d.steps.push(mv(
+                            rel(&b_p),
+                            rel(&pk),
+                            IdSource::Known(l.identity),
+                            MoveRole::Park,
+                            Some(note.clone()),
+                        ));
                         drops.push(Step::DropParked {
                             park: rel(&pk),
                             stored: note.stored,
@@ -1798,57 +1971,64 @@ impl Builder<'_> {
                 }
                 // MC-01 step 2: the pivot.
                 d.pivot = Some(d.steps.len());
-                d.steps.push(Step::Move {
-                    from: rel(&a_p),
-                    to: rel(&b_p),
-                    id: IdSource::Known(a_id),
-                    role: MoveRole::Relocate,
-                    link: None,
-                });
+                d.steps.push(mv(
+                    rel(&a_p),
+                    rel(&b_p),
+                    IdSource::Known(a_id),
+                    MoveRole::Relocate,
+                    None,
+                ));
                 let ta = temp(&a_folder, self.op);
                 d.steps.push(Step::MakeLink {
                     temp: rel(&ta),
                     target: b_target.clone(),
+                    pin: Some(pin),
                 });
                 d.steps.push(Step::Place {
                     temp: rel(&ta),
                     at: rel(&a_p),
                     target: b_target.clone(),
+                    link: None,
                 });
                 d.steps.push(Step::Verify {
                     at: rel(&a_p),
                     target: b_target.clone(),
+                    pin: Some(pin),
                 });
             }
             Winner::NewMainsOwn => {
-                let item = restore::describe(
-                    fs,
-                    &self.s.accounts[a].p,
+                let apath = self.s.accounts[a].p.clone();
+                let (item, inner) = self.describe(
+                    &apath,
                     rel(&a_p),
                     format!("Shared addon settings before {b_label} became main"),
                 )?;
                 d.items.push(item);
-                d.steps.push(Step::Move {
-                    from: rel(&a_p),
-                    to: slot_placeholder(&a_p),
-                    id: IdSource::Known(a_id),
-                    role: MoveRole::Aside,
-                    link: None,
-                });
+                d.inner.extend(inner);
+                d.steps.push(mv(
+                    rel(&a_p),
+                    slot_placeholder(&a_p),
+                    IdSource::Known(a_id),
+                    MoveRole::Aside,
+                    None,
+                ));
                 let ta = temp(&a_folder, self.op);
                 d.steps.push(Step::MakeLink {
                     temp: rel(&ta),
                     target: b_target.clone(),
+                    pin: Some(pin),
                 });
                 d.pivot = Some(d.steps.len());
                 d.steps.push(Step::Place {
                     temp: rel(&ta),
                     at: rel(&a_p),
                     target: b_target.clone(),
+                    link: None,
                 });
                 d.steps.push(Step::Verify {
                     at: rel(&a_p),
                     target: b_target.clone(),
+                    pin: Some(pin),
                 });
             }
         }
@@ -1868,10 +2048,7 @@ impl Builder<'_> {
             let Some(l) = oc.link() else { continue };
             let of = self.s.accounts[o].input.folder.clone();
             let op_ = settings_rel(&of);
-            let note = LinkNote {
-                stored: EncodedPath::new(&l.stored_target),
-                target: l.target_path.as_deref().map(EncodedPath::from),
-            };
+            let note = link_note(l);
             d.removed.push(RemovedLinkNote {
                 at: rel(&op_),
                 stored_target: note.stored.clone(),
@@ -1879,25 +2056,28 @@ impl Builder<'_> {
             });
             let pk = park(&of, self.op);
             let tk = temp(&of, self.op);
-            d.steps.push(Step::Move {
-                from: rel(&op_),
-                to: rel(&pk),
-                id: IdSource::Known(l.identity),
-                role: MoveRole::Park,
-                link: Some(note.clone()),
-            });
+            d.steps.push(mv(
+                rel(&op_),
+                rel(&pk),
+                IdSource::Known(l.identity),
+                MoveRole::Park,
+                Some(note.clone()),
+            ));
             d.steps.push(Step::MakeLink {
                 temp: rel(&tk),
                 target: b_target.clone(),
+                pin: Some(pin),
             });
             d.steps.push(Step::Place {
                 temp: rel(&tk),
                 at: rel(&op_),
                 target: b_target.clone(),
+                link: None,
             });
             d.steps.push(Step::Verify {
                 at: rel(&op_),
                 target: b_target.clone(),
+                pin: Some(pin),
             });
             drops.push(Step::DropParked {
                 park: rel(&pk),
@@ -1957,6 +2137,37 @@ impl Builder<'_> {
         }
         Ok(())
     }
+}
+
+/// The link part of a unit: build at T (pinned to the main's folder), put in place,
+/// verify.
+fn push_link_steps(
+    d: &mut UnitDraft,
+    t_rel: &Path,
+    p_rel: &Path,
+    target: &Target,
+    pin: Option<FileIdentity>,
+    actions: &mut Vec<Action>,
+) {
+    d.steps.push(Step::MakeLink {
+        temp: rel(t_rel),
+        target: target.clone(),
+        pin,
+    });
+    d.pivot = Some(d.steps.len());
+    d.steps.push(Step::Place {
+        temp: rel(t_rel),
+        at: rel(p_rel),
+        target: target.clone(),
+        link: None,
+    });
+    d.steps.push(Step::Verify {
+        at: rel(p_rel),
+        target: target.clone(),
+        pin,
+    });
+    actions.push(Action::Link);
+    actions.push(Action::Check);
 }
 
 // ---------------------------------------------------------------------------------------
@@ -2060,13 +2271,15 @@ fn loss_for_file(target: &EncodedPath) -> Option<Loss> {
         .map(|f| f.loss())
 }
 
-/// Committed units of a past operation that can be brought back, per account folder.
-pub(crate) fn undoable_units(o: &OpView) -> Vec<(OsString, UnitSpec)> {
-    let kind = o
-        .header
+pub(crate) fn header_of(o: &OpView) -> Option<OpHeader> {
+    o.header
         .as_ref()
         .and_then(|h| serde_json::from_value::<OpHeader>(h.clone()).ok())
-        .map(|h| h.kind);
+}
+
+/// Committed units of a past operation that can be brought back, per account folder.
+pub(crate) fn undoable_units(o: &OpView) -> Vec<(OsString, UnitSpec)> {
+    let kind = header_of(o).map(|h| h.kind);
     if matches!(kind, None | Some(OpKind::ChangeMain) | Some(OpKind::Sweep)) {
         return Vec::new();
     }
@@ -2081,14 +2294,36 @@ pub(crate) fn undoable_units(o: &OpView) -> Vec<(OsString, UnitSpec)> {
         .collect()
 }
 
+/// H-1: a committed main change after `from`.
+pub(crate) fn main_changed_since(ops: &[OpView], from: &OpView) -> bool {
+    ops.iter().any(|o| {
+        o.first_seq > from.first_seq
+            && o.end == Some(End::Committed)
+            && header_of(o).is_some_and(|h| h.kind == OpKind::ChangeMain)
+    })
+}
+
 impl Builder<'_> {
+    /// Bring back, as a forward operation (A-09). The rule for the main (H-1): the main
+    /// must be the one the install records and a real folder, the main's own account is
+    /// never brought back, and an operation committed before a later main change is
+    /// refused as a whole ([`Blocker::MainChangedSince`]): what it saved was saved against
+    /// another main, so bringing it back could put an old folder where the accounts now
+    /// reach their shared settings. Change the main back first.
     fn bring_back(&mut self, from: OpId) -> Result<(), EngineError> {
+        if self.require_main().is_none() {
+            return Ok(());
+        }
         let Some(o) = self.s.ops.iter().find(|o| o.op == from).cloned() else {
             push_blocker(&mut self.blockers, Blocker::NotUndoable);
             return Ok(());
         };
         if o.end.is_none() {
             push_blocker(&mut self.blockers, Blocker::RecoveryNeeded);
+            return Ok(());
+        }
+        if main_changed_since(&self.s.ops, &o) {
+            push_blocker(&mut self.blockers, Blocker::MainChangedSince);
             return Ok(());
         }
         let candidates = undoable_units(&o);
@@ -2167,7 +2402,7 @@ impl Builder<'_> {
     }
 
     fn bring_back_unit(&mut self, j: usize, past: &Past) -> Result<Option<UnitSpec>, EngineError> {
-        let fs = self.platform.fs.as_ref();
+        let fs = self.fs();
         let links = self.platform.links.as_ref();
         let folder = self.s.accounts[j].input.folder.clone();
         let label = self.label(j);
@@ -2207,33 +2442,32 @@ impl Builder<'_> {
                 continue;
             }
             if let Some(cur) = current {
-                let item = restore::describe(
-                    fs,
+                let (item, _) = self.describe(
                     &tgt,
                     target.clone(),
                     format!("{label}'s {}", target.display_lossy()),
                 )?;
                 d.items.push(item);
-                d.steps.push(Step::Move {
-                    from: target.clone(),
-                    to: slot_placeholder(target.as_path()),
-                    id: IdSource::Known(cur),
-                    role: MoveRole::Aside,
-                    link: None,
-                });
+                d.steps.push(mv(
+                    target.clone(),
+                    slot_placeholder(target.as_path()),
+                    IdSource::Known(cur),
+                    MoveRole::Aside,
+                    None,
+                ));
                 if let Some(l) = loss_for_file(target) {
                     loses.push(l);
                 }
             }
             if let Some((slot, sid)) = slot_id {
                 last_bring = Some(d.steps.len());
-                d.steps.push(Step::Move {
-                    from: slot,
-                    to: target.clone(),
-                    id: IdSource::Known(sid),
-                    role: MoveRole::Restore,
-                    link: None,
-                });
+                d.steps.push(mv(
+                    slot,
+                    target.clone(),
+                    IdSource::Known(sid),
+                    MoveRole::Restore,
+                    None,
+                ));
                 if let Some(l) = loss_for_file(target) {
                     comes_back.push(l);
                 }
@@ -2260,16 +2494,16 @@ impl Builder<'_> {
                 }
             }
             PastP::Link(n) => {
-                let ok = n
+                // Re-created exactly, even when its target is gone (it comes back broken,
+                // as it was).
+                let reachable = n
                     .target
                     .as_ref()
                     .is_some_and(|t| self.platform.identity.identity(t.as_path()).is_ok());
-                if ok {
-                    Some(past.p.clone())
-                } else {
+                if !reachable {
                     notes.push(Note::LinkTargetGone);
-                    None
                 }
+                Some(past.p.clone())
             }
         };
         let mut drop = None;
@@ -2284,15 +2518,19 @@ impl Builder<'_> {
                             self.not_included(j, ErrorCode::SetUpByAnotherTool, None);
                             return Ok(None);
                         }
-                        let item = match restore::describe(
-                            fs,
-                            &self.s.accounts[j].p,
+                        let p = self.s.accounts[j].p.clone();
+                        let (item, inner) = match self.describe(
+                            &p,
                             rel(&p_rel),
                             format!("{label}'s addon settings"),
                         ) {
                             Ok(i) => i,
                             Err(linkstone_core::CoreError::Unexpected { .. }) => {
-                                self.not_included(j, ErrorCode::Unknown, Some(Note::LinksInside));
+                                self.not_included(
+                                    j,
+                                    ErrorCode::ManagedByAnotherProgram,
+                                    Some(Note::LinksInside),
+                                );
                                 return Ok(None);
                             }
                             Err(e) => return Err(e.into()),
@@ -2304,37 +2542,35 @@ impl Builder<'_> {
                             _ => return Ok(None),
                         };
                         d.items.push(item);
+                        d.inner.extend(inner);
                         if c.kind == Kind::RealWithContent {
                             loses.push(Loss::AddonSettings);
                         }
                         last_bring = Some(d.steps.len());
-                        d.steps.push(Step::Move {
-                            from: rel(&p_rel),
-                            to: slot_placeholder(&p_rel),
-                            id: IdSource::Known(id),
-                            role: MoveRole::Aside,
-                            link: None,
-                        });
+                        d.steps.push(mv(
+                            rel(&p_rel),
+                            slot_placeholder(&p_rel),
+                            IdSource::Known(id),
+                            MoveRole::Aside,
+                            None,
+                        ));
                     }
                     _ => {
                         let Some(l) = c.link() else { return Ok(None) };
-                        let note = LinkNote {
-                            stored: EncodedPath::new(&l.stored_target),
-                            target: l.target_path.as_deref().map(EncodedPath::from),
-                        };
+                        let note = link_note(l);
                         d.removed.push(RemovedLinkNote {
                             at: rel(&p_rel),
                             stored_target: note.stored.clone(),
                             label: format!("{label}'s addon settings"),
                         });
                         last_bring = Some(d.steps.len());
-                        d.steps.push(Step::Move {
-                            from: rel(&p_rel),
-                            to: rel(&park_rel),
-                            id: IdSource::Known(l.identity),
-                            role: MoveRole::Park,
-                            link: Some(note.clone()),
-                        });
+                        d.steps.push(mv(
+                            rel(&p_rel),
+                            rel(&park_rel),
+                            IdSource::Known(l.identity),
+                            MoveRole::Park,
+                            Some(note.clone()),
+                        ));
                         drop = Some(Step::DropParked {
                             park: rel(&park_rel),
                             stored: note.stored,
@@ -2348,13 +2584,13 @@ impl Builder<'_> {
                             .identity
                             .identity_no_follow(&self.version.folder.join(slot.as_path()))?;
                         last_bring = Some(d.steps.len());
-                        d.steps.push(Step::Move {
-                            from: slot.clone(),
-                            to: rel(&p_rel),
-                            id: IdSource::Known(sid),
-                            role: MoveRole::Restore,
-                            link: None,
-                        });
+                        d.steps.push(mv(
+                            slot.clone(),
+                            rel(&p_rel),
+                            IdSource::Known(sid),
+                            MoveRole::Restore,
+                            None,
+                        ));
                         d.steps.push(Step::VerifyMoved {
                             at: rel(&p_rel),
                             id: IdSource::Known(sid),
@@ -2362,27 +2598,27 @@ impl Builder<'_> {
                         comes_back.push(Loss::AddonSettings);
                     }
                     PastP::Link(n) => {
-                        let target = Target::Abs(n.target.clone().expect("checked above"));
                         to_main = self.s.main_id.is_some()
-                            && self
-                                .platform
-                                .identity
-                                .identity(n.target.as_ref().expect("checked").as_path())
-                                .ok()
-                                == self.s.main_id;
-                        d.steps.push(Step::MakeLink {
+                            && n.target.as_ref().is_some_and(|t| {
+                                self.platform.identity.identity(t.as_path()).ok() == self.s.main_id
+                            });
+                        let k = d.steps.len();
+                        d.steps.push(Step::RecreateLink {
                             temp: rel(&t_rel),
-                            target: target.clone(),
+                            note: n.clone(),
                         });
                         last_bring = Some(d.steps.len());
                         d.steps.push(Step::Place {
                             temp: rel(&t_rel),
                             at: rel(&p_rel),
-                            target: target.clone(),
+                            target: Target::Abs(
+                                n.target.clone().unwrap_or_else(|| n.stored.clone()),
+                            ),
+                            link: Some(IdSource::Step(k)),
                         });
-                        d.steps.push(Step::Verify {
+                        d.steps.push(Step::VerifyLink {
                             at: rel(&p_rel),
-                            target,
+                            stored: n.stored.clone(),
                         });
                         comes_back.push(Loss::AddonSettings);
                     }
@@ -2407,7 +2643,7 @@ impl Builder<'_> {
         // A link to the main that comes back leaves the account linked: say so.
         if to_main && let Some(u) = unit.as_mut() {
             for (st, r) in u.steps.iter().zip(u.records.iter_mut()) {
-                if matches!(st, Step::Verify { .. }) {
+                if matches!(st, Step::VerifyLink { .. }) {
                     r.name = S5.to_string();
                 }
             }
@@ -2448,6 +2684,24 @@ fn same_entries(a: &ManifestItem, b: &ManifestItem) -> bool {
             .collect()
     };
     set(a) == set(b)
+}
+
+/// M-4: every file in the folder is one the game writes for its own interface
+/// (`Blizzard_*`), at the top level. UNVERIFIED which files a real client recreates.
+fn only_game_files(fs: &dyn linkstone_core::platform::Fs, p: &Path) -> bool {
+    let Ok(entries) = walk::walk(fs, p) else {
+        return false;
+    };
+    entries.iter().all(|e| match e.kind {
+        linkstone_core::platform::EntryKind::File => {
+            e.rel.components().count() == 1
+                && e.rel
+                    .to_string_lossy()
+                    .to_ascii_lowercase()
+                    .starts_with("blizzard_")
+        }
+        _ => false,
+    })
 }
 
 /// EX-02: siblings of P that another tool left (`SavedVariables_backup_*`, `.old`,

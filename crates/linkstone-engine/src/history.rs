@@ -1,12 +1,12 @@
 //! History, derived from the journal and the restore points on disk (EX-02, EX-19,
 //! EX-20, CR-04). Reads only.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 
 use linkstone_core::ErrorCode;
 use linkstone_core::journal::{self, Health, JOURNAL_FILE};
-use linkstone_core::model::{AccountId, OpId};
+use linkstone_core::model::{AccountId, EncodedPath, OpId};
 use linkstone_core::platform::Platform;
 use linkstone_core::restore::{Check, RestorePointId, Store};
 use linkstone_core::walk;
@@ -17,7 +17,7 @@ use crate::exec::unit_accounts;
 use crate::input::{VersionInput, account_rel};
 use crate::plan::{OpHeader, OpKind, older_backups, undoable_units};
 use crate::runner::{End, view};
-use crate::steps::Step;
+use crate::steps::{MoveRole, Step};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -30,6 +30,10 @@ pub struct History {
     pub found_on_disk: Vec<FoundRestorePoint>,
     /// CR-03, CR-07: the journal could not be read; History shows only what is on disk.
     pub look_only: Option<ErrorCode>,
+    /// L-7: bytes held by every restore point on disk, including those left by accounts
+    /// that were put back (hidden from the list), so space is never unexplained.
+    #[serde(default)]
+    pub stored_bytes: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -50,6 +54,25 @@ pub struct HistoryEntry {
     /// Bytes held in this entry's restore points.
     pub restore_point_bytes: u64,
     pub restore_points: Vec<RestorePointId>,
+    /// Departure 9: what later bring backs took out of this entry's backup ("moved back on
+    /// <date>"), which is not counted as missing.
+    #[serde(default)]
+    pub moved_back: Vec<MovedBack>,
+    /// Departure 13: accounts this entry adopted (a link made by another tool). Bring back
+    /// cannot undo an adoption; "Unlink all" gives such an account its own copy.
+    #[serde(default)]
+    pub adopted: Vec<AccountId>,
+}
+
+/// Files of an entry's backup that a later bring back moved back into place.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MovedBack {
+    /// The bring back that took them.
+    pub by: OpId,
+    /// UTC, RFC 3339.
+    pub when: String,
+    pub files: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -126,6 +149,22 @@ pub fn history(platform: &Platform, version: &VersionInput) -> Result<History, E
         Health::Newer { .. } => Some(ErrorCode::NewerHistory),
     };
     let ops = view(&contents);
+    // Departure 9: slots later bring backs moved back out of a restore point.
+    let mut moved: BTreeMap<EncodedPath, (OpId, String)> = BTreeMap::new();
+    for o in &ops {
+        for uv in o.units.values().filter(|u| u.end == Some(End::Committed)) {
+            for s in &uv.spec.steps {
+                if let Step::Move {
+                    from,
+                    role: MoveRole::Restore,
+                    ..
+                } = s
+                {
+                    moved.insert(from.clone(), (o.op, o.ts.clone()));
+                }
+            }
+        }
+    }
     let mut known_rps: BTreeSet<RestorePointId> = BTreeSet::new();
     let mut entries = Vec::new();
     for o in &ops {
@@ -137,13 +176,21 @@ pub fn history(platform: &Platform, version: &VersionInput) -> Result<History, E
         let mut accounts = Vec::new();
         let mut put_back = Vec::new();
         let mut rps = Vec::new();
+        let mut hidden_bytes = 0u64;
+        let mut adopted = Vec::new();
         for uv in o.units.values() {
             for s in &uv.spec.steps {
                 if let Step::MakeRestorePoint { manifest, .. } = s {
                     known_rps.insert(manifest.id.clone());
                     if uv.end == Some(End::Committed) {
                         rps.push(manifest.id.clone());
+                    } else {
+                        // L-7: a put-back account's restore point stays on disk.
+                        hidden_bytes += point_bytes(fs, &store, &manifest.id);
                     }
+                }
+                if uv.end == Some(End::Committed) && matches!(s, Step::Adopt { .. }) {
+                    adopted.extend(unit_accounts(version, &uv.spec));
                 }
             }
             match uv.end {
@@ -161,17 +208,43 @@ pub fn history(platform: &Platform, version: &VersionInput) -> Result<History, E
             Some(_) => EntryState::Done,
         };
         let mut backup = BackupState::None;
-        let mut bytes = 0u64;
+        let mut bytes = hidden_bytes;
         let (mut have_all, mut total_all, mut missing) = (0u64, 0u64, false);
+        let mut moved_back: BTreeMap<OpId, MovedBack> = BTreeMap::new();
         for id in &rps {
             let check = store.check(fs, id)?;
-            let (b, n) = backup_of(&check);
-            bytes += n;
+            let (b, _) = backup_of(&check);
+            bytes += point_bytes(fs, &store, id);
+            // Entries a later bring back took are not missing.
+            let mut taken = 0u64;
+            if let Check::Complete(m) | Check::Partial { manifest: m, .. } = &check {
+                for item in &m.items {
+                    let slot = EncodedPath::from(
+                        std::path::Path::new(linkstone_core::journal::LINKSTONE_DIR)
+                            .join(linkstone_core::restore::RESTORE_POINTS_DIR)
+                            .join(id.as_str())
+                            .join(linkstone_core::restore::FILES_DIR)
+                            .join(item.original.as_path()),
+                    );
+                    if let Some((by, when)) = moved.get(&slot) {
+                        let n = item.entries.len() as u64;
+                        taken += n;
+                        moved_back
+                            .entry(*by)
+                            .or_insert(MovedBack {
+                                by: *by,
+                                when: when.clone(),
+                                files: 0,
+                            })
+                            .files += n;
+                    }
+                }
+            }
             match b {
                 BackupState::Missing => missing = true,
                 BackupState::Partial { have, total } => {
                     have_all += have;
-                    total_all += total;
+                    total_all += total.saturating_sub(taken);
                 }
                 _ => {}
             }
@@ -205,6 +278,8 @@ pub fn history(platform: &Platform, version: &VersionInput) -> Result<History, E
             backup,
             restore_point_bytes: bytes,
             restore_points: rps,
+            moved_back: moved_back.into_values().collect(),
+            adopted,
         });
     }
     entries.sort_by_key(|e| {
@@ -268,10 +343,23 @@ pub fn history(platform: &Platform, version: &VersionInput) -> Result<History, E
             });
         }
     }
+    let stored_bytes = store
+        .list(fs)?
+        .iter()
+        .map(|id| point_bytes(fs, &store, id))
+        .sum();
     Ok(History {
         entries,
         older_backups: older,
         found_on_disk,
         look_only,
+        stored_bytes,
     })
+}
+
+/// Bytes actually on disk in a restore point folder (never following links).
+fn point_bytes(fs: &dyn linkstone_core::platform::Fs, store: &Store, id: &RestorePointId) -> u64 {
+    walk::walk(fs, &store.root().join(id.as_str()))
+        .map(|e| walk::totals(&e).bytes)
+        .unwrap_or(0)
 }

@@ -1,31 +1,33 @@
-//! History for the look-only build: what each version's journal and restore points say,
-//! read without the lock and without changing anything. Empty when Linkstone has never
-//! changed that version. Phase 2 replaces this with the engine's own history, which knows
-//! the record conventions in full; this reads only the `begin` conventions the detection
-//! crate documents (`linkstone_scan::history::conventions`) and the restore points'
-//! manifests.
+//! History for the interface, from the engine's own reading of the journal and restore
+//! points (`linkstone_engine::history`), with what the contract adds: the things each
+//! entry changed, the entry a bring back undid, and the one that undid it. Reads only.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::PathBuf;
 
-use linkstone_core::journal::{self, Record, steps};
+use linkstone_core::journal::{self, Phase, steps};
 use linkstone_core::model::OpId;
-use linkstone_core::platform::Fs;
-use linkstone_core::restore::{Check, Store};
-use linkstone_scan::detect::Version;
-use linkstone_scan::history::conventions;
+use linkstone_core::platform::Platform;
+use linkstone_core::restore::Store;
+use linkstone_engine::history::{BackupState as EBackup, EntryState};
+use linkstone_engine::records;
+use linkstone_engine::{OpKind, VersionInput};
 use linkstone_scan::status::LinkThing;
+use serde_json::Value;
 
 use crate::wire::{BackupState, HistoryEntry, HistoryKind};
 
-fn kind_of(name: &str) -> Option<HistoryKind> {
-    Some(match name {
-        "share" | "link" => HistoryKind::Link,
-        "repair" => HistoryKind::Repair,
-        "update" => HistoryKind::Update,
-        "changeMain" => HistoryKind::ChangeMain,
-        "stopSharing" | "unlinkAll" => HistoryKind::UnlinkAll,
-        "bringBack" => HistoryKind::BringBack,
-        "backup" => HistoryKind::Backup,
+fn kind_of(k: OpKind) -> Option<HistoryKind> {
+    Some(match k {
+        OpKind::Link | OpKind::TakeOver => HistoryKind::Link,
+        OpKind::Fix => HistoryKind::Repair,
+        OpKind::Update => HistoryKind::Update,
+        OpKind::ChangeMain => HistoryKind::ChangeMain,
+        OpKind::UnlinkAll => HistoryKind::UnlinkAll,
+        OpKind::BringBack => HistoryKind::BringBack,
+        // Start-up tidying is not something the user did; a kind a newer engine adds is
+        // left out rather than misnamed.
+        #[allow(unreachable_patterns)]
         _ => return None,
     })
 }
@@ -42,155 +44,168 @@ fn thing_of(key: &str) -> Option<LinkThing> {
     })
 }
 
-/// What the restore points say, by operation.
-fn restore_points(fs: &dyn Fs, version: &Version) -> HashMap<OpId, (BackupState, u64)> {
-    let store = Store::new(&version.path);
-    let mut out = HashMap::new();
-    let Ok(ids) = store.list(fs) else {
+/// What the journal adds per operation: the things changed (from the units that were not
+/// put back), the `begin` header's `from` and `main`.
+#[derive(Default)]
+struct OpFacts {
+    things: Vec<LinkThing>,
+    from: Option<OpId>,
+    main: Option<String>,
+}
+
+fn facts(platform: &Platform, input: &VersionInput) -> HashMap<OpId, OpFacts> {
+    let path = input
+        .folder
+        .join(journal::LINKSTONE_DIR)
+        .join(journal::JOURNAL_FILE);
+    let mut out: HashMap<OpId, OpFacts> = HashMap::new();
+    let Ok(contents) = journal::read(platform.fs.as_ref(), &path) else {
         return out;
     };
-    for id in ids {
-        match store.check(fs, &id) {
-            Ok(Check::Complete(m)) => {
-                out.insert(m.op, (BackupState::Ok, m.total_bytes()));
-            }
-            Ok(Check::Partial {
-                manifest,
-                have,
-                total,
-            }) => {
-                out.insert(
-                    manifest.op,
-                    (BackupState::Partial { have, total }, manifest.total_bytes()),
-                );
-            }
-            _ => {}
+    let unit = |data: &Value| data.get("u").and_then(Value::as_u64);
+    let abandoned: HashSet<(OpId, Option<u64>)> = contents
+        .records
+        .iter()
+        .filter(|r| r.phase == Phase::Done && r.step == records::UNIT_ABANDON)
+        .map(|r| (r.op, unit(&r.data)))
+        .collect();
+    let addon_steps = [
+        records::S5,
+        records::ADOPTED,
+        records::U3,
+        records::U4,
+        records::M2,
+    ];
+    for r in &contents.records {
+        let f = out.entry(r.op).or_default();
+        if r.step == steps::BEGIN {
+            f.from = r
+                .data
+                .get("from")
+                .and_then(Value::as_str)
+                .and_then(OpId::parse);
+            f.main = r
+                .data
+                .get("main")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            continue;
         }
+        if r.phase != Phase::Done || abandoned.contains(&(r.op, unit(&r.data))) {
+            continue;
+        }
+        let t = if addon_steps.contains(&r.step.as_str()) {
+            Some(LinkThing::AddonSettings)
+        } else if r.step == records::C3 || r.step == records::U_FILE {
+            r.data
+                .get("thing")
+                .and_then(Value::as_str)
+                .and_then(thing_of)
+        } else {
+            None
+        };
+        if let Some(t) = t
+            && !f.things.contains(&t)
+        {
+            f.things.push(t);
+        }
+    }
+    for f in out.values_mut() {
+        f.things.sort();
     }
     out
 }
 
-/// One version's committed operations, newest first (by journal sequence, never by time).
-pub fn entries(fs: &dyn Fs, version: &Version) -> Vec<HistoryEntry> {
-    let path = version
-        .path
-        .join(journal::LINKSTONE_DIR)
-        .join(journal::JOURNAL_FILE);
-    let Ok(contents) = journal::read(fs, &path) else {
-        return Vec::new();
+/// One version's entries, newest first, and the count of other tools' backups.
+/// `can_undo`: this build can bring things back (the `changes` build).
+pub fn entries(
+    platform: &Platform,
+    input: &VersionInput,
+    can_undo: bool,
+) -> (Vec<HistoryEntry>, u32) {
+    let h = match linkstone_engine::history(platform, input) {
+        Ok(h) => h,
+        Err(e) => {
+            log::warn!("history could not be read: {e}");
+            return (Vec::new(), 0);
+        }
     };
-    if contents.missing || contents.records.is_empty() {
-        return Vec::new();
-    }
-    let mut ops: BTreeMap<OpId, Vec<&Record>> = BTreeMap::new();
-    for r in &contents.records {
-        ops.entry(r.op).or_default().push(r);
-    }
-    let points = restore_points(fs, version);
-    let order: HashMap<&std::ffi::OsStr, (u32, usize)> = version
+    let facts = facts(platform, input);
+    let order: BTreeMap<&linkstone_core::model::AccountId, usize> = input
         .accounts
         .iter()
         .enumerate()
-        .map(|(i, a)| (a.folder_name.as_os_str(), (a.licence_index, i)))
+        .map(|(i, a)| (&a.id, i))
         .collect();
-
-    let mut out: Vec<(u64, HistoryEntry)> = Vec::new();
-    for (op, records) in ops {
-        if !records.iter().any(|r| r.step == steps::COMMIT) {
-            continue;
+    // Bring backs name the entry they undid; the newest one marks it.
+    let mut undone_by: HashMap<OpId, OpId> = HashMap::new();
+    for e in h.entries.iter().rev() {
+        if e.kind == Some(OpKind::BringBack)
+            && e.state == EntryState::Done
+            && let Some(from) = facts.get(&e.op).and_then(|f| f.from)
+        {
+            undone_by.insert(from, e.op);
         }
-        let Some(begin) = records.iter().find(|r| r.step == steps::BEGIN) else {
-            continue;
-        };
-        let Some(kind) = begin
-            .data
-            .get(conventions::KIND)
-            .and_then(|k| k.as_str())
-            .and_then(kind_of)
-        else {
-            continue;
-        };
-        let mut units: Vec<&std::ffi::OsStr> = Vec::new();
-        let mut things: Vec<LinkThing> = Vec::new();
-        for r in &records {
-            if let Some(u) = &r.unit
-                && !units.contains(&u.as_os_str())
-            {
-                units.push(u.as_os_str());
-            }
-            if conventions::LINKED_STEPS.contains(&r.step.as_str())
-                || conventions::UNLINKED_STEPS.contains(&r.step.as_str())
-            {
-                things.push(LinkThing::AddonSettings);
-            }
-            if let Some(t) = r
-                .data
-                .get(conventions::THING)
-                .and_then(|t| t.as_str())
-                .and_then(thing_of)
-            {
-                things.push(t);
-            }
-        }
-        units.sort_by_key(|u| order.get(u).copied().unwrap_or((u32::MAX, usize::MAX)));
-        things.sort();
-        things.dedup();
-        let (backup, bytes) = points
-            .get(&op)
-            .copied()
-            .unwrap_or((BackupState::Missing, 0));
-        let last_seq = records.iter().map(|r| r.seq).max().unwrap_or(0);
-        out.push((
-            last_seq,
-            HistoryEntry {
-                id: op.to_string(),
-                version_id: version.id.0.clone(),
-                when: begin.ts.clone(),
-                kind,
-                account_ids: units
-                    .iter()
-                    .map(|u| u.to_string_lossy().into_owned())
-                    .collect(),
-                things,
-                new_main: (kind == HistoryKind::ChangeMain)
-                    .then(|| {
-                        begin
-                            .data
-                            .get(conventions::MAIN)
-                            .and_then(|m| m.as_str())
-                            .map(str::to_string)
-                    })
-                    .flatten(),
-                undid: None,
-                undone_by: None,
-                // Bringing back needs the engine (phase 2).
-                undoable: false,
-                backup,
-                restore_point_bytes: bytes,
-                saved_to: None,
-            },
-        ));
     }
-    out.sort_by_key(|e| std::cmp::Reverse(e.0));
-    out.into_iter().map(|(_, e)| e).collect()
+    let mut out = Vec::new();
+    for e in &h.entries {
+        if e.state != EntryState::Done {
+            continue;
+        }
+        let Some(kind) = e.kind.and_then(kind_of) else {
+            continue;
+        };
+        let f = facts.get(&e.op);
+        let mut accounts = e.accounts.clone();
+        accounts.sort_by_key(|a| order.get(a).copied().unwrap_or(usize::MAX));
+        accounts.dedup();
+        let undone = undone_by.get(&e.op).map(|o| o.to_string());
+        out.push(HistoryEntry {
+            id: e.op.to_string(),
+            version_id: input.id.0.clone(),
+            when: e.when.clone(),
+            kind,
+            account_ids: accounts.into_iter().map(|a| a.0).collect(),
+            things: f.map(|f| f.things.clone()).unwrap_or_default(),
+            new_main: if kind == HistoryKind::ChangeMain {
+                f.and_then(|f| f.main.clone())
+            } else {
+                None
+            },
+            undid: f.and_then(|f| f.from).map(|o| o.to_string()),
+            undoable: can_undo && e.undoable && undone.is_none(),
+            undone_by: undone,
+            backup: match e.backup {
+                EBackup::None | EBackup::Ok => BackupState::Ok,
+                EBackup::Missing => BackupState::Missing,
+                EBackup::Partial { have, total } => BackupState::Partial { have, total },
+                #[allow(unreachable_patterns)]
+                _ => BackupState::Missing,
+            },
+            restore_point_bytes: e.restore_point_bytes,
+            saved_to: None,
+        });
+    }
+    (out, h.older_backups.len() as u32)
 }
 
-/// The restore point folder of a history entry, if one exists.
+/// The restore point folder of a history entry, if it has one on disk.
 pub fn restore_point_path(
-    fs: &dyn Fs,
-    version: &Version,
+    platform: &Platform,
+    input: &VersionInput,
     history_id: &str,
-) -> Option<std::path::PathBuf> {
+) -> Option<PathBuf> {
     let op = OpId::parse(history_id)?;
-    let store = Store::new(&version.path);
-    for id in store.list(fs).ok()? {
-        match store.check(fs, &id) {
-            Ok(Check::Complete(m)) if m.op == op => return Some(store.root().join(id.as_str())),
-            Ok(Check::Partial { manifest, .. }) if manifest.op == op => {
-                return Some(store.root().join(id.as_str()));
-            }
-            _ => {}
-        }
-    }
-    None
+    let h = linkstone_engine::history(platform, input).ok()?;
+    let e = h.entries.iter().find(|e| e.op == op)?;
+    let store = Store::new(&input.folder);
+    e.restore_points
+        .iter()
+        .map(|id| store.root().join(id.as_str()))
+        .find(|p| {
+            platform
+                .fs
+                .file_info(p)
+                .is_ok_and(|i| i.is_dir && !i.is_link)
+        })
 }

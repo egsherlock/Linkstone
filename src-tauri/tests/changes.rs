@@ -1,0 +1,1054 @@
+//! End to end through the command handlers, with the `changes` feature, on fake installs
+//! built by `linkstone-testkit` in temp folders: every request kind, waiting for the game,
+//! cancelling, stale plans, a crash and the recovery at the next start, `busy`, read-only
+//! files and a look-only version. After every step both the disk (nothing lost, the main
+//! untouched) and what `version_detail` then reports are checked.
+//!
+//! Windows only: the fixtures make real junctions.
+#![cfg(all(feature = "changes", windows))]
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use linkstone_app::core::{AppCore, CoreConfig};
+use linkstone_app::wire::{
+    ApplyResult, BuildPlanRequest, ErrorCode, LinkSet, Plan, PlanKind, ProgressEvent, Winner,
+};
+use linkstone_core::platform::{
+    LinkOps, Native, Node, Platform, PlatformError, ProcessProbe, RunningProcess,
+};
+use linkstone_scan::checks::{FixedSession, Session};
+use linkstone_testkit::{
+    FakeInstall, Fault, FaultyPlatform, Snapshot, Version, assert_nothing_lost, assert_same,
+    catch_crash, ops,
+};
+use serde_json::{Value, json};
+
+const LOGIN: &str = "123456789";
+
+fn acc(n: u32) -> String {
+    format!("{LOGIN}#{n}")
+}
+
+// ---------------------------------------------------------------------------------------
+// The game, as the process list shows it
+
+/// Reports the version's `Wow.exe` as running while `running` is set.
+struct Game {
+    running: AtomicBool,
+    exe: PathBuf,
+}
+
+impl ProcessProbe for Game {
+    fn running_processes(&self) -> Result<Vec<RunningProcess>, PlatformError> {
+        Ok(if self.running.load(Ordering::SeqCst) {
+            vec![RunningProcess {
+                name: "Wow.exe".into(),
+                exe: Some(self.exe.clone()),
+            }]
+        } else {
+            Vec::new()
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Fixture
+
+struct Fx {
+    install: FakeInstall,
+    v: Version,
+    app_dir: tempfile::TempDir,
+    game: Arc<Game>,
+    faulty: Option<Arc<FaultyPlatform>>,
+}
+
+impl Fx {
+    fn new(setup: impl FnOnce(&Version)) -> Fx {
+        Self::build(setup, false)
+    }
+
+    fn build(setup: impl FnOnce(&Version), faulty: bool) -> Fx {
+        let install = FakeInstall::new();
+        std::fs::write(
+            install.root().join(".build.info"),
+            "Branch!STRING:0|Active!DEC:1|Build Key!HEX:16|CDN Key!HEX:16|Version!STRING:0|Product!STRING:0\neu|1|0123|4567|12.1.7.71319|wow\n",
+        )
+        .unwrap();
+        let v = install.version("_retail_", "wow", "Wow.exe");
+        setup(&v);
+        let game = Arc::new(Game {
+            running: AtomicBool::new(false),
+            exe: v.path().join("Wow.exe"),
+        });
+        let faulty = faulty.then(|| {
+            let f = Arc::new(FaultyPlatform::native());
+            f.count_only(ops::MUTATING);
+            f
+        });
+        Fx {
+            install,
+            v,
+            app_dir: tempfile::tempdir().unwrap(),
+            game,
+            faulty,
+        }
+    }
+
+    /// Retail: WoW1 (the main to be, with characters and its own keybinds), WoW2, WoW3.
+    fn retail() -> Fx {
+        Fx::new(|v| {
+            let one = v.add_account(acc(1));
+            one.add_character("Silvermoon", "Thunderhoof");
+            one.add_character("Kazzak", "Mistweave");
+            let two = v.add_account(acc(2));
+            two.add_character("Silvermoon", "Embervale");
+            v.add_account(acc(3));
+        })
+    }
+
+    fn platform(&self) -> Platform {
+        let mut p = match &self.faulty {
+            Some(f) => {
+                let mut p = f.platform();
+                p.clock = Arc::new(linkstone_core::platform::SystemClock);
+                p
+            }
+            None => Platform::native(self.game.clone()),
+        };
+        p.processes = self.game.clone();
+        p
+    }
+
+    /// A fresh start of the app: recovery runs first, as the interface does.
+    fn start(&self) -> AppCore {
+        let core = AppCore::new(CoreConfig {
+            app_dir: self.app_dir.path().join("io.example.linkstone"),
+            product_dbs: Vec::new(),
+            platform: self.platform(),
+            session: Arc::new(FixedSession(Session::normal())),
+            sync_roots: Vec::new(),
+            user_profile: None,
+            app_version: "0.1.0-test".into(),
+            webview_version: None,
+            run_from_zip: false,
+            game_wait: Duration::from_millis(5),
+        });
+        let _ = core.add_picked_folder(self.install.root());
+        let _ = core.recover_pending();
+        core
+    }
+
+    fn id(&self, core: &AppCore) -> String {
+        core.scan(false).versions[0].id.0.clone()
+    }
+
+    /// The install, without Linkstone's own journal and lock (appended to and held as
+    /// they should be: they are not game content).
+    fn snap(&self) -> Snapshot {
+        let mut s = Snapshot::take(self.install.root());
+        s.entries.retain(|p, _| {
+            let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            !(p.components().any(|c| c.as_os_str() == "Linkstone")
+                && (name == "journal.jsonl" || name == "lock"))
+        });
+        s
+    }
+
+    fn account_dir(&self, n: u32) -> PathBuf {
+        self.v.accounts_dir().join(acc(n))
+    }
+
+    fn p(&self, n: u32) -> PathBuf {
+        self.account_dir(n).join("SavedVariables")
+    }
+
+    fn main_snap(&self, n: u32) -> Snapshot {
+        Snapshot::take(&self.account_dir(n))
+    }
+
+    /// P of account `n` is a link that resolves to account `m`'s P.
+    fn linked_to(&self, n: u32, m: u32) -> bool {
+        let native = Native::default();
+        matches!(native.inspect(&self.p(n)), Ok(Node::DirLink(_)))
+            && std::fs::canonicalize(self.p(n)).ok() == std::fs::canonicalize(self.p(m)).ok()
+    }
+
+    fn is_real(&self, n: u32) -> bool {
+        matches!(
+            Native::default().inspect(&self.p(n)),
+            Ok(Node::Directory { .. })
+        )
+    }
+
+    /// Removes the link at account `n`'s P through its own handle and leaves an empty
+    /// folder, as a game update does.
+    fn game_update_empties(&self, n: u32) {
+        let native = Native::default();
+        let p = self.p(n);
+        let Node::DirLink(l) = native.inspect(&p).unwrap() else {
+            panic!("not a link")
+        };
+        native.remove_dir_link(&p, &l.stored_target).unwrap();
+        linkstone_testkit::tree::mkdir(self.install.guard(), &p);
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Reading results
+
+fn to_json<T: serde::Serialize>(v: &T) -> Value {
+    serde_json::to_value(v).unwrap()
+}
+
+fn detail(core: &AppCore, id: &str) -> Value {
+    to_json(&core.version_detail(id).unwrap())
+}
+
+/// The interface's status rule (src/logic/status.ts), by licence name.
+fn statuses(d: &Value) -> Vec<(String, &'static str)> {
+    let look_only = d["card"]["kind"] == "lookOnly";
+    let has_main = !d["main"].is_null();
+    d["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| {
+            let c = |k: &str| a["conditions"].as_array().unwrap().contains(&json!(k));
+            let new = a["isNew"] == true;
+            let s = if look_only {
+                "notChecked"
+            } else if a["isMain"] == true {
+                "main"
+            } else if !has_main {
+                "notLinked"
+            } else if c("broken") {
+                "needsFixing"
+            } else if a["include"] == false || c("notLinked") {
+                if new { "newNotLinked" } else { "notLinked" }
+            } else if c("changed") {
+                "needsUpdate"
+            } else {
+                "linked"
+            };
+            (a["licenceName"].as_str().unwrap().to_string(), s)
+        })
+        .collect()
+}
+
+fn st(d: &Value) -> Vec<&'static str> {
+    statuses(d).into_iter().map(|(_, s)| s).collect()
+}
+
+fn row(d: &Value, n: u32) -> &Value {
+    d["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] == json!(acc(n)))
+        .unwrap()
+}
+
+fn link_req(id: &str, include: &[u32], main: Option<u32>) -> BuildPlanRequest {
+    BuildPlanRequest {
+        version_id: id.to_string(),
+        kind: PlanKind::Link,
+        include: include.iter().map(|n| acc(*n)).collect(),
+        link: LinkSet::default(),
+        main: main.map(acc),
+        new_main: None,
+        winner: None,
+        skip_read_only: None,
+        take_over: None,
+    }
+}
+
+fn req(id: &str, kind: PlanKind) -> BuildPlanRequest {
+    BuildPlanRequest {
+        kind,
+        ..link_req(id, &[], None)
+    }
+}
+
+/// Collects progress events.
+#[derive(Default)]
+struct Events(Mutex<Vec<ProgressEvent>>);
+
+impl Events {
+    fn push(&self, e: ProgressEvent) {
+        self.0.lock().unwrap().push(e);
+    }
+    fn kinds(&self) -> Vec<String> {
+        self.0
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|e| to_json(e)["kind"].as_str().unwrap().to_string())
+            .collect()
+    }
+    fn has(&self, kind: &str) -> bool {
+        self.kinds().iter().any(|k| k == kind)
+    }
+}
+
+fn apply(core: &AppCore, plan: &Plan) -> ApplyResult {
+    let events = Events::default();
+    let r = core.apply_plan(&plan.plan_id, &|e| events.push(e)).unwrap();
+    // Every event is in the contract's shape.
+    for e in events.0.lock().unwrap().iter() {
+        let v = to_json(e);
+        let k = v["kind"].as_str().unwrap();
+        assert!(
+            [
+                "started",
+                "accountStep",
+                "accountDone",
+                "accountFailed",
+                "blockedByGame",
+                "blockedByBattleNet",
+                "unblocked",
+                "finished"
+            ]
+            .contains(&k),
+            "{v}"
+        );
+    }
+    r
+}
+
+/// Plan and run, expecting success for `n` accounts.
+fn run(core: &AppCore, r: BuildPlanRequest, n: u32) -> ApplyResult {
+    let plan = core.build_plan(r).unwrap();
+    assert!(plan.blockers.is_empty(), "{plan:?}");
+    let res = apply(core, &plan);
+    assert!(res.refused.is_none(), "{res:?}");
+    assert_eq!(res.done, n, "{res:?}");
+    assert!(res.failed.is_empty(), "{res:?}");
+    res
+}
+
+fn first_run(fx: &Fx, core: &AppCore, id: &str) -> ApplyResult {
+    let p = to_json(&core.propose_main(id).unwrap());
+    assert_eq!(p["accountId"], json!(acc(1)));
+    let _ = fx;
+    run(core, link_req(id, &[2, 3], Some(1)), 2)
+}
+
+// ---------------------------------------------------------------------------------------
+// Scenarios
+
+#[test]
+fn first_run_then_bring_back() {
+    let fx = Fx::retail();
+    let core = fx.start();
+    let id = fx.id(&core);
+    let before = fx.snap();
+    let main_before = fx.main_snap(1);
+    let two_before = Snapshot::take(&fx.account_dir(2));
+    assert_eq!(st(&detail(&core, &id)), ["notLinked"; 3]);
+
+    let plan = core.build_plan(link_req(&id, &[2, 3], Some(1))).unwrap();
+    assert_eq!(plan.link_count, 2);
+    assert_eq!(plan.accounts.len(), 2);
+    let two = to_json(&plan.accounts[0]);
+    assert_eq!(two["accountId"], json!(acc(2)));
+    assert!(
+        two["loses"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("addonSettings")),
+        "{two}"
+    );
+    assert!(
+        two["loses"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("keybinds")),
+        "{two}"
+    );
+    // Planning changes nothing.
+    assert_same(&before, &fx.snap());
+
+    let events = Events::default();
+    let r = core.apply_plan(&plan.plan_id, &|e| events.push(e)).unwrap();
+    assert_eq!(r.done, 2, "{r:?}");
+    let k = events.kinds();
+    assert_eq!(k.first().map(String::as_str), Some("started"));
+    assert_eq!(k.last().map(String::as_str), Some("finished"));
+    assert_eq!(k.iter().filter(|x| *x == "accountDone").count(), 2);
+    assert!(fx.linked_to(2, 1) && fx.linked_to(3, 1));
+    assert_same(&main_before, &fx.main_snap(1));
+    assert_nothing_lost(&before, &fx.snap());
+
+    let d = detail(&core, &id);
+    assert_eq!(st(&d), ["main", "linked", "linked"], "{d}");
+    assert_eq!(d["card"]["kind"], json!("linked"), "{d}");
+    assert_eq!(d["main"], json!(acc(1)));
+    assert_eq!(d["version"]["firstRunState"], json!("linked"));
+    let h = to_json(&core.history(Some(&id)).unwrap());
+    let entries = h["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 1, "{h}");
+    assert_eq!(entries[0]["kind"], json!("link"));
+    assert_eq!(entries[0]["undoable"], json!(true));
+    assert_eq!(entries[0]["accountIds"], json!([acc(2), acc(3)]));
+    assert_eq!(entries[0]["backup"], json!({"kind": "ok"}));
+    let things = entries[0]["things"].as_array().unwrap();
+    assert!(
+        things.contains(&json!("addonSettings")) && things.contains(&json!("keybinds")),
+        "{h}"
+    );
+    assert_eq!(
+        Some(r.history_id.clone().unwrap()),
+        entries[0]["id"].as_str().map(str::to_string)
+    );
+    assert!(
+        core.restore_point_folder(r.history_id.as_deref().unwrap())
+            .unwrap()
+            .is_dir()
+    );
+
+    // Bring back.
+    let hid = r.history_id.unwrap();
+    let pv = to_json(&core.preview_undo(&hid).unwrap());
+    assert_eq!(pv["comesBack"], json!([acc(2), acc(3)]), "{pv}");
+    assert_eq!(pv["perAccountNow"][0]["now"], json!("linkedToMain"));
+    assert_eq!(pv["alsoUndoesNewer"], json!(false));
+    let mid = fx.snap();
+    let u = core.undo(&hid, false, &|_| {}).unwrap();
+    assert_eq!(u.done, 2, "{u:?}");
+    assert!(fx.is_real(2) && fx.is_real(3));
+    assert_nothing_lost(&mid, &fx.snap());
+    assert_same(&main_before, &fx.main_snap(1));
+    // WoW2's own settings and keybinds are back exactly.
+    assert_same(&two_before, &Snapshot::take(&fx.account_dir(2)));
+    let d = detail(&core, &id);
+    assert_eq!(st(&d), ["main", "notLinked", "notLinked"], "{d}");
+    let h = to_json(&core.history(Some(&id)).unwrap());
+    let e = h["entries"].as_array().unwrap();
+    assert_eq!(e.len(), 2, "{h}");
+    assert_eq!(e[0]["kind"], json!("bringBack"));
+    assert_eq!(e[0]["undid"], json!(hid));
+    assert_eq!(e[1]["undoneBy"], e[0]["id"]);
+    assert_eq!(e[1]["undoable"], json!(false));
+}
+
+#[test]
+fn a_game_update_that_left_an_empty_folder_is_fixed() {
+    let fx = Fx::retail();
+    let core = fx.start();
+    let id = fx.id(&core);
+    first_run(&fx, &core, &id);
+    fx.game_update_empties(2);
+    let _ = core.scan(true);
+    let d = detail(&core, &id);
+    assert_eq!(st(&d), ["main", "needsFixing", "linked"], "{d}");
+    assert_eq!(row(&d, 2)["reason"], json!("gameUpdateUnlinked"));
+    assert_eq!(d["card"]["kind"], json!("patchUnlinked"), "{d}");
+    let before = fx.snap();
+    let main_before = fx.main_snap(1);
+    let plan = core.build_plan(req(&id, PlanKind::Repair)).unwrap();
+    assert_eq!(plan.accounts.len(), 1, "{plan:?}");
+    assert_eq!(plan.accounts[0].account_id, acc(2));
+    let r = apply(&core, &plan);
+    assert_eq!(r.done, 1, "{r:?}");
+    assert!(fx.linked_to(2, 1));
+    assert_nothing_lost(&before, &fx.snap());
+    assert_same(&main_before, &fx.main_snap(1));
+    let d = detail(&core, &id);
+    assert_eq!(st(&d), ["main", "linked", "linked"], "{d}");
+    assert_eq!(d["card"]["kind"], json!("linked"));
+}
+
+#[test]
+fn the_mains_keybinds_changed_and_are_updated() {
+    let fx = Fx::retail();
+    let core = fx.start();
+    let id = fx.id(&core);
+    first_run(&fx, &core, &id);
+    let binds = fx.account_dir(1).join("bindings-cache.wtf");
+    // The game rewrites the file with the same bytes at logout: not a change.
+    let same = std::fs::read(&binds).unwrap();
+    std::fs::write(&binds, &same).unwrap();
+    assert_eq!(st(&detail(&core, &id)), ["main", "linked", "linked"]);
+    // A real change.
+    std::fs::write(&binds, b"bind 1 NEW\n").unwrap();
+    let d = detail(&core, &id);
+    assert_eq!(st(&d), ["main", "needsUpdate", "needsUpdate"], "{d}");
+    assert_eq!(d["card"]["kind"], json!("mainChanged"));
+    assert_eq!(d["card"]["things"], json!(["keybinds"]));
+    let before = fx.snap();
+    let main_before = fx.main_snap(1);
+    let r = run(&core, req(&id, PlanKind::Update), 2);
+    assert!(r.history_id.is_some());
+    assert_eq!(
+        std::fs::read(fx.account_dir(2).join("bindings-cache.wtf")).unwrap(),
+        b"bind 1 NEW\n"
+    );
+    assert_nothing_lost(&before, &fx.snap());
+    assert_same(&main_before, &fx.main_snap(1));
+    let d = detail(&core, &id);
+    assert_eq!(st(&d), ["main", "linked", "linked"], "{d}");
+    assert_eq!(d["card"]["kind"], json!("linked"));
+}
+
+#[test]
+fn a_new_licence_appears_and_is_linked() {
+    let fx = Fx::retail();
+    let core = fx.start();
+    let id = fx.id(&core);
+    first_run(&fx, &core, &id);
+    let four = fx.v.add_account(acc(4));
+    four.add_character("Silvermoon", "Newcomer");
+    let _ = core.scan(true);
+    let d = detail(&core, &id);
+    assert_eq!(st(&d), ["main", "linked", "linked", "newNotLinked"], "{d}");
+    assert_eq!(
+        d["card"],
+        json!({"kind": "newAccount", "accountId": acc(4)})
+    );
+    let before = fx.snap();
+    run(&core, link_req(&id, &[2, 3, 4], None), 1);
+    assert!(fx.linked_to(4, 1));
+    assert_nothing_lost(&before, &fx.snap());
+    let d = detail(&core, &id);
+    assert_eq!(st(&d), ["main", "linked", "linked", "linked"], "{d}");
+    assert_eq!(d["card"]["kind"], json!("linked"));
+}
+
+#[test]
+fn change_main_when_everyone_is_linked() {
+    let fx = Fx::retail();
+    let core = fx.start();
+    let id = fx.id(&core);
+    first_run(&fx, &core, &id);
+    let before = fx.snap();
+    let mut r = req(&id, PlanKind::ChangeMain);
+    r.new_main = Some(acc(2));
+    r.winner = Some(Winner::Current);
+    let plan = core.build_plan(r).unwrap();
+    assert_eq!(plan.new_main.as_deref(), Some(acc(2).as_str()));
+    assert!(plan.questions.is_empty(), "{plan:?}");
+    let res = apply(&core, &plan);
+    assert!(res.refused.is_none() && res.failed.is_empty(), "{res:?}");
+    assert_nothing_lost(&before, &fx.snap());
+    assert!(fx.is_real(2) && fx.linked_to(1, 2) && fx.linked_to(3, 2));
+    let d = detail(&core, &id);
+    assert_eq!(d["main"], json!(acc(2)));
+    assert_eq!(st(&d), ["linked", "main", "linked"], "{d}");
+    assert_eq!(d["card"]["kind"], json!("linked"), "{d}");
+    let h = to_json(&core.history(Some(&id)).unwrap());
+    assert_eq!(h["entries"][0]["kind"], json!("changeMain"));
+    assert_eq!(h["entries"][0]["newMain"], json!(acc(2)));
+}
+
+fn change_main_to_an_unlinked_account(winner: Winner) -> (Fx, AppCore, String) {
+    let fx = Fx::retail();
+    let core = fx.start();
+    let id = fx.id(&core);
+    // WoW3 stays out, with its own addon settings.
+    run(&core, link_req(&id, &[2], Some(1)), 1);
+    let mut r = req(&id, PlanKind::ChangeMain);
+    r.new_main = Some(acc(3));
+    let asked = core.build_plan(r.clone()).unwrap();
+    assert!(
+        to_json(&asked.questions)
+            .to_string()
+            .contains("whichSettingsWin"),
+        "{asked:?}"
+    );
+    let before = fx.snap();
+    r.winner = Some(winner);
+    let plan = core.build_plan(r).unwrap();
+    assert!(plan.questions.is_empty(), "{plan:?}");
+    let res = apply(&core, &plan);
+    assert!(res.refused.is_none() && res.failed.is_empty(), "{res:?}");
+    assert_nothing_lost(&before, &fx.snap());
+    assert!(fx.is_real(3) && fx.linked_to(1, 3) && fx.linked_to(2, 3));
+    let d = detail(&core, &id);
+    assert_eq!(d["main"], json!(acc(3)));
+    // WoW2's keybinds were copied from WoW1; the new main has its own, so WoW2 needs
+    // an update (a main change copies nothing, MC-06). WoW1 never had a copy.
+    assert_eq!(st(&d), ["linked", "needsUpdate", "main"], "{d}");
+    assert_eq!(d["card"]["kind"], json!("mainChanged"), "{d}");
+    run(&core, req(&id, PlanKind::Update), 2);
+    assert_eq!(
+        std::fs::read(fx.account_dir(2).join("bindings-cache.wtf")).unwrap(),
+        std::fs::read(fx.account_dir(3).join("bindings-cache.wtf")).unwrap()
+    );
+    let d = detail(&core, &id);
+    assert_eq!(st(&d), ["linked", "linked", "main"], "{d}");
+    assert_eq!(d["card"]["kind"], json!("linked"), "{d}");
+    (fx, core, id)
+}
+
+#[test]
+fn change_main_keeping_the_settings_everyone_uses() {
+    let (fx, _core, _id) = change_main_to_an_unlinked_account(Winner::Current);
+    // Everyone now uses what WoW1 had: the shared settings moved under WoW3.
+    let lua = std::fs::read_to_string(fx.p(3).join("WeakAuras.lua")).unwrap();
+    assert!(lua.contains(&acc(1)), "{lua}");
+}
+
+#[test]
+fn change_main_to_the_new_mains_own_settings() {
+    let (fx, _core, _id) = change_main_to_an_unlinked_account(Winner::NewMainsOwn);
+    let lua = std::fs::read_to_string(fx.p(3).join("WeakAuras.lua")).unwrap();
+    assert!(lua.contains(&acc(3)), "{lua}");
+}
+
+#[test]
+fn unlink_all_then_link_again() {
+    let fx = Fx::retail();
+    let core = fx.start();
+    let id = fx.id(&core);
+    first_run(&fx, &core, &id);
+    let before = fx.snap();
+    let main_before = fx.main_snap(1);
+    run(&core, req(&id, PlanKind::UnlinkAll), 2);
+    assert!(fx.is_real(2) && fx.is_real(3));
+    assert_nothing_lost(&before, &fx.snap());
+    assert_same(&main_before, &fx.main_snap(1));
+    let d = detail(&core, &id);
+    assert_eq!(st(&d), ["main", "notLinked", "notLinked"], "{d}");
+    assert_eq!(d["card"]["kind"], json!("notLinked"), "{d}");
+    let before = fx.snap();
+    run(&core, link_req(&id, &[2, 3], None), 2);
+    assert!(fx.linked_to(2, 1) && fx.linked_to(3, 1));
+    assert_nothing_lost(&before, &fx.snap());
+    assert_eq!(st(&detail(&core, &id)), ["main", "linked", "linked"]);
+}
+
+#[test]
+fn take_over_an_account_another_tool_pointed_elsewhere() {
+    let mut outside = PathBuf::new();
+    let fx = Fx::new(|v| {
+        let one = v.add_account(acc(1));
+        one.add_character("Silvermoon", "Thunderhoof");
+        let (two, store) = v.outside_shared_account(acc(2));
+        two.add_character("Silvermoon", "Embervale");
+        outside = store;
+    });
+    let outside_before = Snapshot::take(&outside);
+    let core = fx.start();
+    let id = fx.id(&core);
+    core.set_main(&id, &acc(1), false).unwrap();
+    let d = detail(&core, &id);
+    assert_eq!(d["card"]["question"], json!("outsideFolder"), "{d}");
+    let before = fx.snap();
+    let mut r = link_req(&id, &[2], None);
+    r.take_over = Some(vec![acc(2)]);
+    let plan = core.build_plan(r).unwrap();
+    assert!(
+        to_json(&plan.accounts[0])["notes"]
+            .to_string()
+            .contains("takesOverOtherTool"),
+        "{plan:?}"
+    );
+    let res = apply(&core, &plan);
+    assert_eq!(res.done, 1, "{res:?}");
+    assert!(fx.linked_to(2, 1));
+    assert_nothing_lost(&before, &fx.snap());
+    // The other tool's folder outside the game is never touched.
+    assert_same(&outside_before, &Snapshot::take(&outside));
+    let d = detail(&core, &id);
+    assert_eq!(st(&d), ["main", "linked"], "{d}");
+    assert_eq!(d["card"]["kind"], json!("linked"));
+}
+
+#[test]
+fn a_setup_another_tool_linked_correctly() {
+    let fx = Fx::new(|v| {
+        let one = v.add_account(acc(1));
+        one.add_character("Silvermoon", "Thunderhoof");
+        let two = v.shared_account(acc(2), &one);
+        two.add_character("Silvermoon", "Embervale");
+    });
+    let core = fx.start();
+    let id = fx.id(&core);
+    let d = detail(&core, &id);
+    assert_eq!(d["showFoundLinkedNote"], json!(true), "{d}");
+    assert_eq!(st(&d), ["main", "linked"], "{d}");
+    // Nothing to do for addon settings: already linked, nothing replaced.
+    let before = fx.snap();
+    let only_addons = BuildPlanRequest {
+        link: LinkSet {
+            keybinds: false,
+            macros: false,
+            hud_layout: false,
+            ..LinkSet::default()
+        },
+        ..link_req(&id, &[2], None)
+    };
+    let plan = core.build_plan(only_addons).unwrap();
+    assert!(plan.accounts[0].already_linked, "{plan:?}");
+    assert!(plan.accounts[0].loses.is_empty(), "{plan:?}");
+    let r = apply(&core, &plan);
+    assert!(r.refused.is_none(), "{r:?}");
+    let accounts = Snapshot::take(&fx.v.accounts_dir());
+    assert_same(
+        &before.subtree(fx.v.accounts_dir().strip_prefix(fx.install.root()).unwrap()),
+        &accounts,
+    );
+    assert_eq!(st(&detail(&core, &id)), ["main", "linked"]);
+    // An update of the copies works.
+    run(&core, req(&id, PlanKind::Update), 1);
+    assert_eq!(
+        std::fs::read(fx.account_dir(2).join("bindings-cache.wtf")).unwrap(),
+        std::fs::read(fx.account_dir(1).join("bindings-cache.wtf")).unwrap()
+    );
+    let d = detail(&core, &id);
+    assert_eq!(st(&d), ["main", "linked"], "{d}");
+    assert_eq!(d["card"]["kind"], json!("linked"));
+}
+
+/// Waits until `cond` or a few seconds pass.
+fn eventually(cond: impl Fn() -> bool) -> bool {
+    let until = Instant::now() + Duration::from_secs(20);
+    while Instant::now() < until {
+        if cond() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    false
+}
+
+#[test]
+fn the_game_open_at_start_blocks_then_the_run_waits_and_resumes() {
+    let fx = Fx::retail();
+    let core = fx.start();
+    let id = fx.id(&core);
+    fx.game.running.store(true, Ordering::SeqCst);
+    assert_eq!(
+        to_json(&core.blockers(&id).unwrap()),
+        json!([{"kind": "gameRunning"}])
+    );
+    let plan = core.build_plan(link_req(&id, &[2, 3], Some(1))).unwrap();
+    assert_eq!(to_json(&plan.blockers), json!([{"kind": "gameRunning"}]));
+    let events = Events::default();
+    let before = fx.snap();
+    std::thread::scope(|s| {
+        let h = s.spawn(|| core.apply_plan(&plan.plan_id, &|e| events.push(e)).unwrap());
+        assert!(eventually(|| events.has("blockedByGame")));
+        // Nothing changes while it waits.
+        assert_same(&before, &fx.snap());
+        // A second change meanwhile is refused as busy.
+        let other = core.build_plan(req(&id, PlanKind::Repair));
+        if let Ok(other) = other {
+            let r = core.apply_plan(&other.plan_id, &|_| {}).unwrap();
+            assert_eq!(r.refused.map(|e| e.code), Some(ErrorCode::Busy));
+        }
+        fx.game.running.store(false, Ordering::SeqCst);
+        let r = h.join().unwrap();
+        assert_eq!(r.done, 2, "{r:?}");
+    });
+    assert!(events.has("unblocked"));
+    assert_eq!(st(&detail(&core, &id)), ["main", "linked", "linked"]);
+}
+
+#[test]
+fn cancel_while_waiting_changes_nothing() {
+    let fx = Fx::retail();
+    let core = fx.start();
+    let id = fx.id(&core);
+    fx.game.running.store(true, Ordering::SeqCst);
+    let plan = core.build_plan(link_req(&id, &[2, 3], Some(1))).unwrap();
+    let events = Events::default();
+    let before = fx.snap();
+    std::thread::scope(|s| {
+        let h = s.spawn(|| core.apply_plan(&plan.plan_id, &|e| events.push(e)).unwrap());
+        assert!(eventually(|| events.has("blockedByGame")));
+        core.cancel_waiting(&plan.plan_id).unwrap();
+        let r = h.join().unwrap();
+        assert_eq!(r.cancelled, Some(true), "{r:?}");
+        assert_eq!(r.done, 0);
+    });
+    fx.game.running.store(false, Ordering::SeqCst);
+    assert_same(&before, &fx.snap());
+    let d = detail(&core, &id);
+    assert_eq!(
+        d["main"],
+        Value::Null,
+        "the main is saved only by a run that changed something"
+    );
+}
+
+#[test]
+fn the_game_opening_mid_run_puts_that_account_back() {
+    let fx = Fx::retail();
+    let core = fx.start();
+    let id = fx.id(&core);
+    let plan = core.build_plan(link_req(&id, &[2, 3], Some(1))).unwrap();
+    let before = fx.snap();
+    let fired = AtomicBool::new(false);
+    let events = Events::default();
+    let r = core
+        .apply_plan(&plan.plan_id, &|e| {
+            let v = to_json(&e);
+            // The game starts while WoW2 is being linked, and closes again as soon as the
+            // run starts waiting for it.
+            if v["kind"] == "accountStep"
+                && v["accountId"] == json!(acc(2))
+                && v["step"] == "linking"
+                && !fired.swap(true, Ordering::SeqCst)
+            {
+                fx.game.running.store(true, Ordering::SeqCst);
+            }
+            if v["kind"] == "blockedByGame" {
+                fx.game.running.store(false, Ordering::SeqCst);
+            }
+            events.push(e);
+        })
+        .unwrap();
+    assert_eq!(r.done, 1, "{r:?}");
+    assert_eq!(r.failed.len(), 1, "{r:?}");
+    assert_eq!(r.failed[0].account_id, acc(2));
+    assert_eq!(r.failed[0].error.code, ErrorCode::GameRunning);
+    assert!(fx.is_real(2) && fx.linked_to(3, 1));
+    assert_nothing_lost(&before, &fx.snap());
+    let d = detail(&core, &id);
+    assert_eq!(st(&d), ["main", "notLinked", "linked"], "{d}");
+    assert_eq!(d["card"], json!({"kind": "notLinked", "count": 1}), "{d}");
+}
+
+#[test]
+fn a_stale_plan_is_refused_and_rebuilt() {
+    let fx = Fx::retail();
+    let core = fx.start();
+    let id = fx.id(&core);
+    let plan = core.build_plan(link_req(&id, &[2, 3], Some(1))).unwrap();
+    // WoW2 is played after the review: its addon settings change.
+    std::fs::write(fx.p(2).join("NewAddon.lua"), b"-- new\n").unwrap();
+    let before = fx.snap();
+    let r = apply(&core, &plan);
+    assert_eq!(
+        r.refused.as_ref().map(|e| e.code),
+        Some(ErrorCode::PlanChanged),
+        "{r:?}"
+    );
+    assert_eq!(r.done, 0);
+    // Refused before any account changed: nothing lost, every account as it was (the
+    // engine may have prepared its own empty `Linkstone` folders).
+    assert_nothing_lost(&before, &fx.snap());
+    assert!(fx.is_real(2) && fx.is_real(3));
+    // The same id now holds the rebuilt plan; reviewing again and applying works.
+    let again = apply(&core, &plan);
+    assert_eq!(again.done, 2, "{again:?}");
+    assert!(fx.linked_to(2, 1));
+    assert_nothing_lost(&before, &fx.snap());
+}
+
+#[test]
+fn a_crash_mid_run_is_finished_or_put_back_at_the_next_start() {
+    let fx = Fx::build(
+        |v| {
+            let one = v.add_account(acc(1));
+            one.add_character("Silvermoon", "Thunderhoof");
+            v.add_account(acc(2));
+            v.add_account(acc(3));
+        },
+        true,
+    );
+    let faulty = fx.faulty.clone().unwrap();
+    let core = fx.start();
+    let id = fx.id(&core);
+    let before = fx.snap();
+    let main_before = fx.main_snap(1);
+    let plan = core.build_plan(link_req(&id, &[2, 3], Some(1))).unwrap();
+    // Power cut at the second link being made.
+    faulty.inject_named(ops::CREATE_DIR_LINK, 2, Fault::Crash);
+    let crashed = catch_crash(|| core.apply_plan(&plan.plan_id, &|_| {}));
+    assert!(crashed.is_err(), "did not crash");
+    faulty.reset();
+    drop(core);
+
+    // The next start.
+    let core = fx.start();
+    let d = detail(&core, &id);
+    assert_ne!(d["card"]["kind"], json!("lookOnly"), "{d}");
+    assert!(fx.linked_to(2, 1), "the first account had finished");
+    assert!(fx.is_real(3) || fx.linked_to(3, 1));
+    assert_nothing_lost(&before, &fx.snap());
+    assert_same(&main_before, &fx.main_snap(1));
+    let s = st(&d);
+    assert_eq!(s[0], "main");
+    // Linking again completes the job.
+    let res = apply(
+        &core,
+        &core.build_plan(link_req(&id, &[2, 3], Some(1))).unwrap(),
+    );
+    assert!(res.refused.is_none() && res.failed.is_empty(), "{res:?}");
+    assert!(fx.linked_to(2, 1) && fx.linked_to(3, 1));
+    assert_eq!(st(&detail(&core, &id)), ["main", "linked", "linked"]);
+}
+
+#[test]
+fn recovery_reports_what_it_did() {
+    let fx = Fx::build(
+        |v| {
+            v.add_account(acc(1));
+            v.add_account(acc(2));
+        },
+        true,
+    );
+    let faulty = fx.faulty.clone().unwrap();
+    let core = fx.start();
+    let id = fx.id(&core);
+    let plan = core.build_plan(link_req(&id, &[2], Some(1))).unwrap();
+    // Crash right after the link is made at its temporary name: before it is in place,
+    // so recovery puts the account back.
+    faulty.inject_named(ops::CREATE_DIR_LINK, 1, Fault::CrashAfter);
+    assert!(catch_crash(|| core.apply_plan(&plan.plan_id, &|_| {})).is_err());
+    faulty.reset();
+    drop(core);
+    let core = AppCore::new(CoreConfig {
+        app_dir: fx.app_dir.path().join("io.example.linkstone"),
+        product_dbs: Vec::new(),
+        platform: fx.platform(),
+        session: Arc::new(FixedSession(Session::normal())),
+        sync_roots: Vec::new(),
+        user_profile: None,
+        app_version: "t".into(),
+        webview_version: None,
+        run_from_zip: false,
+        game_wait: Duration::from_millis(5),
+    });
+    let _ = core.add_picked_folder(fx.install.root());
+    // Before recovery, changes are refused.
+    assert!(core.build_plan(link_req(&id, &[2], Some(1))).is_err());
+    let d = detail(&core, &id);
+    assert_eq!(d["card"]["reason"], json!("waitingToTidy"), "{d}");
+    let rep = to_json(&core.recover_pending());
+    let mentioned =
+        rep["finished"].as_array().unwrap().len() + rep["rolledBack"].as_array().unwrap().len();
+    assert_eq!(mentioned, 1, "{rep}");
+    assert_eq!(rep["safeMode"], json!([]));
+    assert!(fx.is_real(2) || fx.linked_to(2, 1));
+}
+
+#[test]
+fn a_read_only_file_answered_both_ways() {
+    for replace in [false, true] {
+        let fx = Fx::retail();
+        let core = fx.start();
+        let id = fx.id(&core);
+        let target = fx.account_dir(2).join("bindings-cache.wtf");
+        linkstone_testkit::raw::set_read_only(&target, true).unwrap();
+        let asked = core.build_plan(link_req(&id, &[2, 3], Some(1))).unwrap();
+        assert_eq!(
+            to_json(&asked.questions),
+            json!([{"kind": "replaceReadOnly", "accountId": acc(2), "thing": "keybinds"}]),
+            "{asked:?}"
+        );
+        let mut r = link_req(&id, &[2, 3], Some(1));
+        r.skip_read_only = Some(if replace { vec![] } else { vec![acc(2)] });
+        let plan = core.build_plan(r).unwrap();
+        assert!(plan.questions.is_empty(), "{plan:?}");
+        let before = fx.snap();
+        let res = apply(&core, &plan);
+        assert_eq!(res.done, 2, "{res:?}");
+        assert_nothing_lost(&before, &fx.snap());
+        let now = std::fs::read(&target).unwrap();
+        let main = std::fs::read(fx.account_dir(1).join("bindings-cache.wtf")).unwrap();
+        assert_eq!(now == main, replace, "replace = {replace}");
+        let _ = linkstone_testkit::raw::set_read_only(&target, false);
+    }
+}
+
+#[test]
+fn a_look_only_version_refuses_changes() {
+    let fx = Fx::retail();
+    // A damaged line in the middle of the history (CR-03).
+    let dir = fx.v.path().join("Linkstone");
+    std::fs::create_dir_all(&dir).unwrap();
+    let good = linkstone_core::journal::encode_line(&linkstone_core::journal::Record {
+        v: 1,
+        seq: 3,
+        op: linkstone_core::model::OpId::new(),
+        unit: None,
+        step: "commit".into(),
+        phase: linkstone_core::journal::Phase::Done,
+        ts: "2026-12-01T10:00:00Z".into(),
+        data: json!({}),
+    })
+    .unwrap();
+    std::fs::write(dir.join("journal.jsonl"), format!("not json\n{good}\n")).unwrap();
+    let before = fx.snap();
+    let core = fx.start();
+    let id = fx.id(&core);
+    let d = detail(&core, &id);
+    assert_eq!(d["card"]["kind"], json!("lookOnly"), "{d}");
+    assert_eq!(d["card"]["reason"], json!("historyDamaged"), "{d}");
+    let rep = to_json(&core.recover_pending());
+    assert_eq!(rep["safeMode"], json!([id.clone()]), "{rep}");
+    match core.build_plan(link_req(&id, &[2, 3], Some(1))) {
+        Err(e) => assert_eq!(e.code, ErrorCode::Unknown, "{e:?}"),
+        Ok(p) => {
+            let r = apply(&core, &p);
+            assert!(r.refused.is_some(), "{r:?}");
+        }
+    }
+    assert_same(&before, &fx.snap());
+}
+
+#[test]
+fn the_look_only_flag_is_off_in_this_build() {
+    let fx = Fx::retail();
+    let core = fx.start();
+    assert_eq!(core.app_info().look_only, Some(false));
+}
+
+#[test]
+fn the_journals_main_wins_over_a_stale_preference() {
+    let fx = Fx::retail();
+    let core = fx.start();
+    let id = fx.id(&core);
+    first_run(&fx, &core, &id);
+    let mut r = req(&id, PlanKind::ChangeMain);
+    r.new_main = Some(acc(2));
+    r.winner = Some(Winner::Current);
+    let res = apply(&core, &core.build_plan(r).unwrap());
+    assert!(res.refused.is_none() && res.failed.is_empty(), "{res:?}");
+    let change = res.history_id.unwrap();
+    drop(core);
+
+    // The preferences' copy of the main goes back to the old one (lost, restored, edited).
+    let prefs = fx
+        .app_dir
+        .path()
+        .join("io.example.linkstone")
+        .join("preferences.json");
+    let mut p: Value = serde_json::from_slice(&std::fs::read(&prefs).unwrap()).unwrap();
+    assert_eq!(p["versions"][&id]["main"], json!(acc(2)));
+    p["versions"][&id]["main"] = json!(acc(1));
+    std::fs::write(&prefs, serde_json::to_vec_pretty(&p).unwrap()).unwrap();
+
+    let core = fx.start();
+    let d = detail(&core, &id);
+    assert_eq!(d["main"], json!(acc(2)), "{d}");
+    assert_eq!(st(&d), ["linked", "main", "linked"], "{d}");
+    let plan = core.build_plan(req(&id, PlanKind::Update)).unwrap();
+    assert!(
+        plan.accounts.iter().all(|a| a.account_id != acc(2)),
+        "{plan:?}"
+    );
+    // History and bring back agree about the main change, and the preview is built with
+    // the journal's main.
+    let h = to_json(&core.history(Some(&id)).unwrap());
+    let entry = h["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["id"] == json!(change))
+        .unwrap()
+        .clone();
+    match core.preview_undo(&change) {
+        Ok(pv) => assert_eq!(entry["undoable"], json!(true), "{pv:?} {entry}"),
+        Err(e) => assert_eq!(entry["undoable"], json!(false), "{e:?} {entry}"),
+    }
+    // The cache is corrected.
+    let p: Value = serde_json::from_slice(&std::fs::read(&prefs).unwrap()).unwrap();
+    assert_eq!(p["versions"][&id]["main"], json!(acc(2)));
+}

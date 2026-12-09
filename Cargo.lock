@@ -2101,6 +2101,7 @@ version = "0.1.0"
 dependencies = [
  "jiff 1.1.0",
  "linkstone-core",
+ "linkstone-engine",
  "linkstone-scan",
  "linkstone-testkit",
  "log",
@@ -2115,6 +2116,7 @@ dependencies = [
  "tauri-plugin-single-instance",
  "tempfile",
  "ts-rs",
+ "uuid",
  "windows-sys 0.101.0",
 ]
 
@@ -2156,6 +2158,7 @@ dependencies = [
  "insta",
  "jiff 1.1.0",
  "linkstone-core",
+ "linkstone-engine",
  "linkstone-testkit",
  "log",
  "proptest",

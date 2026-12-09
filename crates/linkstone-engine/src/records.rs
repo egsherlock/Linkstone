@@ -139,6 +139,7 @@ fn step_paths(step: &Step) -> Vec<&EncodedPath> {
         Step::MakeRestorePoint { .. } | Step::Mark { .. } => Vec::new(),
         Step::Move { from, to, .. } => vec![from, to],
         Step::MakeLink { temp, .. }
+        | Step::RecreateLink { temp, .. }
         | Step::WriteTemp { temp, .. }
         | Step::CopyTree { temp, .. } => {
             vec![temp]
@@ -146,6 +147,7 @@ fn step_paths(step: &Step) -> Vec<&EncodedPath> {
         Step::Place { at, .. }
         | Step::Verify { at, .. }
         | Step::VerifyMoved { at, .. }
+        | Step::VerifyLink { at, .. }
         | Step::Adopt { at, .. } => vec![at],
         Step::DropParked { park, .. } => vec![park],
     }
@@ -218,7 +220,8 @@ pub(crate) fn name_steps(
                 Step::Place { .. } => (S4, Value::Null),
                 Step::Verify { .. } if family == Family::BringBack => (U4, Value::Null),
                 Step::Verify { .. } => (S5, Value::Null),
-                Step::VerifyMoved { .. } => (U4, Value::Null),
+                Step::VerifyMoved { .. } | Step::VerifyLink { .. } => (U4, Value::Null),
+                Step::RecreateLink { .. } => (U_LINK, Value::Null),
                 Step::DropParked { .. } => (REMOVE_OLD_LINK, Value::Null),
             };
             StepRecord {

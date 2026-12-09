@@ -40,6 +40,9 @@ pub enum ErrorCode {
     Busy,
     Unknown,
     NotAvailableYet,
+    /// `apply_plan`: something on disk changed since the plan was reviewed. Nothing was
+    /// changed; build the plan again and show it.
+    PlanChanged,
 }
 
 /// A rejected command. `detail` is for "Copy report" only.
@@ -123,6 +126,10 @@ pub struct AppInfo {
     pub run_from_zip: bool,
     /// Preferences could not be saved; everything else works.
     pub preferences_read_only: bool,
+    /// The look-only build: nothing that changes game files is available. Always sent;
+    /// optional in the TypeScript only until the mock backend sends it too.
+    #[ts(optional)]
+    pub look_only: Option<bool>,
 }
 
 /// One boolean per `LinkThing`. Defaults: the first four on.

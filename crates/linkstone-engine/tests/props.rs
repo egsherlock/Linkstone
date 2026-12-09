@@ -226,8 +226,17 @@ fn run(kinds: Vec<K>, ops: Vec<Op>, crash: Option<(usize, usize, bool)>) {
     }
 }
 
+/// 12 cases by default, 64 with `LINKSTONE_EXHAUSTIVE=1`.
+fn cases() -> u32 {
+    if std::env::var_os("LINKSTONE_EXHAUSTIVE").is_some_and(|v| v != "0") {
+        64
+    } else {
+        12
+    }
+}
+
 proptest! {
-    #![proptest_config(ProptestConfig { cases: 24, ..ProptestConfig::default() })]
+#![proptest_config(ProptestConfig { cases: cases(), ..ProptestConfig::default() })]
     #[test]
     fn random_setups_and_sequences(
         kinds in prop::collection::vec(kind(), 1..5),

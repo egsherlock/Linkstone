@@ -1,12 +1,18 @@
 //! Everything the commands do, without Tauri, so tests can run the same handlers the
 //! window calls against fake installs in temp folders.
 //!
-//! Phase 1 is look-only: game folders are read through [`ReadOnlyFs`] and
-//! [`ReadOnlyLinks`], which refuse every change, and the only writes are Linkstone's own
-//! preferences through [`ScopedFs`], which refuses anything outside the app data folder.
+//! Everything that only reads goes through [`ReadOnlyFs`] and [`ReadOnlyLinks`], which
+//! refuse every change; Linkstone's own preferences go through [`ScopedFs`], which refuses
+//! anything outside the app data folder. Only the `changes` build ([`crate::CHANGES`])
+//! keeps the real platform as well, and uses it only inside the commands of [`changes`]
+//! that change game files, one at a time.
 
+mod changes;
+
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
 use jiff::Timestamp;
 use linkstone_core::model::{AccountId, VersionId};
@@ -25,8 +31,7 @@ use crate::app_prefs::{self, AppPrefs};
 use crate::guard::{ReadOnlyFs, ReadOnlyLinks, ScopedFs};
 use crate::history;
 use crate::wire::{
-    AppInfo, HistoryResult, PickFolderResult, PickOutcome, PlatformName, RecoveryReport, Settings,
-    UiError,
+    AppInfo, HistoryResult, PickFolderResult, PickOutcome, PlatformName, Settings, UiError,
 };
 
 /// How the core is put together. The app builds one from the real machine; tests build
@@ -45,6 +50,9 @@ pub struct CoreConfig {
     pub app_version: String,
     pub webview_version: Option<String>,
     pub run_from_zip: bool,
+    /// How long to wait between checks while the game is open during a change (2 s in
+    /// the app; tests use a few milliseconds).
+    pub game_wait: Duration,
 }
 
 struct State {
@@ -72,6 +80,19 @@ pub struct AppCore {
     state: Mutex<State>,
     /// One detection at a time.
     scanning: Mutex<()>,
+    /// The real platform, for changing game files. `None` in the look-only build.
+    write_platform: Option<Platform>,
+    /// One change at a time across the whole app; a second gets `busy`.
+    writing: Mutex<()>,
+    /// Plans built for review, by plan id, until applied or the app closes.
+    plans: Mutex<HashMap<String, changes::CachedPlan>>,
+    /// Bytes the last plan for each version needs, for the space blocker.
+    last_need: Mutex<HashMap<String, u64>>,
+    /// Start-up recovery: whether it ran, and the versions it has cleared for changes.
+    recovery: Mutex<changes::RecoveryState>,
+    /// The change running now, for `cancel_waiting`.
+    running: Mutex<Option<changes::Running>>,
+    game_wait: Duration,
 }
 
 /// A version with its evaluation and live checks.
@@ -97,6 +118,7 @@ fn no_account(id: &str) -> UiError {
 impl AppCore {
     pub fn new(config: CoreConfig) -> AppCore {
         let real_fs: Arc<dyn Fs> = config.platform.fs.clone();
+        let write_platform = crate::CHANGES.then(|| config.platform.clone());
         let mut platform = config.platform;
         platform.fs = Arc::new(ReadOnlyFs(real_fs.clone()));
         platform.links = Arc::new(ReadOnlyLinks(platform.links.clone()));
@@ -142,6 +164,13 @@ impl AppCore {
                 prefs_read_only,
             }),
             scanning: Mutex::new(()),
+            write_platform,
+            writing: Mutex::new(()),
+            plans: Mutex::new(HashMap::new()),
+            last_need: Mutex::new(HashMap::new()),
+            recovery: Mutex::new(changes::RecoveryState::default()),
+            running: Mutex::new(None),
+            game_wait: config.game_wait,
         }
     }
 
@@ -197,13 +226,14 @@ impl AppCore {
     }
 
     fn checks(&self, version: &Version) -> Checks {
+        let need = lock(&self.last_need).get(&version.id.0).copied();
         checks::blockers(
             &self.platform,
             version,
             &CheckOptions {
                 sync_roots: &self.sync_roots,
                 session: self.session.as_ref(),
-                need_bytes: None,
+                need_bytes: need.filter(|n| *n > 0),
             },
         )
     }
@@ -211,6 +241,24 @@ impl AppCore {
     /// The preferences as evaluation sees them: with "Include old accounts" on, accounts
     /// left out only for not being played for a year count as switched on.
     fn evaluate(&self, version: &Version, prefs: &Preferences, include_old: bool) -> Evaluated {
+        // The main of record lives with the install: when the journal names one, it wins
+        // over the preferences, which are only a cache and are corrected here.
+        let journal_main = linkstone_scan::history::read(self.platform.fs.as_ref(), &version.path)
+            .main
+            .filter(|m| version.account(m).is_some());
+        let corrected;
+        let prefs = match journal_main {
+            Some(m) if prefs.version(&version.id).and_then(|p| p.main.as_deref()) != Some(&m) => {
+                log::info!("the main of {} is taken from its history", version.id.0);
+                let mut p = prefs.clone();
+                p.version_mut(&version.id).main = Some(m.clone());
+                let vid = version.id.clone();
+                let _ = self.update_prefs(|saved, _| saved.version_mut(&vid).main = Some(m));
+                corrected = p;
+                &corrected
+            }
+            _ => prefs,
+        };
         let checks = self.checks(version);
         let now = self.now();
         let run = |p: &Preferences| {
@@ -345,13 +393,8 @@ impl AppCore {
             webview_version: self.webview_version.clone(),
             run_from_zip: self.run_from_zip,
             preferences_read_only: lock(&self.state).prefs_read_only,
+            look_only: Some(!crate::CHANGES),
         }
-    }
-
-    /// Phase 1 runs no recovery: nothing here ever writes a journal. A version whose
-    /// journal has an unfinished operation shows the look-only "waiting to tidy" card.
-    pub fn recover_pending(&self) -> RecoveryReport {
-        RecoveryReport::default()
     }
 
     pub fn scan(&self, force: bool) -> ScanResult {
@@ -424,17 +467,33 @@ impl AppCore {
             Some(id) => vec![self.find_version(&scan, id)?],
             None => scan.versions().collect(),
         };
-        let fs = self.platform.fs.as_ref();
+        let (prefs, app) = self.snapshot();
         let mut result = HistoryResult::default();
         for v in versions {
-            result.entries.extend(history::entries(fs, v));
-            result.older_backups += v
-                .accounts
-                .iter()
-                .map(|a| a.older_settings_backups)
-                .sum::<u32>();
+            let input = self.input_for(v, &prefs, &app, None).0;
+            let (entries, older) = history::entries(&self.platform, &input, crate::CHANGES);
+            result.entries.extend(entries);
+            result.older_backups += older;
         }
         Ok(result)
+    }
+
+    /// The engine's view of a version, with its evaluation. `main` overrides the main the
+    /// evaluation found (first run, before it is saved).
+    fn input_for(
+        &self,
+        v: &Version,
+        prefs: &Preferences,
+        app: &AppPrefs,
+        main: Option<AccountId>,
+    ) -> (linkstone_engine::VersionInput, Evaluated) {
+        let e = self.evaluate(v, prefs, app.include_old_accounts);
+        let mut input = crate::engine_map::version_input(v, &e.status, prefs, main);
+        // The main of record is the install's journal's, as the engine reads it.
+        if let Ok(Some(m)) = linkstone_engine::current_main(&self.platform, &input) {
+            input.main = Some(m);
+        }
+        (input, e)
     }
 
     pub fn get_settings(&self) -> Settings {
@@ -459,7 +518,11 @@ impl AppCore {
             },
         );
         let (prefs, app) = self.snapshot();
-        text.push_str("\nCards (look-only build):\n");
+        text.push_str(if crate::CHANGES {
+            "\nCards:\n"
+        } else {
+            "\nCards (look-only build):\n"
+        });
         for v in scan.versions() {
             let e = self.evaluate(v, &prefs, app.include_old_accounts);
             let card = match &e.status.card {
@@ -498,9 +561,12 @@ impl AppCore {
     /// The restore point folder of a history entry, for "Show in File Explorer".
     pub fn restore_point_folder(&self, history_id: &str) -> Result<PathBuf, UiError> {
         let scan = self.current_scan();
-        let fs = self.platform.fs.as_ref();
+        let (prefs, app) = self.snapshot();
         scan.versions()
-            .find_map(|v| history::restore_point_path(fs, v, history_id))
+            .find_map(|v| {
+                let input = self.input_for(v, &prefs, &app, None).0;
+                history::restore_point_path(&self.platform, &input, history_id)
+            })
             .ok_or_else(|| UiError::unknown(format!("no restore point for {history_id}")))
     }
 

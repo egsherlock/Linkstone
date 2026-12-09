@@ -212,9 +212,7 @@ pub(crate) struct Runner<'a> {
 fn stuck(e: StepError) -> EngineError {
     match e {
         StepError::Failed(e) => e,
-        StepError::Unknown(what) => {
-            EngineError::Core(linkstone_core::CoreError::Unexpected { what })
-        }
+        StepError::Unknown(attention) => EngineError::NeedsAttention { attention },
     }
 }
 
