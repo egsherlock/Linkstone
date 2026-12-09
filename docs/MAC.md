@@ -6,15 +6,28 @@ interface and tested in CI, but released later; Windows ships first. Mac builds 
 labelled "Mac: preview, not tested with the game" until a Mac owner has run the checklist
 in section 8 and a link has survived one game patch. A Mac release needs Developer ID
 signing and notarization, which the owner has not decided to pay for.
-**Build state (2026-12-09, later).** The Unix half of the platform layer is built
+
+**Build state (2026-12-09, at `a55f130`).** The Unix half of the platform layer is built
 (`crates/linkstone-core/src/platform/unix.rs`): relative symlinks built beside P and
-renamed into place, exclusive renames (`renamex_np` with `RENAME_EXCL` on macOS), identity
-by `(st_dev, st_ino)`, `statfs` for the file system. The workspace type-checks for macOS,
-and CI runs `cargo check` plus the core, test kit and detection tests on a macOS runner
-weekly, on tags and by hand (the engine tests are Windows-only). No Mac app has been built
-or run, nothing has run on a real Mac, and the game's behaviour through a symlink is still
-the deciding unknown. Notes marked **As built** below say where the code settles or departs
-from this file.
+renamed into place, exclusive renames with a safe fallback, identity by `(st_dev, st_ino)`,
+`F_FULLFSYNC` flushes, the Locked flag as read-only, an allow list of file systems, cloud
+folder and App Translocation checks, and finding the running game by its app bundle. The
+engine's whole test suite is written to run on Linux and macOS as well as Windows; it has
+run on Linux (WSL, the overseer's record; CI's Linux job runs it from the next push). The
+Mac app is packaged by `.github/workflows/mac-app.yml` (by hand only) with the macOS
+settings in `src-tauri/tauri.macos.conf.json`. **What has run on a Mac:** only GitHub's
+macOS runner, once, by hand, at `f3c530f`: the core, test kit and detection tests, with one
+failure (an empty-text link) fixed afterwards in `dfae105` and not yet re-run there. The
+engine's tests and the app itself have never run on a Mac, no Mac build has been made yet,
+and nothing has run on a real Mac with the game. The game's behaviour through a symlink is
+still the deciding unknown. Notes marked **As built** below say where the code settles or
+departs from this file.
+
+**A symlink to a file differs by platform.** On macOS and Linux a symlink has no file or
+folder kind, so every symlink at a settings path is treated as a link, and one that leads to
+a file is broken (K6). On Windows a *file* symbolic link is a different object from a
+junction or directory link: the code sees it as a file (K7) and leaves that account out
+(`FAILURE-MODES.md` EX-14).
 
 Every claim is tagged **SOURCE** (URL given), **INFERENCE** (reasoned from sources) or
 **UNVERIFIED** (claimed somewhere, not confirmed). Code references were read at WowUp

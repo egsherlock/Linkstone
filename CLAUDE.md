@@ -10,12 +10,17 @@ macOS is built for from day one and released later as a preview.
 Stack: Tauri 2 (pinned to the current 2.x minor), Rust stable (MSVC toolchain on Windows),
 web UI in React 19 + TypeScript + Vite + Tailwind 4.
 
-**Status (2026-12-09): built, not released.** Detection, the interface and the app are
-built; the default build is look-only (it reads game folders and refuses every write in
-code). The engine that changes files is built, tested on fake installs and reviewed twice,
-and is wired into the app only with the Cargo feature `changes`. No build with `changes`
-on has been run against a real install. What is not built or not verified is listed in
-`docs/ARCHITECTURE.md` section 11.
+**Status (2026-12-09, evening): built, not released.** Detection, the interface, the app
+and "Back up everything now" are built. The default build is look-only: it reads game
+folders and refuses every write under them in code; outside its own app data folder it
+writes only a backup, when asked, in a folder the user picks outside the game. The
+engine that changes files is built, tested on fake installs on Windows and Linux, and
+reviewed three times (the third review's findings are being fixed); it is wired into the
+app only with the Cargo feature `changes` (`npm run app:build:full`). The rehearsal has
+run on a copy of a real install with the source left unchanged (the overseer's record).
+No build with `changes` on has been run against a real install, and nothing has run on a
+real Mac. What is not built or not verified is listed in `docs/ARCHITECTURE.md` section
+11.
 
 ## Every session
 
@@ -38,21 +43,26 @@ on has been run against a real install. What is not built or not verified is lis
 | File | Read before |
 |---|---|
 | `docs/DESIGN.md` | Changing anything a user sees: what each screen is for, statuses, defaults, checks, messages, icons |
-| `docs/ux/DIRECTION.md` | Any interface work. The ruling over `FLOW.md` (the base spec), `CLARITY.md` (fixes on top) and `MOTION.md` (motion) |
+| `docs/ux/DIRECTION.md` | Any interface work. The ruling over `POLISH.md` (the newest layer: look, layout, components, class colours), `FLOW.md` (the base spec), `CLARITY.md` (fixes on top) and `MOTION.md` (motion) |
+| `docs/ux/POLISH.md` | Any visual or component change (the interface author keeps it) |
 | `src/text/en.ts` | Any wording. Every word on screen lives here |
 | `src/api/CONTRACT.md` | Changing a command or a type that crosses between the interface and Rust |
 | `docs/ARCHITECTURE.md` | Any code: crates, platform layer, journal, engine, the app, tests, CI, release |
 | `docs/FAILURE-MODES.md` | Any engine code or engine test. The authority for every failure case, the journal and recovery state machine, and the test list. Do not copy its cases elsewhere; cite them by ID (EX-05, I-7) |
-| `docs/REVIEW-ENGINE.md`, `docs/REVIEW-ENGINE-2.md` | Engine work. Findings are cited by ID (H-1, N-1) in code comments |
+| `docs/REVIEW-ENGINE.md`, `docs/REVIEW-ENGINE-2.md`, `docs/REVIEW-ENGINE-3.md` | Engine, backup or platform work. Findings are cited by ID (H-1, N-1, N3-1) in code comments. Never edited |
+| `docs/COPY-OPTIONS.md` | Anything about what is copied: the settings files, the eight copy switches, the settings merge |
+| `docs/IMPROVEMENTS.md` | Product work: the independent product review, with what is built marked |
 | `docs/RESEARCH.md` | Anything that touches game files: detection, the link procedure, copy rules, change main, undo |
-| `docs/CHARACTERS.md` | Characters, realms, playstyles, last played, licence names |
+| `docs/CHARACTERS.md` | Characters, realms, playstyles, last played, class, licence names |
 | `docs/MAC.md` | Anything macOS |
 | `docs/DECISIONS.md` | Questioning a decision, or when docs seem to disagree |
 
 If two docs disagree: the code as committed shows what is built; `DECISIONS.md` (newest
-entry first) wins on what was decided; then `FAILURE-MODES.md` and the two reviews (the
-second over the first) for engine behaviour, and `docs/ux/DIRECTION.md` then
-`DESIGN.md` for what users see. Fix the doc that is wrong; don't guess.
+entry first) wins on what was decided; then, for engine, backup and platform behaviour,
+`FAILURE-MODES.md` and the three reviews (a later review over an earlier one); for what is
+copied, `COPY-OPTIONS.md`; for what users see, `docs/ux/DIRECTION.md`, then `POLISH.md`
+(look and components), then `DESIGN.md`. `IMPROVEMENTS.md` is a review, not a decision:
+an item in it stands only once built or decided. Fix the doc that is wrong; don't guess.
 
 The owner's separate WoW Toolkit project holds the original research and install notes
 (`docs/account-link-tool.md` there).
@@ -84,7 +94,7 @@ The owner's separate WoW Toolkit project holds the original research and install
   step fails the build if `remove_dir_all` or `process::Command` appears anywhere under
   `crates/` or `src-tauri/src/`. `std::fs::rename`, `std::fs::copy`,
   `std::fs::remove_file` and `std::fs::remove_dir` are banned too, and allowed only inside
-  `linkstone_core::platform`, each use with an `#[allow]` and a reason (today: four in
+  `linkstone_core::platform`, each use with an `#[allow]` and a reason (today only in
   `platform/unix.rs`; the Windows side calls Win32 directly), plus the test file
   `crates/linkstone-core/tests/std_behaviour.rs`, which calls `rename` and `copy` only to
   pin what the standard library does.
@@ -152,8 +162,10 @@ cargo test -p linkstone-app --features changes          end-to-end through the c
 LINKSTONE_WRITE_BINDINGS=1 cargo test -p linkstone-app bindings   regenerate src/bindings
 npm run app:dev                                         the real app window (look-only)
 npm run app:build                                       portable exe in target/release/ (look-only)
-npm run app:build:full                                  the app that can change game files: target/release/linkstone-full.exe
-                                                        (never launch it against a real install without the owner's word for that run)
+npm run app:build:full                                  the app that can change game files, built in
+                                                        target/full and copied to target/release/linkstone-full.exe
+                                                        (never launch it against a real install without the
+                                                        owner's word for that run)
 cargo deny check
 ```
 
@@ -175,12 +187,15 @@ rust-toolchain.toml  clippy.toml  deny.toml
 crates/linkstone-core/    platform layer (links, the Fs wrapper), classification of what
                           is at a path, journal, restore points; pure Rust, no Tauri
 crates/linkstone-testkit/ fake installs, the temp-folder fence, crash and fault injection
-crates/linkstone-engine/  plan, run, recover, history
+crates/linkstone-engine/  plan, run, recover, history, the settings merge
+crates/linkstone-backup/  "Back up everything now": a whole settings folder to a folder
+                          the user picks, verified by hash
 crates/linkstone-scan/    installs, accounts, characters, link state, status, proposals,
                           preferences, the report; examples/ scan_summary and rehearsal
 src-tauri/                the app (exe linkstone.exe): commands, state, the look-only
-                          guard, WebView2 check; capabilities/ tauri.conf.json icons/
-.github/workflows/        test.yml
+                          guard, the close guard, WebView2 check; capabilities/
+                          tauri.conf.json tauri.macos.conf.json icons/
+.github/workflows/        test.yml (every push), mac-app.yml (Mac builds, by hand)
 docs/                     design, ux/, architecture, research, characters, failure modes,
                           engine reviews, Mac, decisions
 ```

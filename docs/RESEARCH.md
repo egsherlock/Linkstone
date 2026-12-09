@@ -76,8 +76,8 @@ Battle.net login (MA-01).
 | `bindings-cache.wtf` | account, character | keybinds | copy |
 | `macros-cache.txt` | account, character | macros | copy |
 | `edit-mode-cache-account.txt` | account | HUD layouts | copy |
-| `config-cache.wtf` | account, character | game settings, also "seen" and progress flags | copy, off by default |
-| `chat-cache.txt`, `chat-frontend-cache.txt` | character, account | chat windows | copy, off by default |
+| `config-cache.wtf` | account, character | game settings, also "seen" and progress flags | copy, off by default. **Corrected** (`COPY-OPTIONS.md`): never copied whole; chosen settings groups (camera, nameplates, chat options, gameplay options, off by default) are merged into the account-level file |
+| `chat-cache.txt`, `chat-frontend-cache.txt` | character, account | chat windows | copy, off by default. **Corrected:** not copied; chat windows and tabs are per character (`COPY-OPTIONS.md` section 3) |
 | `click-bindings-cache.txt`, `cooldownmanager.txt` | character | click casting, Cooldown Manager | copy (character copy, later) |
 | `AddOns.txt`, `layout-local.txt` | character | addons on/off, moved frames | copy (later) |
 | `cache.md5` | account, character | 240 bytes, said to be sync hashes | never copy, edit or delete; the game rebuilds it |
@@ -303,9 +303,10 @@ verified. So every undo is itself undoable and undos work in any order (FAILURE-
 - **App data** holds preferences and a list of known installs only.
 - Restore points never contain links. A link being replaced is removed and its target is
   written into the manifest. Links found *inside* a settings folder are recorded exactly
-  in `links.json`, taken out before the folder is moved in, and re-created exactly when it
-  comes back (added after the second engine review, N-1). Manifests store paths relative to the version folder plus the
-  install's product code.
+  in the journal and the restore point's `links-taken-out.json`, taken out before the
+  folder is moved in, and re-created exactly from the journal's record when it comes back
+  (added after the second engine review, N-1). Manifests store paths relative to the
+  version folder plus the install's product code.
 - **Journal format** (FAILURE-MODES section 4): one JSON object per line,
   `{v, seq, op, unit, step, phase, ts, data, crc}`; `phase` is `intent` or `done`; `seq`
   strictly increasing; `crc` a CRC-32 of the line without it; paths stored losslessly as

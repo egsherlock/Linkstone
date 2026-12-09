@@ -1,16 +1,23 @@
 # Linkstone interface direction (2026-12-09)
 
-The ruling over the three specs in this folder. Read this first.
+The ruling over the specs in this folder. Read this first.
 
 - `FLOW.md`: the flow, vocabulary, version names, account presentation, button rules, the
   data the interface needs. **The base.**
 - `CLARITY.md`: a critique as three first-time users. Its fixes apply on top of FLOW.
 - `MOTION.md`: motion tokens, transitions, the "Link now" sequence, every control's states.
+- `POLISH.md` (2026-12-09, the newest layer, built in the interface's polish pass): the
+  visual system (type sizes, radii, surfaces, colour roles), one specification per
+  component, screen-by-screen layout fixes, class colours, accessibility. Its wording
+  changes are marked **suggestion** and belong to the owner.
 
-Order when they disagree: this file, then the owner's own words below, then FLOW, then
-CLARITY, then MOTION. Together they replace the screens and wording in `docs/DESIGN.md`
-wherever they differ; DESIGN.md's safety rules and checks still stand. DESIGN.md is folded
-back into line after the owner has seen the rebuilt interface.
+Order when they disagree: this file, then the owner's own words below, then POLISH for
+look, layout and components (it is the newest and is what is built), then FLOW, then
+CLARITY, then MOTION. On wording, POLISH's suggestions do not overrule FLOW or
+`src/text/en.ts` until the owner approves them. Together these replace the screens and
+wording in `docs/DESIGN.md` wherever they differ; DESIGN.md's safety rules and checks still
+stand. DESIGN.md was folded into line with them on 2026-12-09 and describes the screens as
+built.
 
 ## The owner's words (settled)
 
@@ -71,7 +78,9 @@ back into line after the owner has seen the rebuilt interface.
     icon.
 13. **Settings.** FLOW 7.5 and CLARITY fix 10: this version, Linkstone, and a separated
     danger area. "Stop sharing everything" becomes "Unlink all accounts" and says exactly
-    what it does.
+    what it does. *Updated 2026-12-09 (as built): unlinking moved to the version's own page
+    ("Unlink one account" and "Unlink all accounts", quiet rows, never red); the copy
+    switches are one app-wide group in Settings, not inside a version's card.*
 14. **Motion.** MOTION.md as written, including its minimum display times, no pulsing
     dots, and the one flourish (the mark's rings closing). Reduced motion keeps fades and
     drops movement.
@@ -81,6 +90,8 @@ back into line after the owner has seen the rebuilt interface.
     The four-line "Is it safe?" panel, one click from the first screen and from Settings.
 16. **Out for now:** an "All versions" overview page and "Fix all" (the rail's attention
     dots cover it until someone asks); class colours (later, only if the data is there).
+    *Updated 2026-12-09: the data is there (`docs/CHARACTERS.md` section 8), and class
+    colours on character names are built (`POLISH.md` 3.6).*
 17. **Dev-only things** (scenario switcher, icon sheet) never appear in a production build.
 
 ## For the owner to confirm when he sees it

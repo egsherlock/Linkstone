@@ -1,6 +1,13 @@
 # Copy options: what each settings file holds and which switches to offer
 
-Written 2026-12-09. Research only; nothing here is built yet. Facts marked **(measured)**
+Written 2026-12-09 as research. **Built since** (commits `1c6581d`, `5c30f4b`,
+`7de65ab`): the switches of section 6 (keybinds, macros and HUD layout on; camera,
+nameplates, chat options and gameplay options off, merged into the account's own file by
+`crates/linkstone-engine/src/settings.rs`), with addon settings as the eighth thing (the
+link itself, no switch); the whole-file game settings and chat windows copies are retired.
+The four groups stay off by default until an in-game test shows the game accepts a merged
+file at login. The third review (`REVIEW-ENGINE-3.md` N3-2 to N3-4) found parsing gaps in
+the merge that are being fixed. Facts marked **(measured)**
 come from names and counts taken read-only from a real install (Retail 12.x, nine
 accounts; WoW: Forever, two accounts). **(source)** means a primary source listed at the
 end, **(report)** a forum or addon page, **(inference)** reasoning not yet checked in game,

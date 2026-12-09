@@ -472,6 +472,10 @@ added, the addon value wins over `EJLootClass` when both exist and differ.
 6. Colour from a shipped table keyed by version (Era's Shaman differs); show it as a
    mark beside the name, or as lifted text colours on dark surfaces.
 
+**As built (2026-12-09, commit `311ea96`):** detection reads the last `EJLootClass` from
+each character's own `config-cache.wtf` and sends it as `classId` only when it is a class
+of that game version; otherwise nothing. The interface colours the name (`POLISH.md` 3.6).
+
 **Confidence label for the docs:** Retail and Forever "high (LOCAL 39 of 40 match; the
 miss is a player-set loot filter)". Mists "probable, unchecked". Era, Anniversary and
 Titan "unknown until a real `config-cache.wtf` is checked".

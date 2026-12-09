@@ -18,8 +18,8 @@ be re-checked from Rust. Every amendment in section 5 was accepted; `DECISIONS.m
 each one and where it was folded in.
 
 **Build note (2026-12-09, later).** The core, engine and app now exist (`ARCHITECTURE.md`)
-and were reviewed against this file twice (`REVIEW-ENGINE.md`, then `REVIEW-ENGINE-2.md`,
-which wins where they differ). This file stays the authority for the cases; notes marked
+and were reviewed against this file three times (`REVIEW-ENGINE.md`, `REVIEW-ENGINE-2.md`,
+`REVIEW-ENGINE-3.md`; a later review wins where they differ). This file stays the authority for the cases; notes marked
 **As built** say where the code departs from or settles what is written here. No build
 that changes files has been run against a real install. The messages quoted in section 3
 are the wording of the morning of 2026-12-09 and say "share"; the words on screen now use
@@ -106,7 +106,7 @@ follows links, for identity.
 | K4 shared with another account | follow-open identity equals another account's P in the same version | Old main, chain or split setup |
 | K5 shared with a folder outside | follow-open succeeds, identity is not any account's P in this version | Old install, another drive, cloud folder, custom store |
 | K6 broken | follow-open fails with 2 or 3 (TESTED E4), 1921 for loops (TESTED E6), 123 for a relative junction (TESTED E5), 267 for a junction to a file (TESTED E18) | Target gone, moved, looped or invalid |
-| K7 file | not a directory (includes a file symlink, TESTED E11, and a plain file, TESTED E18) | Stray file |
+| K7 file | not a directory (includes a file symlink, TESTED E11, and a plain file, TESTED E18) | Stray file. **As built:** on Windows a file symbolic link is K7 but the account is left out, not moved (EX-14). On Unix there is no file or folder kind on a symlink: every symlink at P is a link, and one that leads to a file is K6 broken (`MAC.md` section 3) |
 | K8 other reparse | any other tag, or a junction whose target is a volume root `\??\Volume{...}\` | Cloud placeholder, mount point, dedup, unknown. Never touched |
 | K9 unreadable | access denied or sharing violation on the read itself | Permissions or locks |
 
@@ -260,6 +260,11 @@ a cloud folder by the user).**
   folder fails with 183 (TESTED E18).
 - Do: move the file into the restore point (a rename moves a link object, not its target;
   TESTED E18 for a plain file), then share.
+- **As built:** a plain file is moved into the restore point, then the account is linked.
+  A Windows file symbolic link at P is not moved: the account is left out ("set up by
+  another tool", with the stray-file note) and nothing is changed. A junction or directory
+  symbolic link that leads to a file is K6 (broken). On macOS and Linux a symlink at P is
+  always a link, and one to a file is K6.
 - Message (Share screen row): "WoW2 has a stray file where its addon settings belong. It
   will be moved into the backup."
 - Auto-test: yes.
@@ -335,7 +340,9 @@ step), so a fresh one exists.**
 
 **EX-23 The old script also copied private files** (`flagged-cache-account.txt`,
 `config-cache.wtf`). Nothing to repair; note only. Linkstone never copies the first and
-copies the second only when the user turns game settings on.
+copies the second only when the user turns game settings on. **As built:** the second is
+never copied whole any more; only chosen settings groups (camera, nameplates, chat options,
+gameplay options, off by default) are merged into it (`COPY-OPTIONS.md`).
 
 **EX-24 An older install elsewhere has links pointing into this install's main.**
 - Detect: not cheaply. Accept that MC-01 will break them.
@@ -648,7 +655,11 @@ version; newer apps read older formats; an older app finding a newer format goes
 
 **CR-08 Shutdown or log-off during a change.** Hold `ShutdownBlockReasonCreate` while an
 account's step is running (steps are short) and refuse new steps once a shutdown is
-announced. **As built:** not done; a shutdown mid-step is left to start-up recovery.
+announced. **As built** (`src-tauri/src/close_guard.rs`): while a run's accounts are
+changing, and during start-up recovery, a close request is held and the app closes by itself
+when the work ends; on Windows a shutdown block reason is registered for exactly that time.
+While a run only waits for the game to close, closing cancels the wait at once (nothing has
+changed).
 
 ### The copy step (CP)
 
@@ -659,6 +670,17 @@ re-read and verify the hash; rename over the target with replace and write-throu
 **As built** (first review departures 2 and 3): the old target is *moved* into the restore
 point and the verified temp is *moved* into place, so nothing is ever replaced (`replace_file`
 is not used by the engine); an account's copies roll back together unless all finished.
+The same applies to the chosen settings merged into `config-cache.wtf`: the merged file is
+written as a temp, checked, and moved into place, the old file going into the restore
+point. A copy whose target already matched is journalled as "confirmed the same" and
+nothing is written.
+
+**As built (the wiped-main guard, `IMPROVEMENTS.md` 1.3):** before a copy, if the main's
+keybinds, macros or HUD layout hold less than half of what the accounts hold from the last
+copy (above a small floor), that thing is left out with a question, and a settings group
+whose names all vanished from the main asks the same. On a first copy there is no "last
+copy" to compare with (third review N3-1); a check against the account's own file is in
+progress on 2026-12-09.
 
 **CP-01 Main's file missing.** Skip; keep the target. Message (finished screen, one line):
 "Your main has no saved macros yet, so other accounts' macros were left as they are."
@@ -851,9 +873,11 @@ Another agent owns the details; these are the traps to carry over.
   provisional): preferences and logs only.
 - Restore points never contain links. Links being replaced are removed (I-7) and their
   targets written into the manifest. **As built** (second review N-1): links found *inside*
-  a settings folder are recorded exactly in the restore point's `links.json` (kind, stored
-  target, print name), taken out before the folder is moved in, and re-created exactly when
-  it comes back. A folder holding a file symbolic link is left alone. (Between the first
+  a settings folder are recorded exactly in the journal and in the restore point's
+  `links-taken-out.json` (kind, stored target, print name), taken out before the folder is
+  moved in, and re-created exactly from the journal's record when it comes back. A record
+  that disagrees with the journal asks before a bring back; a restore point found holding a
+  link leaves that account out of a bring back. A folder holding a file symbolic link is left alone. (Between the first
   and second reviews the code briefly kept inner links inside restore points; that was
   reversed.)
 
@@ -1017,10 +1041,12 @@ Mandatory before code: A-01 to A-12. The rest before the matching feature.
 ## 6. Test list
 
 **As built:** the engine suite is in `crates/linkstone-engine/tests/` (`crash.rs` for items
-11, 12 and 15; `link.rs`, `safety.rs`, `props.rs`; `review.rs` and `review2.rs` for the
-reviews' scenarios), classification and platform tests in `crates/linkstone-core/tests/`,
-detection in `crates/linkstone-scan/tests/`, and end-to-end through the app's commands in
-`src-tauri/tests/changes.rs`. `REVIEW-ENGINE.md` section 4 lists the cases that had no
+11, 12 and 15; `link.rs`, `safety.rs`, `props.rs`, `copy_options.rs`,
+`rehearsal_findings.rs`; `review.rs` and `review2.rs` for the reviews' scenarios;
+`unix.rs` where Unix differs), written to run on Windows, Linux and macOS; classification
+and platform tests in `crates/linkstone-core/tests/`, detection in
+`crates/linkstone-scan/tests/`, the backup in `crates/linkstone-backup/tests/`, and
+end-to-end through the app's commands in `src-tauri/tests/changes.rs`. `REVIEW-ENGINE.md` section 4 lists the cases that had no
 engine test at commit `7ae1895`; this list has not been re-audited case by case since.
 Items 25-28 remain manual and have not been run.
 

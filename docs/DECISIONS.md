@@ -5,6 +5,106 @@ other doc. The owner sets the direction; the overseeing session acts as architec
 fills in the detail. Everything here stands until the owner overturns it. Entries marked
 "reconciled" were choices made while making the docs agree.
 
+From 2026-12-09 evening the newest section is placed first, here; the sections after it run
+oldest first, as they were written.
+
+## 2026-12-09, evening: backup, copy options, unlinking, polish, macOS (newest first)
+
+Recorded from the commits `8d5eb5b` to `a55f130` and the code at `a55f130`. Each says what
+was decided and why. Where an older entry below disagrees, these win.
+
+1. **The third independent review is being acted on** (`REVIEW-ENGINE-3.md`, at `b5d0c9b`):
+   no High, one Medium (N3-1: the wiped-main guard cannot judge a first copy) and twelve
+   Low. Reason: the same standard as the first two reviews; every finding is fixed or
+   accepted before the first supervised run on a real account. The fixes are in progress.
+2. **The engine's whole test suite runs on every platform** (Windows, Linux, macOS) through
+   the test kit's portable fixtures; CI's Linux and macOS jobs run it. Reason: the Unix
+   platform layer must be proven by the same tests as Windows before any Mac release.
+   Fixes it found: refused writes retried and explained, a fallback move never leaving a
+   second name in a backup, Finder's files never counted as game files, Linkstone's own
+   files never opened through a link, removal and unlocking acting on the object they
+   checked.
+3. **The interface polish pass** (`docs/ux/POLISH.md`, built in `7de65ab`) is the newest
+   layer of the interface specs, below `DIRECTION.md` (which now says how it ranks).
+   Boxes only where something is asked, six type sizes and four radii, one specification
+   per component. Reason: an independent critique found too many look-alike boxes, the
+   same thing drawn several ways, and loose values.
+4. **No pressable change action in the look-only build.** Change buttons are absent and the
+   reason is said once. Reason: a button that cannot work reads as broken.
+5. **Class colours on character names**, read from the game's own per-character setting
+   (`EJLootClass`, `CHARACTERS.md` section 8), only when it names a class of that version,
+   in colours lifted where needed to pass contrast on every surface (`POLISH.md` 3.6), and
+   never where status is shown. Supersedes `DIRECTION.md` ruling 16's "later". Reason: the
+   owner asked for characters to be recognisable at a glance; the data turned out to be in
+   the game's own files for about 39 characters in 40 on Retail and Forever.
+6. **The window is held only while files are changing** (start-up recovery included), and
+   on Windows a shutdown block reason covers exactly that time; closing while only waiting
+   for the game cancels the wait (`src-tauri/src/close_guard.rs`, FAILURE-MODES CR-08).
+   Reason: a close mid-step is safe thanks to the journal, but finishing is calmer; holding
+   the window while nothing changes would trap the user (third review N3-11).
+7. **A separate build for the app that changes files:** `npm run app:build:full` builds
+   with `changes` into `target/full` and copies it beside the look-only exe as
+   `linkstone-full.exe`. Reason: the look-only exe must never be overwritten by the one
+   that can change files.
+8. **An account unlinked by choice is recorded in the install's own history** and not
+   offered for linking again, whoever opens the app (third review N3-12). Reason: a
+   per-user preference alone would nag another Windows user.
+9. **Unlinking lives on the version's page** ("Unlink one account", "Unlink all accounts",
+   quiet rows), with a per-account choice: keep a copy of what it uses now, or put back
+   what it had before linking (offered only when that bring back would be accepted).
+   Details' "Link this account" switch became an "Unlink WoW3" or "Link WoW3" button.
+   Reason: the owner asked for a visible way to unlink one account; the switch claimed an
+   account was unlinked while its link stayed on disk (`IMPROVEMENTS.md` 1.1).
+10. **History is one list across every game version**, merged by time, with a filter by
+    version; undo can be limited to chosen accounts; an entry that cannot be undone says
+    why (`notUndoable`), and undo is offered only when it would be accepted. Reason: the
+    owner asked for one place to see every change; an Undo that is then refused erodes
+    trust.
+11. **A guard against copying a main that looks wiped** (`MainLooksReset`,
+    `SettingsLookReset`): a thing whose main file holds less than half of what the
+    accounts got last time (above a small floor) is left out unless the user answers "Copy
+    anyway". A first-copy version comparing with the account's own file
+    (`MainHasFarLess`, `SettingsMissingOnMain`) is in progress on 2026-12-09. Reason:
+    keybinds and macros reach Blizzard's servers at the next logout, so a wiped main would
+    spread beyond the PC (`IMPROVEMENTS.md` 1.3, third review N3-1).
+12. **Copy options reworked** (`COPY-OPTIONS.md`): eight things; addon settings, keybinds,
+    macros and HUD layout on by default; camera, nameplates, chat options and gameplay
+    options off by default and copied as chosen settings merged into the other account's
+    own `config-cache.wtf`, never the whole file (`linkstone_engine::settings`); the
+    whole-file "Game settings" and "Chat windows" copies are retired; changes detected per
+    group. The switches are one app-wide set in Settings. They stay off by default until
+    the owner's in-game test confirms a merged file is accepted at login. Reason: the
+    measured file holds settings that must never travel between licences, and chat windows
+    are per character, so the old whole-file copies did harm.
+13. **The journal learned what the new features need:** a copy "confirmed the same"
+    (nothing written, still counted as a copy), copies voided by a bring back so an account
+    reads against the copy before, one shared reader of copy history for the planner and
+    detection, reasons an entry cannot be undone, bring back and unlink for chosen
+    accounts, and `before_linking` (which operation holds what an account had before it
+    was linked). Inner links taken out of a restore point are recorded in the journal and
+    in `links-taken-out.json` (the core's older `links.json` is not used for this).
+    Reason: the rehearsal on a copy of a real install found an account whose keybinds
+    already matched the main's never showed "Needs update", and an undo that History
+    offered but the engine refused (commit `c48f2ee`).
+14. **"Back up everything now" is a crate of its own** (`linkstone-backup`) and works in
+    both builds: a version's whole settings folder copied to a folder the user picks, never
+    following a link, every file verified by hash, an "(unfinished)" name until verified,
+    the destination refused when it is inside the game (by identity, path form and from the
+    game's side), wired into the app through a narrow writer that allows only that folder,
+    and listed in History as kind `backup`. A browsable folder rather than a zip; `zip` and
+    `dunce` left the workspace. Reason: the owner wanted a full copy before trusting
+    Linkstone with anything, which the look-only build can already give safely.
+15. **The rehearsal is the gate before any real account.** `rehearsal --fake` may be run by
+    anyone; the real mode only by the overseeing session with the owner's word. It has 16
+    steps and, by the overseer's record, has passed on a faithful copy of a real install
+    with the source shown unchanged. Reason: proving the whole life cycle on a copy is the
+    cheapest way to find what fakes miss.
+16. **macOS packaging by hand only:** `.github/workflows/mac-app.yml` builds an ad-hoc
+    signed look-only app and, clearly named, a tester-only app with `changes`, never
+    notarised; the macOS bundle settings live in `src-tauri/tauri.macos.conf.json`. Reason:
+    a macOS minute costs ten times a Linux one, and no Mac release happens before signing
+    is decided and a tester has run the `MAC.md` checklist.
+
 ## 2026-12-08
 
 - **Name: Linkstone.** A private repo was created under that name.
@@ -272,7 +372,8 @@ older entry above disagrees, these win, and the older entry is marked.
    main folder swapped mid-run could link accounts outside the game.
 6. **Restore points never hold links** (second engine review N-1). Links found inside a
    settings folder are recorded in `links.json`, taken out before the folder is backed up,
-   and re-created exactly on undo. Reason: a restore point is the one thing a user may
+   and re-created exactly on undo. *Corrected in the evening section, item 13: the record
+   is in the journal and `links-taken-out.json`.* Reason: a restore point is the one thing a user may
    delete by hand, and deleting a folder that holds a junction with a tool that follows it
    deletes the target's files.
 7. **A question before making a different account the main than existing links lead to**,
@@ -284,7 +385,7 @@ older entry above disagrees, these win, and the older entry is marked.
    game writes at every logout of that character, never `AddOns.txt`; Forever's numeric
    folder is a server number, and its playstyle comes from codes in the character list file
    (medium confidence); class and level are not available without reading addon data, so
-   they are not shown.
+   they are not shown. *Superseded for class: the evening section, item 5.*
 10. **App identifier: `io.github.egsherlock.linkstone`**, provisional until the owner
     confirms it. Supersedes decision 12.
 11. **The toolchain is installed** on the owner's PC: Rust stable MSVC, Visual Studio Build

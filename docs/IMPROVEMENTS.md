@@ -13,6 +13,35 @@ combined History with a filter; unlinking per account on each version's page; cl
 colours on character names; the macOS build-out; "Back up everything now"; holding off
 shutdown during a change.
 
+## What is built (checked against the code at `a55f130`, 2026-12-09)
+
+Marked from the code and `src/text/en.ts`; "not checked" means the code was not read for
+it. Wording built "tonight" is still marked "owner has not reviewed" in `en.ts`.
+
+| Item | State |
+|---|---|
+| 1.1 Details switch | **Built:** a linked account shows "Unlink WoW3", an unlinked one "Link WoW3"; unlinking is a real change through the engine |
+| 1.2 One-press changes | **Partly:** linking from Home goes through the review; Update and Fix stay one press, with a line saying what the press does ("Copies your main's keybinds to 3 accounts. Backed up first.") and the wiped-main question first |
+| 1.3, 3.3 Wiped main | **Partly:** the guard asks when the main holds less than half of what the accounts got last time; a first copy is not guarded yet (in progress, `REVIEW-ENGINE-3.md` N3-1) |
+| 1.4 Card counts | **Built:** counts only the linked others ("3 accounts linked to WoW1") |
+| 1.5, 1.6 Settings switches and "always use" | **Built:** one app-wide "What Linkstone copies" group; the line now says copies happen when you link or update |
+| 1.7 "Is it safe?" line four | **Built** (wording) |
+| 1.8 Accounts another tool linked | **Partly:** the review can bring keybinds, macros and HUD layout into line; History says unlinking gives each its own copy back |
+| 1.9 Finished-screen tips | **Built** (the suggested wording) |
+| 1.10 Change main | **Partly:** the suggested sentence is built; the pick list's warnings not checked |
+| 1.11 Amber dots | **Built:** no dot for a test version or one put off |
+| 1.12 Dismiss "main changed" | **Not built:** the card has only "Update N accounts" |
+| 1.13 "Copy report" on failure | **Built** |
+| 1.14, 1.15 | Not checked |
+| 2.6 Look-only reads as broken | **Built:** the update-notice offer and switch are hidden until built, and the look-only build shows no pressable change action |
+| 3.6 Characters and realms | **Built in part:** class colours on names (`CHARACTERS.md` 8, `docs/ux/POLISH.md` 3.6) |
+| 3.9 Backups under control | **Partly:** storage is shown per version, and "Back up everything now" exists; no "Tidy up backups" |
+
+Top ten (section 5): 1, 2, 3, 4, 5 (wording, for the owner), 6 built; 7, 8, 9 partly; 10
+not built. Outright bugs (end of file): 1 to 4 fixed; 5 changed shape (the whole-file game
+settings copy is retired; the four settings groups are watched per group and are off by
+default), not re-checked.
+
 ---
 
 ## 1. Confusions and traps
