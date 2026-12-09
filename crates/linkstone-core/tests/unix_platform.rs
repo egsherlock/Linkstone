@@ -117,7 +117,8 @@ fn link_removal_leaves_the_targets_contents_alone() {
 
 #[test]
 fn broken_links_and_links_to_files_are_reported_as_such() {
-    // EX-05, EX-12 (K6) and EX-14 (K7: a symlink to a file is a file link).
+    // EX-05, EX-12 (K6). A symlink to a file is a link that leads nowhere usable: K6,
+    // never a stray file (K7) that would be moved, link and all, into a restore point.
     let install = FakeInstall::new();
     let v = install.version("_retail_", "wow", "World of Warcraft.app");
     let gone = v.broken_link_account("123456789#2");
@@ -138,13 +139,13 @@ fn broken_links_and_links_to_files_are_reported_as_such() {
     );
     assert!(matches!(
         n().inspect(&to_file.settings()).unwrap(),
-        Node::FileLink(_)
+        Node::DirLink(l) if l.target_is_dir == Some(false) && l.resolves_to.is_ok()
     ));
     assert_eq!(
         classify(&n(), &n(), &to_file.settings(), &ctx)
             .unwrap()
             .kind,
-        Kind::File
+        Kind::Broken
     );
     // A broken link can still be removed.
     let stored = match n().inspect(&gone.settings()).unwrap() {

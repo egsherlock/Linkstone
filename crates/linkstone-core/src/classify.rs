@@ -170,7 +170,16 @@ pub fn classify(
         Node::Directory { .. } => match walk::walk(fs, p) {
             Ok(entries) => {
                 let totals = walk::totals(&entries);
-                let kind = if totals.files == 0 {
+                let real_files = entries
+                    .iter()
+                    .filter(|e| e.kind != crate::platform::EntryKind::Directory)
+                    .filter(|e| {
+                        !e.rel
+                            .file_name()
+                            .is_some_and(crate::platform::is_system_litter)
+                    })
+                    .count();
+                let kind = if real_files == 0 {
                     Kind::RealEmpty
                 } else {
                     Kind::RealWithContent

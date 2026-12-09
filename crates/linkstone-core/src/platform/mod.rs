@@ -15,6 +15,8 @@ use std::sync::Arc;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 pub mod denial;
+pub mod location;
+pub mod processes;
 pub mod session;
 #[cfg(unix)]
 pub mod unix;
@@ -122,10 +124,11 @@ pub enum Node {
         link_count: u32,
         attributes: Attributes,
     },
-    /// A directory link: a junction, a directory symbolic link, or (Unix) a symlink whose
-    /// target is a directory or cannot be reached.
+    /// A directory link: a junction, a directory symbolic link, or (Unix) any symlink. On
+    /// Unix every symlink is reported here, whatever it leads to; one that does not lead
+    /// to a folder is broken (K6), told by [`LinkInfo::target_is_dir`].
     DirLink(LinkInfo),
-    /// A symbolic link to a file (K7).
+    /// A Windows symbolic link to a file (K7). Never returned on Unix.
     FileLink(LinkInfo),
     /// Any other reparse point (cloud placeholder, dedup, unknown): never touched (K8).
     OtherReparse { tag: u32, directory: bool },
@@ -221,6 +224,14 @@ pub struct CopiedFile {
     pub identity: FileIdentity,
     /// Digest of the bytes written, computed while writing.
     pub digest: FileDigest,
+}
+
+/// Files the system itself leaves in folders a person browses, which are not settings:
+/// Finder's `.DS_Store` on macOS. Always `false` elsewhere. They count as content
+/// nowhere (a folder holding only one is empty, K2) and are left out of restore
+/// manifests, because Finder rewrites them whenever the folder is opened.
+pub fn is_system_litter(name: &std::ffi::OsStr) -> bool {
+    cfg!(target_os = "macos") && name == ".DS_Store"
 }
 
 /// Chunk size for streamed reads.

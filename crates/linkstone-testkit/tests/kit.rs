@@ -158,9 +158,12 @@ fn every_situation_builds() {
             .exists()
     );
     let ro = v.read_only_shared_account("1#4", &main);
-    assert!(
-        matches!(n.inspect(&ro.settings()).unwrap(), Node::DirLink(l) if l.attributes.read_only)
-    );
+    // A read-only link object exists only on Windows (PM-03); on Unix the same fixture
+    // is an ordinary link.
+    assert!(matches!(
+        n.inspect(&ro.settings()).unwrap(),
+        Node::DirLink(l) if l.attributes.read_only == cfg!(windows)
+    ));
     let broken = v.broken_link_account("1#5");
     assert!(
         matches!(n.inspect(&broken.settings()).unwrap(), Node::DirLink(l) if l.resolves_to.is_err())
@@ -296,7 +299,9 @@ fn fake_clock_and_processes() {
     let p = FakeProcesses::new();
     assert!(p.running_processes().unwrap().is_empty());
     p.then(vec![FakeProcesses::process(
-        r"C:\Games\World of Warcraft\_retail_\Wow.exe",
+        std::path::Path::new("World of Warcraft")
+            .join("_retail_")
+            .join("Wow.exe"),
     )]);
     p.then_fail();
     p.set(vec![FakeProcesses::unreadable("Wow.exe")]);

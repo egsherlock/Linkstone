@@ -21,6 +21,11 @@ impl UserId {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    #[cfg(unix)]
+    pub(crate) fn from_uid(uid: u32) -> Self {
+        UserId(uid.to_string())
+    }
 }
 
 impl fmt::Display for UserId {

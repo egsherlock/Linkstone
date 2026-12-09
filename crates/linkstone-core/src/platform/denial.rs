@@ -63,6 +63,48 @@ pub fn diagnose(path: &Path) -> Result<Denial, PlatformError> {
     imp::diagnose(path)
 }
 
+/// A fuller answer than [`Denial`], with the causes that only exist on macOS. New causes
+/// may be added, so match with a wildcard arm.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+#[non_exhaustive]
+pub enum DenialReason {
+    /// What [`diagnose`] found; always this on Windows.
+    Diagnosed { denial: Denial },
+    /// The item or the folder it is in carries the user "Locked" flag (macOS `uchg`,
+    /// `uappnd`): the Mac's read-only. Its owner can clear it, so ask first, as CP-08
+    /// does for a read-only file.
+    Locked { at: std::path::PathBuf },
+    /// A flag only an administrator can clear (`schg`), or System Integrity Protection
+    /// (`SF_RESTRICTED`). Linkstone never changes these.
+    SystemProtected { at: std::path::PathBuf },
+    /// macOS privacy protection (TCC) refused access: the folder is in Desktop, Documents,
+    /// Downloads, iCloud Drive, or on a removable or network volume, and Linkstone has
+    /// not been allowed there (System Settings, Privacy & Security, Files and Folders).
+    PrivacyProtected,
+    /// The folder it is in belongs to another user, or is sticky and the item is someone
+    /// else's: the "may belong to another user on this computer" message.
+    OtherOwner { owner: super::session::UserId },
+}
+
+/// Why `path` cannot be changed, with the macOS causes told apart (PM-01, PM-05, MAC.md
+/// 4). Windows returns [`DenialReason::Diagnosed`]. On Unix, in order: flags on the item,
+/// then on its folder; the folder's ownership and sticky bit; the folder's write
+/// permission (EACCES: ownership, EPERM on macOS: privacy protection); else
+/// [`Denial::Unknown`]. Nothing is changed or started.
+pub fn explain(path: &Path) -> Result<DenialReason, PlatformError> {
+    #[cfg(windows)]
+    {
+        Ok(DenialReason::Diagnosed {
+            denial: diagnose(path)?,
+        })
+    }
+    #[cfg(unix)]
+    {
+        imp::explain(path)
+    }
+}
+
 /// How many files under a folder are put to Restart Manager.
 pub const MAX_FILES: usize = 2000;
 
@@ -248,8 +290,10 @@ mod imp {
     use std::os::unix::ffi::OsStrExt;
     use std::path::Path;
 
-    use super::Denial;
+    use super::{Denial, DenialReason};
+    use crate::platform::session::UserId;
     use crate::platform::{PlatformError, PlatformErrorKind};
+    use std::os::unix::fs::MetadataExt;
 
     /// Unix renames and removals need write and search on the parent folder; that is
     /// the only cheap question. Open files do not block them, so a refusal with the
@@ -267,6 +311,89 @@ mod imp {
             Denial::NoPermission
         } else {
             Denial::Unknown
+        })
+    }
+
+    #[cfg(target_os = "macos")]
+    fn flags(md: &std::fs::Metadata) -> u32 {
+        use std::os::macos::fs::MetadataExt as _;
+        md.st_flags()
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn flags(_md: &std::fs::Metadata) -> u32 {
+        0
+    }
+
+    fn flag_reason(md: &std::fs::Metadata, at: &Path) -> Option<DenialReason> {
+        use crate::platform::unix::{
+            SF_APPEND, SF_IMMUTABLE, SF_RESTRICTED, UF_APPEND, UF_IMMUTABLE,
+        };
+        let f = flags(md);
+        if f & (SF_IMMUTABLE | SF_APPEND | SF_RESTRICTED) != 0 {
+            Some(DenialReason::SystemProtected {
+                at: at.to_path_buf(),
+            })
+        } else if f & (UF_IMMUTABLE | UF_APPEND) != 0 {
+            Some(DenialReason::Locked {
+                at: at.to_path_buf(),
+            })
+        } else {
+            None
+        }
+    }
+
+    pub fn explain(path: &Path) -> Result<DenialReason, PlatformError> {
+        const OP: &str = "explain";
+        let err = |e: &std::io::Error, p: &Path| PlatformError::from_io(OP, p, e);
+        let Some(parent) = path.parent() else {
+            return Ok(DenialReason::Diagnosed {
+                denial: Denial::Unknown,
+            });
+        };
+        let item = std::fs::symlink_metadata(path).map_err(|e| err(&e, path))?;
+        if let Some(r) = flag_reason(&item, path) {
+            return Ok(r);
+        }
+        let folder = std::fs::symlink_metadata(parent).map_err(|e| err(&e, parent))?;
+        if let Some(r) = flag_reason(&folder, parent) {
+            return Ok(r);
+        }
+        // SAFETY: geteuid cannot fail.
+        let me = unsafe { libc::geteuid() };
+        // S_ISVTX, the sticky bit (chmod(2)); its C type differs between Linux and macOS.
+        let sticky = folder.mode() & 0o1000 != 0;
+        if sticky && item.uid() != me && folder.uid() != me && me != 0 {
+            return Ok(DenialReason::OtherOwner {
+                owner: UserId::from_uid(item.uid()),
+            });
+        }
+        let c = CString::new(parent.as_os_str().as_bytes())
+            .map_err(|_| PlatformError::new(OP, Some(path), PlatformErrorKind::BadPath, None))?;
+        // SAFETY: NUL-terminated; access(2) only asks.
+        if unsafe { libc::access(c.as_ptr(), libc::W_OK | libc::X_OK) } != 0 {
+            let errno = std::io::Error::last_os_error().raw_os_error();
+            return Ok(match errno {
+                // macOS privacy protection answers EPERM where the mode bits would allow.
+                Some(libc::EPERM) if cfg!(target_os = "macos") => DenialReason::PrivacyProtected,
+                Some(libc::EACCES) if folder.uid() != me => DenialReason::OtherOwner {
+                    owner: UserId::from_uid(folder.uid()),
+                },
+                _ => DenialReason::Diagnosed {
+                    denial: Denial::NoPermission,
+                },
+            });
+        }
+        // Reading the folder can still be refused by privacy protection while access(2)
+        // says yes (TCC is checked when the folder is opened).
+        if cfg!(target_os = "macos")
+            && let Err(e) = std::fs::read_dir(parent)
+            && e.raw_os_error() == Some(libc::EPERM)
+        {
+            return Ok(DenialReason::PrivacyProtected);
+        }
+        Ok(DenialReason::Diagnosed {
+            denial: Denial::Unknown,
         })
     }
 }

@@ -166,7 +166,11 @@ pub fn describe(
     }
     let mut entries = Vec::new();
     let kind = if info.is_dir {
-        for e in walk::walk(fs, path)? {
+        for e in walk::walk(fs, path)?.into_iter().filter(|e| {
+            !e.rel
+                .file_name()
+                .is_some_and(crate::platform::is_system_litter)
+        }) {
             match e.kind {
                 EntryKind::Directory => {}
                 EntryKind::Link => {
@@ -313,7 +317,11 @@ pub fn describe_keeping_links(
     }
     let mut entries = Vec::new();
     let mut inner = Vec::new();
-    for e in walk::walk(fs, path)? {
+    for e in walk::walk(fs, path)?.into_iter().filter(|e| {
+        !e.rel
+            .file_name()
+            .is_some_and(crate::platform::is_system_litter)
+    }) {
         let at = path.join(&e.rel);
         match e.kind {
             EntryKind::Directory => {}
