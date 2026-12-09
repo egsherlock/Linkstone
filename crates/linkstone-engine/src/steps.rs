@@ -132,10 +132,23 @@ pub enum Step {
         #[serde(default)]
         pin: Option<FileIdentity>,
     },
-    /// A re-created link at P stores exactly the recorded target (bring back).
+    /// A re-created link at P stores exactly the recorded target (bring back). A different
+    /// target is accepted only when step `from_step` (its re-creation) recorded that it
+    /// fell back to a junction (second review N-11).
     VerifyLink {
         at: EncodedPath,
         stored: EncodedPath,
+        #[serde(default)]
+        from_step: Option<usize>,
+    },
+    /// Take a link found inside a folder out of it, through its own handle, before the
+    /// folder moves into a restore point: restore points never hold links (second review
+    /// N-1). Recorded exactly in `note`; put back by re-creating it at `temp` and renaming
+    /// it into place.
+    TakeOutLink {
+        at: EncodedPath,
+        temp: EncodedPath,
+        note: LinkNote,
     },
     /// What came back has the identity it had in the restore point (U4).
     VerifyMoved { at: EncodedPath, id: IdSource },
@@ -181,6 +194,7 @@ impl Step {
             Step::Place { .. } => "place",
             Step::Verify { .. } => "verify",
             Step::VerifyLink { .. } => "verifyLink",
+            Step::TakeOutLink { .. } => "takeOutLink",
             Step::VerifyMoved { .. } => "verifyMoved",
             Step::DropParked { .. } => "dropParked",
             Step::Adopt { .. } => "adopt",
@@ -426,7 +440,64 @@ impl Ctx<'_> {
     }
 
     fn sha_of(&self, p: &Path) -> Result<String, StepError> {
-        Ok(restore::sha256_hex(&self.platform.fs.read_file(p)?))
+        Ok(self.platform.fs.hash_file(p)?.sha256)
+    }
+
+    /// Re-create a recorded link at `temp` and rename it onto `at` (idempotent): the way
+    /// a link taken out of a folder is put back.
+    fn bring_link(
+        &self,
+        temp: &EncodedPath,
+        at: &EncodedPath,
+        note: &LinkNote,
+    ) -> Result<(), StepError> {
+        let fs = self.platform.fs.as_ref();
+        let links = self.platform.links.as_ref();
+        let (t, a) = (self.abs(temp), self.abs(at));
+        self.fenced(&t)?;
+        self.fenced(&a)?;
+        match self.node(&a)? {
+            Node::DirLink(l) if l.stored_target == note.stored.as_os_str() => {
+                if let Node::DirLink(tl) = self.node(&t)? {
+                    self.act(&t, || links.remove_dir_link(&t, &tl.stored_target))?;
+                }
+                return Ok(());
+            }
+            Node::Absent => {}
+            _ => return Err(attention(AttentionKind::Changed, at, None)),
+        }
+        match self.node(&t)? {
+            Node::DirLink(_) => {}
+            Node::Absent => recreate(self, &t, note)?,
+            Node::Directory { .. } if self.is_empty_dir(&t)? => {
+                self.remove_torn_folder(&t)?;
+                recreate(self, &t, note)?;
+            }
+            _ => return Err(attention(AttentionKind::UnexpectedTempItem, temp, None)),
+        }
+        self.act(&t, || fs.move_exclusive(&t, &a))?;
+        Ok(())
+    }
+
+    /// Note, in the restore point, the links that were inside something set aside.
+    fn note_appeared(
+        &self,
+        rp: &RestorePointId,
+        what: &EncodedPath,
+        inside: &[crate::content::Inside],
+    ) -> Result<(), StepError> {
+        let point = self.point(rp)?;
+        let key = restore::sha256_hex(what.display_lossy().as_bytes());
+        let file = point.path.join(format!("appeared-{}.json", &key[..12]));
+        if self.id_at(&file)?.is_some() {
+            return Ok(());
+        }
+        let list: Vec<InnerLink> = inside.iter().map(|l| l.inner(what)).collect();
+        let bytes = serde_json::to_vec_pretty(&json!({ "item": what, "links": list }))
+            .map_err(|e| unexpected(e.to_string()))?;
+        self.fenced(&file)?;
+        self.platform.fs.write_new_file(&file, &bytes)?;
+        Ok(())
     }
 
     /// Move an item at one of this step's own temp names, or something that appeared in
@@ -445,11 +516,57 @@ impl Ctx<'_> {
             .map(|n| n.to_os_string())
             .unwrap_or_default();
         name.push(format!(" ({why})"));
-        let original = what.as_path().with_file_name(name);
+        let original = what.as_path().with_file_name(&name);
+        let from = self.abs(what);
+        match self.node(&from)? {
+            // A link appeared: moved aside beside itself as a link object, never followed,
+            // and noted in the restore point (second review N-5). Restore points never hold
+            // links (N-1).
+            Node::DirLink(l) | Node::FileLink(l) => {
+                let top = crate::content::Inside {
+                    rel: EncodedPath::new(""),
+                    dir_link: true,
+                    info: l,
+                };
+                self.note_appeared(rp, what, &[top])?;
+                let beside = self.abs(&EncodedPath::from(original.as_path()));
+                self.fenced(&from)?;
+                self.fenced(&beside)?;
+                self.act(&from, || fs.move_exclusive(&from, &beside))?;
+                return Ok(());
+            }
+            // A folder: links inside are recorded, then taken out, before it moves.
+            Node::Directory { .. } => {
+                let d = crate::content::describe(
+                    fs,
+                    self.platform.links.as_ref(),
+                    &from,
+                    what.clone(),
+                    String::new(),
+                    false,
+                )
+                .map_err(StepError::from)?;
+                if d.inside.iter().any(|l| !l.dir_link) {
+                    return Err(attention(AttentionKind::Changed, what, None));
+                }
+                if !d.inside.is_empty() {
+                    self.note_appeared(rp, what, &d.inside)?;
+                    for l in &d.inside {
+                        let at = from.join(l.rel.as_path());
+                        self.fenced(&at)?;
+                        self.act(&at, || {
+                            self.platform
+                                .links
+                                .remove_dir_link(&at, &l.info.stored_target)
+                        })?;
+                    }
+                }
+            }
+            _ => {}
+        }
         let slot = self
             .store
             .prepare_item(fs, self.platform.links.as_ref(), &point, &original)?;
-        let from = self.abs(what);
         self.fenced(&from)?;
         self.fenced(&slot)?;
         self.linkstone_ok(&[&EncodedPath::from(Path::new(LINKSTONE_DIR))])?;
@@ -492,7 +609,7 @@ pub(crate) fn run(
             let point = if inner.is_empty() {
                 ctx.store.create(fs, manifest)?
             } else {
-                ctx.store.create_with_links(fs, manifest, inner)?
+                make_point_with_links(ctx, manifest, inner)?
             };
             for slot in slots {
                 ctx.store.prepare_item(fs, links, &point, slot.as_path())?;
@@ -589,14 +706,39 @@ pub(crate) fn run(
                 )))
             }
         }
-        Step::VerifyLink { at, stored } => match ctx.node(&ctx.abs(at))? {
-            Node::DirLink(l) if l.stored_target == stored.as_os_str() => Ok(json!({})),
-            Node::DirLink(_) => Ok(json!({ "fallback": "junction" })),
-            _ => Err(unexpected(format!(
-                "{} did not come back as a link",
-                ctx.abs(at).display()
-            ))),
-        },
+        Step::VerifyLink {
+            at,
+            stored,
+            from_step,
+        } => {
+            let fell_back = from_step
+                .and_then(|k| outs.get(k))
+                .and_then(Option::as_ref)
+                .is_some_and(|o| o.get("fallback").is_some());
+            match ctx.node(&ctx.abs(at))? {
+                Node::DirLink(l) if l.stored_target == stored.as_os_str() => Ok(json!({})),
+                Node::DirLink(_) if fell_back => Ok(json!({ "fallback": "junction" })),
+                _ => Err(unexpected(format!(
+                    "{} did not come back as recorded",
+                    ctx.abs(at).display()
+                ))),
+            }
+        }
+        Step::TakeOutLink { at, note, .. } => {
+            let a = ctx.abs(at);
+            ctx.fenced(&a)?;
+            match ctx.node(&a)? {
+                Node::DirLink(l) if l.stored_target == note.stored.as_os_str() => {}
+                _ => {
+                    return Err(unexpected(format!(
+                        "{} changed since the plan",
+                        a.display()
+                    )));
+                }
+            }
+            let removed = ctx.act(&a, || links.remove_dir_link(&a, note.stored.as_os_str()))?;
+            Ok(json!({ "clearedReadOnly": removed.cleared_read_only }))
+        }
         Step::VerifyMoved { at, id } => {
             let expected = ctx.resolve_id(*id, outs, steps)?;
             let found = ctx.id_at(&ctx.abs(at))?;
@@ -621,20 +763,14 @@ pub(crate) fn run(
         } => {
             let (t, s) = (ctx.abs(temp), ctx.abs(source));
             ctx.fenced(&t)?;
-            let bytes = fs.read_file(&s)?;
-            if &restore::sha256_hex(&bytes) != sha {
+            // Streamed, written fresh (CP-09); the digest is of what was written.
+            let copied = fs.copy_file_fresh(&s, &t)?;
+            // CP-05: the temp holds exactly the main's bytes as planned.
+            if copied.digest.sha256 != *sha {
+                fs.remove_own_file(&t, copied.identity)?;
                 return Err(unexpected("the main's file changed since the plan"));
             }
-            let id = fs.write_new_file(&t, &bytes)?;
-            drop(bytes);
-            // CP-05: the temp holds exactly the main's bytes, and the main's file is
-            // unchanged at the end.
-            let ok = ctx.sha_of(&t)? == *sha && ctx.sha_of(&s)? == *sha;
-            if !ok {
-                fs.remove_own_file(&t, id)?;
-                return Err(unexpected("the copied file did not verify"));
-            }
-            Ok(json!({ "id": id }))
+            Ok(json!({ "id": copied.identity }))
         }
         Step::CopyTree { source, temp, .. } => {
             let (src, t) = (ctx.target(source), ctx.abs(temp));
@@ -650,10 +786,9 @@ pub(crate) fn run(
                         fs.create_dir(&t.join(&e.rel))?;
                     }
                     linkstone_core::platform::EntryKind::File => {
-                        let bytes = fs.read_file(&src.join(&e.rel))?;
-                        fs.write_new_file(&t.join(&e.rel), &bytes)?;
-                        bytes_total += bytes.len() as u64;
-                        hashes.push((e.rel.clone(), restore::sha256_hex(&bytes)));
+                        let c = fs.copy_file_fresh(&src.join(&e.rel), &t.join(&e.rel))?;
+                        bytes_total += c.digest.len;
+                        hashes.push((e.rel.clone(), c.digest.sha256));
                     }
                     linkstone_core::platform::EntryKind::Link => skipped += 1,
                 }
@@ -663,11 +798,8 @@ pub(crate) fn run(
             if copied.files != hashes.len() as u64 || copied.bytes != bytes_total {
                 return Err(unexpected("the copied folder did not verify"));
             }
-            for (rel, sha) in &hashes {
-                if ctx.sha_of(&t.join(rel))? != *sha {
-                    return Err(unexpected("the copied folder did not verify"));
-                }
-            }
+            // Each file's digest was taken while it was written (copy_file_fresh); the
+            // walk above checks that every one is there with its size.
             Ok(json!({
                 "id": dir_id,
                 "files": hashes.len(),
@@ -746,6 +878,11 @@ pub(crate) fn probe(
         Step::Verify { .. } | Step::VerifyMoved { .. } | Step::VerifyLink { .. } => {
             Ok(Probe::NotDone)
         }
+        Step::TakeOutLink { at, note, .. } => match ctx.node(&ctx.abs(at))? {
+            Node::Absent => Ok(Probe::Done),
+            Node::DirLink(l) if l.stored_target == note.stored.as_os_str() => Ok(Probe::NotDone),
+            _ => Err(attention(AttentionKind::Changed, at, None)),
+        },
         Step::DropParked { park, stored } => match ctx.node(&ctx.abs(park))? {
             Node::Absent => Ok(Probe::Done),
             Node::DirLink(l) if l.stored_target == stored.as_os_str() => Ok(Probe::NotDone),
@@ -793,11 +930,17 @@ pub(crate) fn undo(
                 (Some(x), from_now, Some(b)) if b == x => {
                     if from_now.is_some() {
                         // Something appeared where ours must go back (the game, another
-                        // tool). Set it aside into the restore point, never over it.
+                        // tool). Set it aside, never over it: a file or folder into the
+                        // restore point (links inside taken out first), a link beside
+                        // itself as a link object (second review N-1, N-5).
                         match (rp, ctx.node(&f)?) {
-                            (Some(rp), Node::Directory { .. } | Node::File { .. }) => {
-                                ctx.set_aside(rp, from, "appeared during the change")?
-                            }
+                            (
+                                Some(rp),
+                                Node::Directory { .. }
+                                | Node::File { .. }
+                                | Node::DirLink(_)
+                                | Node::FileLink(_),
+                            ) => ctx.set_aside(rp, from, "appeared during the change")?,
                             _ => return Err(two_places(from, to)),
                         }
                     }
@@ -897,6 +1040,7 @@ pub(crate) fn undo(
             Node::DirLink(l) if l.stored_target == stored.as_os_str() => Ok(()),
             _ => Err(attention(AttentionKind::OldLinkGone, park, None)),
         },
+        Step::TakeOutLink { at, temp, note } => ctx.bring_link(temp, at, note),
         Step::WriteTemp { temp, sha, rp, .. } => {
             let t = ctx.abs(temp);
             let Some(found) = ctx.id_at(&t)? else {
@@ -933,4 +1077,96 @@ pub(crate) fn undo(
             }
         }
     }
+}
+
+/// Re-create a recorded link exactly at `t` (EX-13: a directory symbolic link that cannot
+/// be made comes back as a junction to the same folder, when that folder exists).
+fn recreate(ctx: &Ctx, t: &Path, note: &LinkNote) -> Result<(), StepError> {
+    let links = ctx.platform.links.as_ref();
+    let kind = note.kind.unwrap_or(LinkKind::Junction);
+    let print = note.print.as_ref().map(EncodedPath::as_os_str);
+    match links.recreate_dir_link(t, kind, note.stored.as_os_str(), print) {
+        Ok(_) => Ok(()),
+        Err(e) if e.kind == PlatformErrorKind::Unsupported => match note.target.as_ref() {
+            Some(target) => {
+                ctx.act(t, || links.create_dir_link(t, target.as_path()))?;
+                Ok(())
+            }
+            None => Err(e.into()),
+        },
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// The list of links taken out of a restore point's items (N-1), in the core's
+/// `LinkList` format. Not the core's `links.json`, which lists links kept *inside* a
+/// restore point (an earlier design): this restore point holds none.
+pub const LINKS_TAKEN_OUT_FILE: &str = "links-taken-out.json";
+
+/// The links-taken-out list of a restore point: `Ok(None)` when it has none.
+pub(crate) fn read_links_taken_out(
+    fs: &dyn linkstone_core::platform::Fs,
+    store: &Store,
+    id: &RestorePointId,
+) -> Result<Option<Vec<InnerLink>>, String> {
+    let path = store.root().join(id.as_str()).join(LINKS_TAKEN_OUT_FILE);
+    match fs.read_file(&path) {
+        Ok(bytes) => match serde_json::from_slice::<linkstone_core::restore::LinkList>(&bytes) {
+            Ok(l) if &l.id == id => Ok(Some(l.links)),
+            Ok(l) => Err(format!("the list names {}", l.id)),
+            Err(e) => Err(e.to_string()),
+        },
+        Err(e) if e.is_not_found() => Ok(None),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// A restore point whose items had links inside: those links were taken out first
+/// (second review N-1), so the point holds none. `links.json` records them exactly, and
+/// the text file says where each pointed and that bringing the backup back puts them back.
+fn make_point_with_links(
+    ctx: &Ctx,
+    manifest: &Manifest,
+    inner: &[InnerLink],
+) -> Result<RestorePoint, StepError> {
+    use linkstone_core::restore::{FILES_DIR, HOW_TO_FILE, LinkList, MANIFEST_FILE};
+    let fs = ctx.platform.fs.as_ref();
+    let path = ctx.store.root().join(manifest.id.as_str());
+    let identity = fs.create_dir(&path)?;
+    fs.create_dir(&path.join(FILES_DIR))?;
+    let bytes = serde_json::to_vec_pretty(manifest).map_err(|e| unexpected(e.to_string()))?;
+    fs.write_new_file(&path.join(MANIFEST_FILE), &bytes)?;
+    let list = LinkList {
+        v: linkstone_core::restore::MANIFEST_VERSION,
+        id: manifest.id.clone(),
+        links: inner.to_vec(),
+    };
+    let bytes = serde_json::to_vec_pretty(&list).map_err(|e| unexpected(e.to_string()))?;
+    fs.write_new_file(&path.join(LINKS_TAKEN_OUT_FILE), &bytes)?;
+    let mut text = restore::how_to_text(manifest);
+    text.push_str(
+        "\r\nSome folders inside were shared from other places by links. Linkstone took those\r\n",
+    );
+    text.push_str(
+        "links out before moving the settings here (nothing they pointed at was changed), so\r\n",
+    );
+    text.push_str(
+        "this backup holds no links. Bringing this backup back puts them back. To put one back\r\n",
+    );
+    text.push_str("by hand, make a folder link at the place listed, pointing where it says:\r\n");
+    for l in inner {
+        text.push_str(&format!(
+            "  - {}{}{} pointed at {}\r\n",
+            l.item.display_lossy(),
+            std::path::MAIN_SEPARATOR,
+            l.path.display_lossy(),
+            l.stored_target.display_lossy()
+        ));
+    }
+    fs.write_new_file(&path.join(HOW_TO_FILE), text.as_bytes())?;
+    Ok(RestorePoint {
+        id: manifest.id.clone(),
+        path,
+        identity,
+    })
 }

@@ -282,7 +282,34 @@ pub struct Expect<'a> {
     pub main_settings: Option<PathBuf>,
 }
 
+/// Second review N-1: no restore point ever holds a reparse point.
+pub fn no_links_in_restore_points(fx: &Fx) -> Result<(), String> {
+    use linkstone_core::platform::{EntryKind, Fs};
+    let n = Native::default();
+    let root = fx.v.linkstone_dir().join("restore-points");
+    let mut stack = vec![root];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = n.read_dir(&dir) else {
+            continue;
+        };
+        for e in entries {
+            let p = dir.join(&e.name);
+            match e.kind {
+                EntryKind::Link => {
+                    return Err(format!("a restore point holds a link: {}", p.display()));
+                }
+                EntryKind::Directory => stack.push(p),
+                EntryKind::File => {}
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn check(fx: &Fx, e: &Expect, what: &str) {
+    if let Err(m) = no_links_in_restore_points(fx) {
+        panic!("{what}: {m}");
+    }
     let all = fx.snap();
     let acc = fx.snap_accounts();
     linkstone_testkit::assert_nothing_lost(e.before_all, &all);

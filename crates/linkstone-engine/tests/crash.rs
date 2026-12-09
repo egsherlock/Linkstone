@@ -252,7 +252,22 @@ fn sc_link() -> (Fx, Request) {
         v.old_tool_shared_account("100#5", &m, "20240101");
         names(&["100#1", "100#2", "100#3", "100#4", "100#5"])
     });
+    inner_link(&fx, 1);
     (fx, Request::new(RequestKind::Link).with_share(binds_only()))
+}
+
+/// A link inside account `i`'s settings to a folder outside the game (second review N-1:
+/// taken out before the folder goes into a restore point, put back with it).
+fn inner_link(fx: &Fx, i: usize) {
+    let out = fx.install.elsewhere().join(format!("inner-{i}"));
+    linkstone_testkit::tree::mkdir(fx.install.guard(), &out);
+    linkstone_testkit::tree::write(
+        fx.install.guard(),
+        &out.join("data.lua"),
+        b"data
+",
+    );
+    linkstone_testkit::tree::junction(fx.install.guard(), &fx.p(i).join("Linked"), &out);
 }
 
 /// Crash fixtures copy one file kind; every copy rule has its own tests in `link.rs`.
@@ -392,6 +407,7 @@ fn sc_bring_back() -> (Fx, Request) {
         v.add_account_without_settings("100#3");
         names(&["100#1", "100#2", "100#3"])
     });
+    inner_link(&fx, 1);
     let r = linked(&fx);
     (fx, Request::new(RequestKind::BringBack { from: r.op }))
 }

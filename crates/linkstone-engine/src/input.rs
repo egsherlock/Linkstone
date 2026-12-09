@@ -130,6 +130,16 @@ pub struct Answers {
     pub winner: Option<Winner>,
     /// Bring back what is left of a partly missing restore point (EX-20). Default: no.
     pub accept_partial: bool,
+    /// Second review N-2: make the chosen main the shared settings even though existing
+    /// links already lead to another account (whose folder is kept in a backup). Default:
+    /// no.
+    #[serde(default)]
+    pub replace_shared: bool,
+    /// N-1, N-3: bring back even though the record of links taken out is missing or
+    /// differs (the history's own record is used), or an old link now leads into the game
+    /// folder. Default: no.
+    #[serde(default)]
+    pub accept_changed_links: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

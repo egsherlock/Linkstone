@@ -168,6 +168,24 @@ fn main_changed(blockers: &[Blocker]) -> Option<EngineError> {
     })
 }
 
+/// Take the install lock, retrying briefly: another window's look-only probe holds it
+/// for an instant (second review N-7), which must not read as "another window working".
+pub(crate) fn open_journal(
+    platform: &Platform,
+    dir: &std::path::Path,
+) -> Result<(Journal, linkstone_core::journal::Contents), linkstone_core::CoreError> {
+    let mut tries = 0;
+    loop {
+        match Journal::open(platform.fs.clone(), platform.clock.clone(), dir) {
+            Err(linkstone_core::CoreError::OtherWindow) if tries < 10 => {
+                tries += 1;
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            other => return other,
+        }
+    }
+}
+
 /// Rebuild the plan and refuse it if it differs from the one shown.
 fn rebuilt(
     platform: &Platform,
@@ -176,7 +194,17 @@ fn rebuilt(
     op: OpId,
     lock_held_by_us: bool,
 ) -> Result<Built, EngineError> {
-    let built = build(platform, version, &plan.request, None, op, lock_held_by_us)?;
+    // Content is hashed only under the lock, once, for what will be moved or copied; a
+    // check without the lock compares names, sizes, times and identities (L-4).
+    let built = build(
+        platform,
+        version,
+        &plan.request,
+        None,
+        op,
+        lock_held_by_us,
+        lock_held_by_us,
+    )?;
     if let Some(e) = main_changed(&built.plan.blockers) {
         return Err(e);
     }
@@ -233,11 +261,7 @@ pub fn exec(
     }
     // EX-21: Linkstone's folders are plain folders on the version's volume.
     store.prepare(fs, platform.identity.as_ref(), platform.links.as_ref())?;
-    let (journal, contents) = Journal::open(
-        platform.fs.clone(),
-        platform.clock.clone(),
-        &store.linkstone_dir(),
-    )?;
+    let (journal, contents) = open_journal(platform, &store.linkstone_dir())?;
     if !contents.unfinished_ops().is_empty() {
         return Err(EngineError::RecoveryNeeded);
     }

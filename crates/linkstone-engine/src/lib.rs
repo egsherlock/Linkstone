@@ -13,6 +13,7 @@
 //!    [`RequestKind::BringBack`].
 
 pub mod attention;
+pub(crate) mod content;
 pub mod error;
 pub mod exec;
 pub mod fence;

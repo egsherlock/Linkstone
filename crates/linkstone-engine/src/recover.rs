@@ -90,11 +90,7 @@ pub fn recover(
         }
     }
     let fence = Fence::new(fs, platform.identity.as_ref(), &version.folder)?;
-    let (journal, contents) = match Journal::open(
-        platform.fs.clone(),
-        platform.clock.clone(),
-        &store.linkstone_dir(),
-    ) {
+    let (journal, contents) = match crate::exec::open_journal(platform, &store.linkstone_dir()) {
         Ok(j) => j,
         Err(e @ (CoreError::HistoryDamaged { .. } | CoreError::NewerHistory { .. })) => {
             report.look_only = Some(e.code());
@@ -256,7 +252,6 @@ fn sweep(
             continue;
         };
         let mut items = Vec::new();
-        let mut inner_links = Vec::new();
         let mut removed = Vec::new();
         let mut moves = Vec::new();
         let mut drops = Vec::new();
@@ -289,18 +284,18 @@ fn sweep(
                     });
                 }
                 Node::File { identity, .. } | Node::Directory { identity, .. } => {
-                    match restore::describe_keeping_links(
+                    // A leftover of Linkstone's own never holds links; one that does is
+                    // not Linkstone's and is left alone (restore points never hold links).
+                    match crate::content::describe(
                         fs,
                         links,
                         &path,
                         rel.clone(),
                         format!("Unfinished work found beside {}'s settings", a.label),
+                        true,
                     ) {
-                        Ok((item, inner)) => {
-                            items.push(item);
-                            inner_links.extend(inner);
-                        }
-                        Err(_) => continue,
+                        Ok(d) if d.inside.is_empty() => items.push(d.item),
+                        _ => continue,
                     }
                     moves.push((rel.clone(), identity));
                 }
@@ -328,7 +323,7 @@ fn sweep(
         let mut steps = vec![Step::MakeRestorePoint {
             manifest,
             slots,
-            links: inner_links,
+            links: Vec::new(),
         }];
         for (from, id) in moves {
             let to = EncodedPath::from(

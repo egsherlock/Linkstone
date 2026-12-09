@@ -82,6 +82,10 @@ pub const U_FILE: &str = "Ufile";
 pub const M1: &str = "M1";
 /// Done (main change): the old main's real folder is now the new main's P (MC-01 step 2).
 pub const M2: &str = "M2";
+/// Done (second review N-1): a link found inside a folder that is about to go into a
+/// restore point was removed through its own handle, after being recorded exactly; the
+/// restore point holds no link. Put back by re-creating it.
+pub const TAKE_OUT_LINK: &str = "takeOutLink";
 /// Done (start-up tidy, EX-18): a leftover temp item is in a restore point.
 pub const SWEEP: &str = "sweep";
 
@@ -140,6 +144,7 @@ fn step_paths(step: &Step) -> Vec<&EncodedPath> {
         Step::Move { from, to, .. } => vec![from, to],
         Step::MakeLink { temp, .. }
         | Step::RecreateLink { temp, .. }
+        | Step::TakeOutLink { temp, .. }
         | Step::WriteTemp { temp, .. }
         | Step::CopyTree { temp, .. } => {
             vec![temp]
@@ -222,6 +227,7 @@ pub(crate) fn name_steps(
                 Step::Verify { .. } => (S5, Value::Null),
                 Step::VerifyMoved { .. } | Step::VerifyLink { .. } => (U4, Value::Null),
                 Step::RecreateLink { .. } => (U_LINK, Value::Null),
+                Step::TakeOutLink { .. } => (TAKE_OUT_LINK, Value::Null),
                 Step::DropParked { .. } => (REMOVE_OLD_LINK, Value::Null),
             };
             StepRecord {

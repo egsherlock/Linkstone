@@ -771,12 +771,9 @@ fn x8_x9_the_reviewers_torn_shapes_recover() {
         ..ShareSet::default()
     }));
     fx.faulty.reset();
-    fx.faulty.inject_named(
-        ops::WRITE_NEW_FILE,
-        // The restore point's manifest and text file come first.
-        3,
-        linkstone_testkit::Fault::Crash,
-    );
+    // The copy into the temp file is the first streamed copy.
+    fx.faulty
+        .inject_named(ops::COPY_FILE_FRESH, 1, linkstone_testkit::Fault::Crash);
     assert!(catch_crash(|| fx.exec(&p)).is_err());
     fx.faulty.reset();
     let op = unfinished_op(&fx);
@@ -1495,10 +1492,25 @@ fn section_4_notes_newer_characters_folder_target_and_missing_backup_file() {
     );
 }
 
+/// Peak working set of this test process, in MB.
+fn peak_mb() -> f64 {
+    use windows_sys::Win32::System::ProcessStatus::{
+        K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
+    };
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    // SAFETY: a zeroed counters struct with its size set, for the current process.
+    unsafe {
+        let mut c: PROCESS_MEMORY_COUNTERS = std::mem::zeroed();
+        c.cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+        K32GetProcessMemoryInfo(GetCurrentProcess(), &mut c, c.cb);
+        c.PeakWorkingSetSize as f64 / 1_000_000.0
+    }
+}
+
 #[test]
 fn l4_large_main_timings() {
     if std::env::var_os("LINKSTONE_EXHAUSTIVE").is_none() {
-        eprintln!("skipped: set LINKSTONE_EXHAUSTIVE=1");
+        eprintln!("skipped: set LINKSTONE_EXHAUSTIVE=1 (and build with --release to measure)");
         return;
     }
     let fx = Fx::new(|v| {
@@ -1518,25 +1530,77 @@ fn l4_large_main_timings() {
         v.shared_account("100#3", &m);
         names(&["100#1", "100#2", "100#3"])
     });
-    let t = std::time::Instant::now();
-    let p = fx.plan(&link());
-    let plan_time = t.elapsed();
-    let t = std::time::Instant::now();
-    let r = fx.exec(&p);
-    let exec_time = t.elapsed();
-    assert_eq!(r.done.len(), 2);
-    let t = std::time::Instant::now();
-    let pu = fx.plan(&Request::new(RequestKind::UnlinkAll));
-    let r = fx.exec(&pu);
-    let unlink_time = t.elapsed();
-    assert_eq!(r.done.len(), 2);
-    let t = std::time::Instant::now();
-    history(&fx.platform, &fx.input).unwrap();
-    let history_time = t.elapsed();
+    let base = peak_mb();
+    let time = |f: &mut dyn FnMut()| {
+        let t = std::time::Instant::now();
+        f();
+        t.elapsed()
+    };
+    let mut p = None;
+    let plan_link = time(&mut || p = Some(fx.plan(&link())));
+    let mut op1 = None;
+    let exec_link = time(&mut || {
+        let r = fx.exec(p.as_ref().unwrap());
+        assert_eq!(r.done.len(), 2);
+        op1 = Some(r.op);
+    });
+    fx.v.account("100#1").write(
+        "bindings-cache.wtf",
+        b"changed keybinds
+",
+    );
+    let update = time(&mut || {
+        let r = fx.run(&Request::new(RequestKind::Update));
+        assert_eq!(r.done.len(), 2);
+    });
+    let bring_back = time(&mut || {
+        let r = fx.run(&Request::new(RequestKind::BringBack { from: op1.unwrap() }));
+        assert!(!r.done.is_empty(), "{r:?}");
+    });
+    fx.run(&link());
+    let change_main = time(&mut || {
+        let r = fx.run(&Request::new(RequestKind::ChangeMain {
+            new_main: fx.acct(2),
+        }));
+        assert_eq!(r.new_main, Some(fx.acct(2)));
+    });
+    let input = with_main(&fx, 2);
+    let unlink = time(&mut || {
+        let p = plan(
+            &fx.platform,
+            &input,
+            &Request::new(RequestKind::UnlinkAll),
+            fx.game.as_ref(),
+        )
+        .unwrap();
+        let r = exec(
+            &fx.platform,
+            &input,
+            &p,
+            fx.game.as_ref(),
+            &NullSink,
+            &fast(),
+        )
+        .unwrap();
+        assert_eq!(r.done.len(), 2);
+    });
+    let history_t = time(&mut || {
+        history(&fx.platform, &fx.input).unwrap();
+    });
+    let peak = peak_mb();
     let jlen = std::fs::metadata(fx.v.linkstone_dir().join("journal.jsonl"))
         .unwrap()
         .len();
     eprintln!(
-        "L-4 (main 500 files, 120 MB; one K1 account of the same size; one linked):\n  plan {plan_time:?}\n  exec link (re-plan included) {exec_time:?}\n  plan + exec unlink all (copies 2 x 120 MB) {unlink_time:?}\n  history {history_time:?}\n  journal {jlen} bytes"
+        "L-4 (main 500 files, 120 MB; one account with its own 120 MB; one already linked):
+           plan link {plan_link:?}
+  exec link, first (re-check and 120 MB moved) {exec_link:?}
+           update (plan and exec) {update:?}
+  bring back (plan and exec) {bring_back:?}
+           change main (plan and exec) {change_main:?}
+  unlink all (plan and exec, 2 x 120 MB copied) {unlink:?}
+           history {history_t:?}
+  journal {jlen} bytes
+  peak working set {base:.0} MB before, {peak:.0} MB after"
     );
 }

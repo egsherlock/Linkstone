@@ -195,11 +195,23 @@ pub enum Note {
     /// M-4: linked before by another tool and reset by a game update (an empty folder,
     /// or one holding only the game's own Blizzard files). Fix links it again.
     ResetByGameUpdate,
-    /// Links found inside the settings folder go into the backup as links (never
-    /// followed) and come back with it.
+    /// Links found inside the settings folder are recorded exactly and taken out before it
+    /// goes into the backup (which then holds no link), and are re-created when it comes
+    /// back (second review N-1).
     LinksInsideKept {
         count: u32,
     },
+    /// N-1 / N-3: a link that comes back points at something that is no longer a folder;
+    /// it comes back as recorded.
+    LinkTargetNotAFolder {
+        target: String,
+    },
+    /// N-1: this account's backup holds a link it should not: not brought back.
+    BackupHoldsLinks,
+    /// N-4: this account's backup is damaged or from a newer Linkstone: not brought back.
+    BackupDamaged,
+    /// N-6: two accounts given are the same folder; this one is left alone.
+    SameFolderAsAnother,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -213,13 +225,29 @@ pub enum Question {
     Winner { new_main: AccountId },
     /// EX-20: "Bring back what's there?" Must be answered.
     AcceptPartial { have: u64, total: u64 },
+    /// Second review N-2: with no history, existing links lead to `account`, not to the
+    /// chosen main. "Your accounts already use WoW1's addon settings. Making WoW2 the main
+    /// replaces what they all use; WoW1's are kept as a backup." Answered by
+    /// `Answers::replace_shared`.
+    OthersUseAnotherMain { account: AccountId, count: u32 },
+    /// N-1: the list of links taken out of this account's backup is missing, damaged or
+    /// differs from the history. Answered by `Answers::accept_changed_links`: then the
+    /// history's own record is used.
+    LinkRecordDamaged { account: AccountId },
+    /// N-3: an old link that would come back now leads into the game folder. Answered by
+    /// `Answers::accept_changed_links`.
+    OldLinkLeadsIntoGame { account: AccountId },
 }
 
 impl Question {
     pub fn blocking(&self) -> bool {
         matches!(
             self,
-            Question::Winner { .. } | Question::AcceptPartial { .. }
+            Question::Winner { .. }
+                | Question::AcceptPartial { .. }
+                | Question::OthersUseAnotherMain { .. }
+                | Question::LinkRecordDamaged { .. }
+                | Question::OldLinkLeadsIntoGame { .. }
         )
     }
 }
@@ -283,7 +311,16 @@ pub fn plan(
     request: &Request,
     game: &dyn GameCheck,
 ) -> Result<Plan, EngineError> {
-    Ok(build(platform, version, request, Some(game), OpId::new(), false)?.plan)
+    Ok(build(
+        platform,
+        version,
+        request,
+        Some(game),
+        OpId::new(),
+        false,
+        false,
+    )?
+    .plan)
 }
 
 /// The main as the install's journal records it (the last committed operation that names
@@ -386,6 +423,8 @@ pub(crate) struct Facts {
     /// could not be read.
     pub dir_problem: Option<ErrorCode>,
     pub case_sensitive: bool,
+    /// N-6: another account given names the same folder.
+    pub alias: bool,
     pub class: Option<Classification>,
 }
 
@@ -549,8 +588,12 @@ pub(crate) fn survey(
                 _ => ErrorCode::Unknown,
             }),
         };
-        // L-5: a folder whose case-sensitivity cannot be told is refused too.
-        if dir_problem.is_none() && !matches!(platform.volumes.case_sensitive_dir(&dir), Ok(false))
+        // L-5 / EX-25: on Windows and macOS a case-sensitive folder is the unusual case
+        // and is refused, as is one whose setting cannot be told. Linux file systems are
+        // case-sensitive throughout, so there the check says nothing and is not made.
+        if dir_problem.is_none()
+            && !cfg!(target_os = "linux")
+            && !matches!(platform.volumes.case_sensitive_dir(&dir), Ok(false))
         {
             case_sensitive = true;
             dir_problem = Some(ErrorCode::Unknown);
@@ -561,6 +604,7 @@ pub(crate) fn survey(
             p,
             dir_problem,
             case_sensitive,
+            alias: false,
             class: None,
         });
     }
@@ -568,6 +612,27 @@ pub(crate) fn survey(
         .main
         .as_ref()
         .and_then(|m| s.accounts.iter().position(|f| &f.input.id == m));
+    // N-6: two inputs naming one folder (by case, say) would let one stand for the other.
+    // The main keeps its place; any other name for the same folder is left alone.
+    let mut by_identity: BTreeMap<FileIdentity, usize> = BTreeMap::new();
+    let mut order: Vec<usize> = (0..s.accounts.len()).collect();
+    if let Some(m) = s.main {
+        order.retain(|&j| j != m);
+        order.insert(0, m);
+    }
+    for j in order {
+        if s.accounts[j].dir_problem.is_some() {
+            continue;
+        }
+        if let Ok(id) = idp.identity_no_follow(&s.accounts[j].dir) {
+            if let std::collections::btree_map::Entry::Vacant(e) = by_identity.entry(id) {
+                e.insert(j);
+            } else {
+                s.accounts[j].alias = true;
+                s.accounts[j].dir_problem = Some(ErrorCode::Unknown);
+            }
+        }
+    }
     let main_p = s
         .main
         .filter(|&m| s.accounts[m].dir_problem.is_none())
@@ -710,7 +775,11 @@ struct Builder<'a> {
     blockers: Vec<Blocker>,
     needed: u64,
     /// L-4: every folder or file is read and hashed once per build.
-    described: HashMap<PathBuf, (ManifestItem, Vec<InnerLink>)>,
+    described: HashMap<PathBuf, crate::content::Described>,
+    /// Links found inside each item, by item, for taking them out (N-1).
+    inside: HashMap<EncodedPath, Vec<crate::content::Inside>>,
+    /// Hash content (a run under the lock); a plan only counts (L-4).
+    hash: bool,
 }
 
 /// One unit under construction.
@@ -799,28 +868,58 @@ impl<'a> Builder<'a> {
         original: EncodedPath,
         label: String,
     ) -> Result<(ManifestItem, Vec<InnerLink>), linkstone_core::CoreError> {
-        if let Some((item, inner)) = self.described.get(path) {
-            let mut item = item.clone();
-            item.label = label;
-            item.original = original.clone();
-            let inner = inner
-                .iter()
-                .map(|l| InnerLink {
-                    item: original.clone(),
-                    ..l.clone()
-                })
-                .collect();
-            return Ok((item, inner));
+        let d = match self.described.get(path) {
+            Some(d) => d.clone(),
+            None => {
+                let d = crate::content::describe(
+                    self.platform.fs.as_ref(),
+                    self.platform.links.as_ref(),
+                    path,
+                    original.clone(),
+                    label.clone(),
+                    self.hash,
+                )?;
+                self.s.basis.extend(
+                    d.fingerprint
+                        .iter()
+                        .map(|l| format!("{} {l}", path.display())),
+                );
+                self.described.insert(path.to_path_buf(), d.clone());
+                d
+            }
+        };
+        let mut item = d.item.clone();
+        item.label = label;
+        item.original = original.clone();
+        let inner = d.inside.iter().map(|l| l.inner(&original)).collect();
+        self.inside.insert(original, d.inside);
+        Ok((item, inner))
+    }
+
+    /// N-1: each link inside an item going into a restore point is recorded and taken out
+    /// first, so the restore point holds none. `false` when one cannot be (a file symbolic
+    /// link): the item is then left alone.
+    fn take_out(&mut self, d: &mut UnitDraft, inner: &[InnerLink]) -> bool {
+        let Some(first) = inner.first() else {
+            return true;
+        };
+        let item = first.item.clone();
+        let inside = self.inside.get(&item).cloned().unwrap_or_default();
+        if inside.iter().any(|l| !l.dir_link) {
+            return false;
         }
-        let got = restore::describe_keeping_links(
-            self.platform.fs.as_ref(),
-            self.platform.links.as_ref(),
-            path,
-            original,
-            label,
-        )?;
-        self.described.insert(path.to_path_buf(), got.clone());
-        Ok(got)
+        for l in &inside {
+            let at = item.as_path().join(l.rel.as_path());
+            let name = at.file_name().map(|n| n.to_os_string()).unwrap_or_default();
+            let temp = at.with_file_name(temp_names::for_folder(&name, self.op));
+            d.steps.push(Step::TakeOutLink {
+                at: rel(&at),
+                temp: rel(&temp),
+                note: link_note(&l.info),
+            });
+        }
+        d.inner.extend(inner.iter().cloned());
+        true
     }
 
     fn new_manifest(
@@ -941,6 +1040,9 @@ fn rewrite(step: &mut Step, rp: Option<&RestorePointId>, offset: usize) {
         | Step::Place {
             link: Some(IdSource::Step(k)),
             ..
+        }
+        | Step::VerifyLink {
+            from_step: Some(k), ..
         } => *k += offset,
         _ => {}
     }
@@ -953,6 +1055,7 @@ pub(crate) fn build(
     game: Option<&dyn GameCheck>,
     op: OpId,
     lock_held_by_us: bool,
+    hash: bool,
 ) -> Result<Built, EngineError> {
     let s = survey(platform, version, game, lock_held_by_us)?;
     let blockers = s.blockers.clone();
@@ -969,6 +1072,8 @@ pub(crate) fn build(
         blockers,
         needed: 0,
         described: HashMap::new(),
+        inside: HashMap::new(),
+        hash,
     };
     for a in &request.accounts {
         if version.account(a).is_none() {
@@ -980,6 +1085,9 @@ pub(crate) fn build(
         for j in 0..b.s.accounts.len() {
             if b.s.accounts[j].case_sensitive {
                 b.not_included(j, ErrorCode::Unknown, Some(Note::CaseSensitiveFolder));
+            }
+            if b.s.accounts[j].alias {
+                b.not_included(j, ErrorCode::Unknown, Some(Note::SameFolderAsAnother));
             }
         }
         match &request.kind {
@@ -1084,7 +1192,7 @@ fn unit_basis(u: &UnitSpec) -> String {
                         i.original,
                         i.entries
                             .iter()
-                            .map(|e| format!("{:?}:{}", e.path, e.sha256))
+                            .map(|e| format!("{:?}:{}", e.path, e.bytes))
                             .collect::<Vec<_>>()
                             .join(",")
                     ));
@@ -1205,12 +1313,32 @@ impl Builder<'_> {
             return Ok(());
         };
         let before = linked_before(&self.s.ops);
+        // N-2: with no history naming a main, links that already lead to another account
+        // mean that account's settings are what everyone uses now; replacing them needs an
+        // explicit answer.
+        if journal_main(&self.s.ops).is_none() && !self.request.answers.replace_shared {
+            let mut used: BTreeMap<usize, u32> = BTreeMap::new();
+            for f in &self.s.accounts {
+                if let Some(c) = &f.class
+                    && c.kind == Kind::SharedWithAccount
+                    && !c.chain_to_main
+                    && let Some(o) = c.other
+                    && o != m
+                {
+                    *used.entry(o).or_insert(0) += 1;
+                }
+            }
+            for (o, count) in used {
+                self.questions.push(Question::OthersUseAnotherMain {
+                    account: self.s.accounts[o].input.id.clone(),
+                    count,
+                });
+            }
+        }
         let main_p = self.s.accounts[m].p.clone();
         let main_rel = rel(settings_rel(self.s.accounts[m].folder()));
-        let main_items = self
-            .describe(&main_p, main_rel, String::new())
-            .ok()
-            .map(|(i, _)| i);
+        let _ = main_rel;
+        let main_items = listing(self.fs(), &main_p);
         let share = if mode == LinkMode::Fix {
             None
         } else {
@@ -1308,7 +1436,7 @@ impl Builder<'_> {
         &mut self,
         j: usize,
         c: &Classification,
-        main_items: Option<&ManifestItem>,
+        main_items: Option<&BTreeSet<(PathBuf, u64)>>,
         was_linked: bool,
     ) {
         let mut notes = Vec::new();
@@ -1322,13 +1450,10 @@ impl Builder<'_> {
             Kind::RealEmpty if was_linked => notes.push(Note::EmptyFolder),
             Kind::RealWithContent if was_linked => notes.push(Note::SavedWhileSharingOff),
             Kind::RealWithContent => {
+                // EX-17 by names and sizes only: the main's content is never read for a
+                // note (first review L-4).
                 let p = self.s.accounts[j].p.clone();
-                let original = rel(settings_rel(self.s.accounts[j].folder()));
-                let same = main_items.is_some_and(|mi| {
-                    self.describe(&p, original, String::new())
-                        .map(|(own, _)| same_entries(&own, mi))
-                        .unwrap_or(false)
-                });
+                let same = main_items.is_some_and(|mi| listing(self.fs(), &p).as_ref() == Some(mi));
                 if same {
                     notes.push(Note::CopyOfMain);
                 }
@@ -1422,6 +1547,14 @@ impl Builder<'_> {
                             self.now.strftime("%Y-%m-%d")
                         ),
                         Kind::RealEmpty => format!("{label}'s empty addon settings folder"),
+                        Kind::RealWithContent
+                            if only_game_files(self.fs(), &self.s.accounts[j].p) =>
+                        {
+                            format!(
+                                "{label}'s interface files the game saved, kept in case they \
+                                 hold your own layout"
+                            )
+                        }
                         Kind::File => {
                             format!("A stray file where {label}'s addon settings belong")
                         }
@@ -1449,8 +1582,15 @@ impl Builder<'_> {
                             count: inner.len() as u32,
                         });
                     }
+                    if !self.take_out(&mut d, &inner) {
+                        self.not_included(
+                            j,
+                            ErrorCode::ManagedByAnotherProgram,
+                            Some(Note::LinksInside),
+                        );
+                        return Ok(None);
+                    }
                     d.items.push(item);
-                    d.inner.extend(inner);
                     if c.kind == Kind::RealWithContent {
                         loses.push(Loss::AddonSettings);
                     }
@@ -1559,7 +1699,7 @@ impl Builder<'_> {
                 notes.push(Note::MainFileEmpty { file });
                 continue;
             }
-            let sha = restore::sha256_hex(&fs.read_file(&src)?);
+            let sha = fs.hash_file(&src)?.sha256;
             let tgt_rel = account_rel(&folder).join(name);
             let tgt = self.version.folder.join(&tgt_rel);
             let (existing, target_sha) = match links.inspect(&tgt)? {
@@ -1573,8 +1713,15 @@ impl Builder<'_> {
                     if identity == src_info.identity {
                         continue;
                     }
-                    let (item, _) =
-                        self.describe(&tgt, rel(&tgt_rel), format!("{label}'s {}", file.label()))?;
+                    let item = crate::content::describe(
+                        fs,
+                        links,
+                        &tgt,
+                        rel(&tgt_rel),
+                        format!("{label}'s {}", file.label()),
+                        true,
+                    )?
+                    .item;
                     let tsha = item
                         .entries
                         .first()
@@ -1930,8 +2077,11 @@ impl Builder<'_> {
                             rel(&b_p),
                             format!("{b_label}'s own addon settings"),
                         )?;
+                        if !self.take_out(&mut d, &inner) {
+                            push_blocker(&mut self.blockers, Blocker::NewMainNeedsFixing);
+                            return Ok(());
+                        }
                         d.items.push(item);
-                        d.inner.extend(inner);
                         let id = match &bc.node {
                             Node::Directory { identity, .. } => *identity,
                             _ => return Ok(()),
@@ -2003,8 +2153,11 @@ impl Builder<'_> {
                     rel(&a_p),
                     format!("Shared addon settings before {b_label} became main"),
                 )?;
+                if !self.take_out(&mut d, &inner) {
+                    push_blocker(&mut self.blockers, Blocker::NewMainNeedsFixing);
+                    return Ok(());
+                }
                 d.items.push(item);
-                d.inner.extend(inner);
                 d.steps.push(mv(
                     rel(&a_p),
                     slot_placeholder(&a_p),
@@ -2192,6 +2345,11 @@ pub(crate) enum PastFile {
 pub(crate) struct Past {
     pub p: PastP,
     pub files: Vec<(EncodedPath, PastFile)>,
+    /// N-1: links taken out of P's folder before it went into the restore point, by
+    /// path inside the folder, as the history recorded them.
+    pub inner: Vec<(EncodedPath, LinkNote)>,
+    /// The same, as the restore point's `links.json` was written.
+    pub recorded: Vec<InnerLink>,
 }
 
 pub(crate) fn past_of(spec: &UnitSpec, folder: &OsStr) -> Past {
@@ -2200,8 +2358,22 @@ pub(crate) fn past_of(spec: &UnitSpec, folder: &OsStr) -> Past {
     let mut past = Past {
         p: PastP::Unchanged,
         files: Vec::new(),
+        inner: Vec::new(),
+        recorded: Vec::new(),
     };
     for s in &spec.steps {
+        match s {
+            Step::TakeOutLink { at, note, .. } => {
+                if let Ok(inside) = at.as_path().strip_prefix(p_rel.as_path()) {
+                    past.inner.push((rel(inside), note.clone()));
+                }
+            }
+            Step::MakeRestorePoint { links, .. } => {
+                past.recorded
+                    .extend(links.iter().filter(|l| l.item == p_rel).cloned());
+            }
+            _ => {}
+        }
         if let Step::Move {
             from,
             to,
@@ -2368,6 +2540,7 @@ impl Builder<'_> {
                 }
             }
             let mut partial = false;
+            let mut unusable = None;
             for slot in past_slots(&past) {
                 match slot_rp(&slot).and_then(|rp| checks.get(&rp)) {
                     Some(restore::Check::Complete(_)) => {}
@@ -2375,7 +2548,61 @@ impl Builder<'_> {
                         partial = true;
                         have_total = (*have, *total);
                     }
-                    _ => any_missing = true,
+                    Some(restore::Check::Missing) | None => {
+                        any_missing = true;
+                        unusable = Some(Note::BackupMissing);
+                    }
+                    // N-4: damaged, or written by a newer Linkstone: never brought back.
+                    Some(_) => {
+                        any_missing = true;
+                        unusable = Some(Note::BackupDamaged);
+                    }
+                }
+            }
+            if let Some(note) = unusable {
+                self.not_included(j, ErrorCode::BackupMissing, Some(note));
+                continue;
+            }
+            // N-1: the folder in the restore point must hold no link, and the list of
+            // links taken out must agree with the history's record.
+            if let PastP::Folder { slot } = &past.p {
+                let at = self.version.folder.join(slot.as_path());
+                let holds_link =
+                    matches!(self.platform.links.inspect(&at), Ok(Node::Directory { .. }))
+                        && walk::walk(self.fs(), &at)
+                            .map(|e| {
+                                e.iter()
+                                    .any(|x| x.kind == linkstone_core::platform::EntryKind::Link)
+                            })
+                            .unwrap_or(true);
+                if holds_link {
+                    self.not_included(j, ErrorCode::BackupMissing, Some(Note::BackupHoldsLinks));
+                    continue;
+                }
+                if !past.inner.is_empty() || !past.recorded.is_empty() {
+                    let from_history: BTreeSet<(EncodedPath, EncodedPath)> = past
+                        .inner
+                        .iter()
+                        .map(|(p, n)| (p.clone(), n.stored.clone()))
+                        .collect();
+                    let in_point = slot_rp(slot)
+                        .and_then(|rp| {
+                            crate::steps::read_links_taken_out(self.fs(), &store, &rp)
+                                .ok()
+                                .flatten()
+                        })
+                        .map(|l| {
+                            l.into_iter()
+                                .filter(|x| x.item == past_item(&past))
+                                .map(|x| (x.path, x.stored_target))
+                                .collect::<BTreeSet<_>>()
+                        });
+                    if in_point.as_ref() != Some(&from_history)
+                        && !self.request.answers.accept_changed_links
+                    {
+                        let account = self.s.accounts[j].input.id.clone();
+                        self.questions.push(Question::LinkRecordDamaged { account });
+                    }
                 }
             }
             if partial && !self.request.answers.accept_partial {
@@ -2503,6 +2730,29 @@ impl Builder<'_> {
                 if !reachable {
                     notes.push(Note::LinkTargetGone);
                 }
+                if let Some(note) = self.not_a_folder(n) {
+                    notes.push(note);
+                }
+                // N-3: an old link that now leads into the game folder (anywhere but the
+                // main's own settings) is asked about.
+                let into_game = n.target.as_ref().is_some_and(|t| {
+                    let fence = self.s.fence.as_ref();
+                    self.platform
+                        .identity
+                        .final_path(t.as_path())
+                        .ok()
+                        .is_some_and(|f| fence.is_some_and(|fe| fe.check(self.fs(), &f).is_ok()))
+                });
+                // A link back to the main's own folder is simply "linked" again.
+                let to_the_main = self.s.main_id.is_some()
+                    && n.target.as_ref().is_some_and(|t| {
+                        self.platform.identity.identity(t.as_path()).ok() == self.s.main_id
+                    });
+                if into_game && !to_the_main && !self.request.answers.accept_changed_links {
+                    let account = self.s.accounts[j].input.id.clone();
+                    self.questions
+                        .push(Question::OldLinkLeadsIntoGame { account });
+                }
                 Some(past.p.clone())
             }
         };
@@ -2541,8 +2791,15 @@ impl Builder<'_> {
                             }
                             _ => return Ok(None),
                         };
+                        if !self.take_out(&mut d, &inner) {
+                            self.not_included(
+                                j,
+                                ErrorCode::ManagedByAnotherProgram,
+                                Some(Note::LinksInside),
+                            );
+                            return Ok(None);
+                        }
                         d.items.push(item);
-                        d.inner.extend(inner);
                         if c.kind == Kind::RealWithContent {
                             loses.push(Loss::AddonSettings);
                         }
@@ -2595,6 +2852,34 @@ impl Builder<'_> {
                             at: rel(&p_rel),
                             id: IdSource::Known(sid),
                         });
+                        // N-1: the links taken out come back exactly, from the history's
+                        // record (never from what the restore point says now).
+                        for (inside, note) in &past.inner {
+                            let at = p_rel.join(inside.as_path());
+                            let name = at.file_name().map(|n| n.to_os_string()).unwrap_or_default();
+                            let temp = at.with_file_name(temp_names::for_folder(&name, self.op));
+                            if let Some(n) = self.not_a_folder(note) {
+                                notes.push(n);
+                            }
+                            let k = d.steps.len();
+                            d.steps.push(Step::RecreateLink {
+                                temp: rel(&temp),
+                                note: note.clone(),
+                            });
+                            d.steps.push(Step::Place {
+                                temp: rel(&temp),
+                                at: rel(&at),
+                                target: Target::Abs(
+                                    note.target.clone().unwrap_or_else(|| note.stored.clone()),
+                                ),
+                                link: Some(IdSource::Step(k)),
+                            });
+                            d.steps.push(Step::VerifyLink {
+                                at: rel(&at),
+                                stored: note.stored.clone(),
+                                from_step: Some(k),
+                            });
+                        }
                         comes_back.push(Loss::AddonSettings);
                     }
                     PastP::Link(n) => {
@@ -2619,6 +2904,7 @@ impl Builder<'_> {
                         d.steps.push(Step::VerifyLink {
                             at: rel(&p_rel),
                             stored: n.stored.clone(),
+                            from_step: Some(k),
                         });
                         comes_back.push(Loss::AddonSettings);
                     }
@@ -2676,14 +2962,16 @@ fn past_slots(past: &Past) -> Vec<EncodedPath> {
 // ---------------------------------------------------------------------------------------
 // Helpers
 
-fn same_entries(a: &ManifestItem, b: &ManifestItem) -> bool {
-    let set = |i: &ManifestItem| -> BTreeSet<(EncodedPath, String)> {
-        i.entries
-            .iter()
-            .map(|e| (e.path.clone(), e.sha256.clone()))
-            .collect()
-    };
-    set(a) == set(b)
+/// Every file under `p` by relative path and size, never following links.
+fn listing(fs: &dyn linkstone_core::platform::Fs, p: &Path) -> Option<BTreeSet<(PathBuf, u64)>> {
+    let entries = walk::walk(fs, p).ok()?;
+    Some(
+        entries
+            .into_iter()
+            .filter(|e| e.kind == linkstone_core::platform::EntryKind::File)
+            .map(|e| (e.rel, e.len))
+            .collect(),
+    )
 }
 
 /// M-4: every file in the folder is one the game writes for its own interface
@@ -2752,4 +3040,25 @@ fn characters_with_own(fs: &dyn linkstone_core::platform::Fs, account_dir: &Path
         }
     }
     n
+}
+
+impl Builder<'_> {
+    /// N-1, N-3: a link's recorded target exists but is not a folder.
+    fn not_a_folder(&self, note: &LinkNote) -> Option<Note> {
+        let t = note.target.as_ref()?;
+        match self.platform.fs.file_info(t.as_path()) {
+            Ok(i) if !i.is_dir => Some(Note::LinkTargetNotAFolder {
+                target: t.display_lossy(),
+            }),
+            _ => None,
+        }
+    }
+}
+
+/// The restore point item a past folder was stored as.
+fn past_item(past: &Past) -> EncodedPath {
+    past.recorded
+        .first()
+        .map(|l| l.item.clone())
+        .unwrap_or_else(|| EncodedPath::new(""))
 }
