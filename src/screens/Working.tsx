@@ -67,7 +67,14 @@ export function Working({
   onCheckAgain,
   sequence,
   onBackToAll,
+  onReviewAgain,
 }: {
+  /**
+   * Accounts refused because one of their files was locked after the review (`planChanged` on a
+   * failed account): the review again for this version with those accounts on. Not offered in a
+   * run of several versions, whose finished screen offers the review instead.
+   */
+  onReviewAgain?: (accountIds: string[]) => void;
   /** Started from one version's flow opened from "Link all versions": the way back there for the other versions. */
   onBackToAll?: () => void;
   /**
@@ -358,7 +365,8 @@ export function Working({
     return parts.length ? parts.join(' ') : null;
   }, [job, after, names, result]);
 
-  const nextVersion = result?.nextVersion ? scan.versions.find((v) => v.id === result.nextVersion) : undefined;
+  // A hidden version is never offered as the next one (DECISIONS 2026-12-09, late).
+  const nextVersion = result?.nextVersion ? scan.versions.find((v) => v.id === result.nextVersion && !v.hidden) : undefined;
   const tips: { icon: ReactNode; text: string }[] =
     job.kind === 'link'
       ? [
@@ -373,16 +381,23 @@ export function Working({
           ]
         : [];
 
+  // An account refused because something about it changed after the review: Try again would meet
+  // the same thing, so it has its own way back to the review instead.
+  const errorOf = (id: string) => result?.failed.find((f) => f.accountId === id)?.error ?? progress.rows[id]?.error;
+  const reviewable = !sequence && !!onReviewAgain && (job.kind === 'link' || job.kind === 'update' || job.kind === 'repair');
+  const changedRows = reviewable ? failedRows.filter((id) => errorOf(id)?.code === 'planChanged') : [];
+  const retryRows = failedRows.filter((id) => !changedRows.includes(id));
   const retry = () => {
     const keep: Record<string, Phase> = {};
-    for (const id of progress.order) if (!failedRows.includes(id)) keep[id] = presented.rows[id].phase;
+    for (const id of progress.order) if (!retryRows.includes(id)) keep[id] = presented.rows[id].phase;
     setFrozen(keep);
     setStartAt(clock() - 320);
     setResult(null);
-    dispatch({ kind: 'retry', accountIds: failedRows });
-    void run(failedRows);
+    dispatch({ kind: 'retry', accountIds: retryRows });
+    void run(retryRows);
   };
-  const reportOnly = anyFailed && failedRows.every((id) => {
+  const nothingToRetry = anyFailed && retryRows.length === 0;
+  const reportOnly = anyFailed && !nothingToRetry && retryRows.every((id) => {
     const e = progress.rows[id].error;
     return e ? needsReport(e) : false;
   });
@@ -450,9 +465,10 @@ export function Working({
     footer = anyFailed ? (
       <Footer
         left={undoBtn}
-        companion={reportOnly ? <CopyReportButton size="md" /> : <Button onClick={doneAfterFailure}>{t.done}</Button>}
+        companion={nothingToRetry ? undefined : reportOnly ? <CopyReportButton size="md" /> : <Button onClick={doneAfterFailure}>{t.done}</Button>}
         main={
-          reportOnly ? (
+          // Only accounts to review again: their buttons are on their rows; Done leaves.
+          reportOnly || nothingToRetry ? (
             <Button variant="primary" main onClick={doneAfterFailure}>
               {t.done}
             </Button>
@@ -584,7 +600,7 @@ export function Working({
                 const a = accountOf(id);
                 const active = id === activeId;
                 // The progress event carries only the code; the program, drive and sizes come with the result.
-                const error = result?.failed.find((f) => f.accountId === id)?.error ?? progress.rows[id]?.error;
+                const error = errorOf(id);
                 const puttingBack = progress.rows[id]?.step === 'bringingBack' && row.phase !== 'failed' && row.phase !== 'done' && row.phase !== 'waiting';
                 // Stopped early: the account in progress was put back; the others never started.
                 const word =
@@ -622,10 +638,26 @@ export function Working({
                     {row.slow && <p className="fade-in pt-1 text-caption text-ink-3">{t.largeBackup}</p>}
                     {row.phase === 'failed' && error && !stoppedEarly && (
                       <div className="rise-in pt-3">
-                        <Notice tone="bad">
-                          <span className="block">{errorText(error, nameOf(id), verb)}</span>
-                          <span className="mt-1 block text-small text-ink-2">{t.putBack}</span>
-                        </Notice>
+                        {error.code === 'planChanged' ? (
+                          // Not a failure to fix: nothing was changed on it, and the review can be had again.
+                          <Notice
+                            tone="info"
+                            actions={
+                              changedRows.includes(id) ? (
+                                <Button size="sm" aria-label={t.reviewAgainFor(nameOf(id))} onClick={() => onReviewAgain?.([id])}>
+                                  {t.reviewAgain}
+                                </Button>
+                              ) : undefined
+                            }
+                          >
+                            {t.accountPlanChanged(nameOf(id))}
+                          </Notice>
+                        ) : (
+                          <Notice tone="bad">
+                            <span className="block">{errorText(error, nameOf(id), verb)}</span>
+                            <span className="mt-1 block text-small text-ink-2">{t.putBack}</span>
+                          </Notice>
+                        )}
                       </div>
                     )}
                   </div>

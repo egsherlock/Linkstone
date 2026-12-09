@@ -31,7 +31,7 @@ import type { Job } from './screens/jobs';
 import { summaryCard, type CardAction } from './logic/card';
 import { firstRunVersion, playable } from './logic/firstRun';
 import { displayNames } from './logic/accounts';
-import { labelOf, railItems } from './logic/versions';
+import { labelOf, railItems, shownVersions } from './logic/versions';
 import { setTextPlatform, t } from './text/en';
 
 // Development only: the icon sheet. The import sits behind import.meta.env.DEV,
@@ -157,7 +157,8 @@ export function App({ backend, now = () => new Date() }: { backend: Backend; now
   );
 
   const goHome = useCallback((s: ScanResult, versionId?: string) => {
-    const first = s.versions.find((v) => v.id === versionId) ?? railItems(s.versions)[0]?.version ?? s.versions[0];
+    // The version asked for (even a hidden one: its page always works), else the first one shown.
+    const first = s.versions.find((v) => v.id === versionId) ?? railItems(shownVersions(s.versions))[0]?.version ?? s.versions[0];
     setView({ name: 'shell', versionId: first.id, section: 'version' });
   }, []);
 
@@ -601,6 +602,24 @@ export function App({ backend, now = () => new Date() }: { backend: Backend; now
             }}
             onHistory={() => setView({ name: 'shell', versionId: view.job.versionId, section: 'history' })}
             onUndoQuestions={(reopen) => setView({ name: 'shell', versionId: view.job.versionId, section: 'history', undoReopen: reopen })}
+            // An account refused because something about it changed after the review: the review
+            // again for that version, with that account on, as "Link WoW3" opens it from Details.
+            onReviewAgain={(accountIds) => {
+              const job = view.job;
+              if (job.kind === 'undo') return;
+              void refreshScan()
+                .catch(() => undefined)
+                .then(() =>
+                  setView({
+                    name: 'firstRun',
+                    versionId: job.versionId,
+                    step: 'accounts',
+                    scope: accountIds,
+                    main: job.req.main ?? undefined,
+                    back: { name: 'shell', versionId: job.versionId, section: 'version' },
+                  }),
+                );
+            }}
             onDone={async () => {
               const r = await refreshScan();
               if (view.after) setView(view.after);

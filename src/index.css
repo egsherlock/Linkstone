@@ -489,6 +489,79 @@ html[data-hidden='true'] .skeleton {
   animation-play-state: paused;
 }
 
+/* A version icon shown without colour: an old install in the list, any version in the Hidden
+   drawer (DECISIONS 2026-12-09, late). Blizzard's file is untouched; only how it is painted. */
+.icon-muted {
+  filter: grayscale(1);
+  opacity: 0.55;
+}
+
+/* "Hide" on a version's row (POLISH 4.21): there for screen readers always; seen while the row
+   is pointed at, while a key has moved focus into it, and on a touch screen while it holds focus. */
+.on-row {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--dur-fast) var(--ease-out);
+}
+@media (hover: hover) {
+  .rail-row:hover .on-row {
+    opacity: 1;
+    pointer-events: auto;
+  }
+  .rail-row:hover .off-row {
+    opacity: 0;
+  }
+}
+.rail-row:has(:focus-visible) .on-row {
+  opacity: 1;
+  pointer-events: auto;
+}
+.rail-row:has(:focus-visible) .off-row {
+  opacity: 0;
+}
+@media (hover: none) {
+  .rail-row:focus-within .on-row {
+    opacity: 1;
+    pointer-events: auto;
+  }
+  .rail-row:focus-within .off-row {
+    opacity: 0;
+  }
+}
+
+/* The Hidden drawer (MOTION.md 4): slides and fades up from its line, leaves faster.
+   Reduced motion keeps the fade (the distance token is 0 there). */
+.drawer[data-state='open'] {
+  animation: drawer-in var(--dur-base) var(--ease-out) both;
+}
+.drawer[data-state='closing'] {
+  animation: drawer-out var(--dur-fast) var(--ease-in) both;
+}
+@keyframes drawer-in {
+  from {
+    opacity: 0;
+    transform: translateY(var(--dist-lift));
+  }
+}
+@keyframes drawer-out {
+  to {
+    opacity: 0;
+    transform: translateY(var(--dist-lift));
+  }
+}
+/* A chevron that turns with what it opens; under reduced motion it simply swaps. */
+.turn {
+  transition: transform var(--dur-base) var(--ease-in-out);
+}
+.turn[data-turned='true'] {
+  transform: rotate(180deg);
+}
+@media (prefers-reduced-motion: reduce) {
+  .turn {
+    transition: none;
+  }
+}
+
 /* History and Settings switching inside the shell: fade and a 4 px rise from 60 ms (MOTION.md 2). */
 .section-in {
   animation: rise-in var(--dur-base) var(--ease-out) 60ms both;

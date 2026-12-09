@@ -885,7 +885,14 @@ function LinkAllFinished({
               phase = 'failed';
               const totalHere = n + o.failed.length;
               lines.push(item.wording === 'update' ? t.partUpdated(n, totalHere) : t.partLinked(n, totalHere));
-              for (const f of o.failed) lines.push(t.interruptedPutBack(item.names[f.accountId] ?? f.accountId));
+              for (const f of o.failed) {
+                const who = item.names[f.accountId] ?? f.accountId;
+                // Something about it changed after the review: not a failure, and the review can be had again.
+                if (f.error.code === 'planChanged') {
+                  lines.push(t.accountPlanChanged(who));
+                  action = <TextButton onClick={review}>{t.reviewVersion(item.label)}</TextButton>;
+                } else lines.push(t.interruptedPutBack(who));
+              }
             }
           } else {
             phase = 'failed';

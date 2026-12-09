@@ -577,6 +577,27 @@ Pressing "Link now" twice is impossible: the button is disabled from the first c
 - Reduced: the pill fades out on the old item and in on the new (120 ms each,
   overlapping).
 
+### The version list: Hide, the Hidden drawer, rows leaving and joining
+
+- **Hide on a row:** fades in 120 ms `ease-out` as the row is pointed at or gets keyboard
+  focus; the status dot under it fades out in the same time. No movement.
+- **A row hidden:** after the press is saved, the row folds away by grid rows (`.reveal`,
+  0fr, 260 ms `ease-out`, content fading 100 ms), then the list is read again, so the rows
+  below close up without a jump. The "Hidden" line then appears (or its count changes) with
+  no animation of its own.
+- **A row shown again:** it joins at its place by the same fold opening (0fr to 1fr,
+  260 ms, content fading in 180 ms from 60 ms); the wrapper's classes drop once it has
+  opened, so its focus ring is never clipped and focus is kept.
+- **The drawer:** opens with `drawer-in` (opacity 0 to 1, rising 8 px, 220 ms
+  `ease-out`) and leaves with `drawer-out` (fade and 8 px down, 120 ms `ease-in`), then
+  is removed. The line's chevron turns 180 deg with it (220 ms `ease-in-out`). Nothing else
+  in the rail or the page moves: the drawer is drawn over the list, not beside it.
+- Plain CSS classes and data attributes only: no `motion` layout or presence tricks (no
+  `popLayout`, no injected style element; DIRECTION ruling 24).
+- **Reduced:** the fold jumps (`--dur-expand` is 0) and the list is read again at once; the
+  drawer only fades (its 8 px is `--dist-lift`, 0 there) and is removed at once when
+  closed; the chevron swaps without turning.
+
 ### Status dots
 
 **"Needs fixing" does not pulse.** Reasons:

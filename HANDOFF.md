@@ -95,10 +95,9 @@ tried it.
   on Windows; not run on Linux or macOS.
 
 Open from that review:
-- **R5-1, the Rust half is done:** an account refused because a file was locked after the
-  review now fails with `planChanged` and a short detail naming the file. **The interface
-  half is not:** it should offer "review again" for a failed account carrying that code
-  (`src/api/CONTRACT.md`); today it shows the code's existing wording.
+- **R5-1, done on both sides:** an account refused because a file was locked after the
+  review now fails with `planChanged` and a short detail naming the file. The finished
+  screen says so and offers "Review again".
 - **Full paths in error details: fixed.** Every engine and core error that can reach the
   interface shows the path inside the version folder, or its last two names. A test
   drives eight failure kinds through the commands and checks no full path comes back.
@@ -152,10 +151,18 @@ To build next (the owner has agreed the shape of 1; the rest are drawn or asked 
    Put to the owner and not answered: the default folder (his picture said Documents),
    and what to call full backups on screen now that restore points are already called
    backups.
-   Also drawn and waiting for his word: three step indicators (`options-steps.png`),
-   and versions hidden from the list: shown greyed with Hide, then under a "Hidden" line
-   at the bottom of the versions that opens as a drawer (`options-hidden-drawer.png`,
-   his own direction; any version can be hidden; needs a per-version setting in Rust).
+   Drawn and waiting for his word: three step indicators (`options-steps.png`).
+   **Hiding versions is built and committed** (his design, `docs/DECISIONS.md` top
+   section): an old install is shown greyed with "Old install" under it; "Hide" on a
+   row; a "Hidden" line at the bottom of the versions that opens a drawer with "Show";
+   Settings no longer has "Show hidden versions". One difference from his picture: the
+   "Hidden" line stays at the bottom and the drawer opens above it (his picture drew the
+   line moving to the top of the open drawer). Checked on sample data in the dev browser
+   (594 interface tests), not in the real window and not on a touch screen.
+   **Also built:** an account refused because something changed after the review says so
+   on the finished screen and offers "Review again" (the interface half of R5-1).
+   **An independent review of the Rust work of this stretch (R6-1 to R6-15) found no
+   blocker; its fixes are with a Rust builder, uncommitted, when this was written.**
 3. **The per-account keybinds and macros choice** (engine): "keep its own" and "use this
    account's for everyone", shown under the thing on "What to copy". The engine plan is
    summarised in `DECISIONS.md` (top section, items 4 to 8). Needs a fifth independent

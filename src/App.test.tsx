@@ -1537,22 +1537,249 @@ describe('Settings: the same page whichever version was last open', () => {
   });
 });
 
-// TODO(hidden drawer): the interface builder replaces these with the drawer's own tests.
+// The version list with Hide, and the Hidden drawer (DECISIONS 2026-12-09, late).
 describe('old installs and hidden versions, in the version list', () => {
-  it('shows an old install by default, and leaves a hidden version out of the list', async () => {
+  const rail = () => screen.getByRole('navigation', { name: 'Game versions' });
+  const line = () => within(rail()).queryByRole('button', { name: /^Hidden \d+$/ });
+  /** A scenario with some versions hidden before the app starts. */
+  async function startHiding(name: ScenarioName, hide: string[], fail: MockFailure[] = []) {
+    const backend = new MockBackend(name, { speed: 0, fail });
+    for (const versionId of hide) await backend.setVersionHidden({ versionId, hidden: true });
+    render(<App backend={backend} now={() => new Date()} />);
+    await waitFor(() => expect(screen.getAllByRole('heading').length).toBeGreaterThan(0), { timeout: 4000 });
+    await new Promise((r) => setTimeout(r, 60));
+    return { backend };
+  }
+
+  it('shows an old install after the others, greyed, with "Old install" under its name and its icon without colour', async () => {
+    await start('oldInstall');
+    const rows = within(rail()).getAllByRole('button').filter((b) => b.closest('li') && !b.getAttribute('aria-label'));
+    expect(rows.map((b) => b.title)).toEqual(['Retail', 'Forever', expect.stringMatching(/^Retail \(old install\)/)]);
+    const old = rows[2];
+    expect(within(old).getByText('Old install').className).toMatch(/text-ink-3/);
+    expect(within(old).getByText('Retail').className).toMatch(/text-ink-3/);
+    expect(old.querySelector('[data-muted]')).not.toBeNull();
+    expect(rows[0].querySelector('[data-muted]')).toBeNull();
+    // No "(old install)" in the list's own words: the second line says it.
+    expect(within(rail()).queryByText(/\(old install\)/)).toBeNull();
+    // Its page names it in full, and works.
+    await userEvent.setup().click(old);
+    await screen.findByRole('heading', { name: 'Retail (old install)' });
+  });
+
+  it('offers Hide on every row, by pointer and by keyboard, but never on the last version shown', async () => {
+    const user = userEvent.setup();
+    await start('oldInstall');
+    for (const name of ['Retail', 'Forever', 'Retail (old install)']) within(rail()).getByRole('button', { name: `Hide ${name}` });
+    // Keyboard: Tab from a row reaches its Hide.
+    within(rail()).getByRole('button', { name: /^Forever/ }).focus();
+    await user.tab();
+    expect(document.activeElement?.getAttribute('aria-label')).toBe('Hide Forever');
+    cleanup();
+    await start('oneShown');
+    expect(within(rail()).queryByRole('button', { name: /^Hide / })).toBeNull();
+    expect(line()?.textContent).toBe('Hidden 1');
+  });
+
+  it('hides a version: it leaves the list, the line counts it, focus goes to the line, and nothing asks first', async () => {
+    const user = userEvent.setup();
     const { backend } = await start('oldInstall');
-    const nav = await screen.findByRole('navigation', { name: 'Game versions' });
-    await within(nav).findByText('Retail (old install)');
-    expect(within(nav).queryByText('1 old install hidden')).toBeNull();
-    const scan = await backend.scan();
-    const old = scan.versions.find((v) => v.oldInstall)!;
-    expect(old.hidden).toBe(false);
-    await backend.setVersionHidden({ versionId: old.id, hidden: true });
-    expect((await backend.scan()).versions.find((v) => v.id === old.id)?.hidden).toBe(true);
-    // The last version still shown cannot be hidden.
-    const others = scan.versions.filter((v) => v.id !== old.id);
-    for (const v of others.slice(0, -1)) await backend.setVersionHidden({ versionId: v.id, hidden: true });
-    await expect(backend.setVersionHidden({ versionId: others.at(-1)!.id, hidden: true })).rejects.toMatchObject({ code: 'unknown' });
+    const hide = vi.spyOn(backend, 'setVersionHidden');
+    expect(line()).toBeNull();
+    await user.click(within(rail()).getByRole('button', { name: 'Hide Forever' }));
+    await waitFor(() => expect(line()?.textContent).toBe('Hidden 1'));
+    expect(hide).toHaveBeenCalledWith({ versionId: 'wowf', hidden: true });
+    expect(within(rail()).queryByRole('button', { name: /^Forever/ })).toBeNull();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(line()));
+  });
+
+  it('moves to the first version shown when the one open is hidden', async () => {
+    const user = userEvent.setup();
+    await start('linked');
+    await screen.findByRole('heading', { name: 'Retail' });
+    await user.click(within(rail()).getByRole('button', { name: 'Hide Retail' }));
+    await screen.findByRole('heading', { name: 'Forever' });
+    await waitFor(() => expect(within(rail()).queryByRole('button', { name: /^Retail/ })).toBeNull());
+    // Forever is now the last one shown: no Hide on it.
+    expect(within(rail()).queryByRole('button', { name: 'Hide Forever' })).toBeNull();
+  });
+
+  it('counts what is hidden on one line, and the drawer opens, lists and closes by the line, Escape and a press outside', async () => {
+    const user = userEvent.setup();
+    await start('severalHidden');
+    const l = line()!;
+    expect(l.textContent).toBe('Hidden 3');
+    expect(l.getAttribute('aria-expanded')).toBe('false');
+    await user.click(l);
+    expect(l.getAttribute('aria-expanded')).toBe('true');
+    const drawer = document.getElementById(l.getAttribute('aria-controls')!)!;
+    expect(within(drawer).getAllByRole('button').map((b) => b.getAttribute('aria-label'))).toEqual([
+      'Show Mists of Pandaria Classic',
+      'Show Classic Era',
+      'Show Retail (old install)',
+    ]);
+    expect(within(drawer).getAllByText('Old install')).toHaveLength(1);
+    expect(drawer.querySelectorAll('[data-muted]')).toHaveLength(3);
+    // Opened by a pointer: focus stays where it was.
+    expect(document.activeElement).toBe(l);
+    // The line again.
+    await user.click(l);
+    await waitFor(() => expect(document.getElementById(l.getAttribute('aria-controls')!)).toBeNull());
+    // Escape.
+    await user.click(l);
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(l.getAttribute('aria-expanded')).toBe('false'));
+    // Outside.
+    await user.click(l);
+    await user.click(screen.getByRole('heading', { name: 'Retail' }));
+    await waitFor(() => expect(l.getAttribute('aria-expanded')).toBe('false'));
+  });
+
+  it('takes focus to the first "Show" when opened by keyboard, back to the line on Escape, and to the row after Show', async () => {
+    const user = userEvent.setup();
+    await start('severalHidden');
+    line()!.focus();
+    await user.keyboard('{Enter}');
+    await waitFor(() => expect(document.activeElement?.getAttribute('aria-label')).toBe('Show Mists of Pandaria Classic'));
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(document.activeElement).toBe(line()));
+    await user.keyboard('{Enter}');
+    await waitFor(() => expect(document.activeElement?.getAttribute('aria-label')).toBe('Show Mists of Pandaria Classic'));
+    await user.keyboard('{Enter}');
+    await waitFor(() => expect(document.activeElement?.getAttribute('title')).toBe('Mists of Pandaria Classic'));
+    expect(line()?.textContent).toBe('Hidden 2');
+  });
+
+  it('brings a version back with Show, and closes the drawer and the line with the last one', async () => {
+    const user = userEvent.setup();
+    const { backend } = await start('oneHidden');
+    expect(within(rail()).queryByRole('button', { name: /^Classic Era/ })).toBeNull();
+    await user.click(line()!);
+    await user.click(screen.getByRole('button', { name: 'Show Classic Era' }));
+    await waitFor(() => expect(line()).toBeNull());
+    within(rail()).getByRole('button', { name: /^Classic Era/ });
+    expect((await backend.scan()).versions.every((v) => !v.hidden)).toBe(true);
+  });
+
+  it('says by the row when hiding is refused or not saved', async () => {
+    const user = userEvent.setup();
+    const { backend } = await start('oldInstall');
+    const spy = vi.spyOn(backend, 'setVersionHidden').mockRejectedValueOnce({ code: 'unknown', detail: 'lastVersionShown: the last version still shown cannot be hidden' });
+    await user.click(within(rail()).getByRole('button', { name: 'Hide Forever' }));
+    const row = within(rail()).getByRole('button', { name: /^Forever/ }).closest('li')!;
+    await within(row).findByText("The last version shown can't be hidden.");
+    spy.mockRejectedValueOnce({ code: 'accessDenied' });
+    await user.click(within(rail()).getByRole('button', { name: 'Hide Forever' }));
+    await within(row).findByText(t.notSaved);
+    expect(within(rail()).getByRole('button', { name: /^Forever/ })).toBeTruthy();
+  });
+
+  it('under reduced motion, the drawer goes at once and a hidden row leaves without a wait', async () => {
+    const { setReducedMotion } = await import('./test/setup');
+    setReducedMotion(true);
+    try {
+      const user = userEvent.setup();
+      await start('oneHidden');
+      const l = line()!;
+      await user.click(l);
+      await user.keyboard('{Escape}');
+      await new Promise((r) => setTimeout(r, 20));
+      expect(document.getElementById(l.getAttribute('aria-controls')!)).toBeNull();
+      await user.click(within(rail()).getByRole('button', { name: 'Hide Forever' }));
+      await waitFor(() => expect(line()?.textContent).toBe('Hidden 2'), { timeout: 200 });
+    } finally {
+      setReducedMotion(false);
+    }
+  });
+
+  it('in the narrow rail, keeps Hide out and shows the line as an icon with the count', async () => {
+    await start('oneHidden');
+    // jsdom has no media queries: the narrow rail is these classes (max-[700px]).
+    const hide = within(rail()).getByRole('button', { name: 'Hide Retail' });
+    expect(hide.parentElement!.className).toMatch(/max-\[700px\]:hidden/);
+    const l = line()!;
+    expect(l.querySelector('svg.hidden')?.getAttribute('class')).toMatch(/max-\[700px\]:block/);
+    expect(within(l).getByText('Hidden').className).toMatch(/max-\[700px\]:sr-only/);
+    expect(l.title).toBe('1 version hidden');
+  });
+
+  it('leaves a hidden version out of "Link all versions"', async () => {
+    await startHiding('linkAllFails', []);
+    screen.getByRole('button', { name: 'Link all versions' });
+    cleanup();
+    await startHiding('linkAllFails', ['wow_classic_era', 'wowf']);
+    expect(screen.queryByRole('button', { name: 'Link all versions' })).toBeNull();
+    cleanup();
+    await startHiding('linkAllFails', ['wowf']);
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Link all versions' }));
+    await screen.findByRole('heading', { name: ACCOUNTS });
+    expect(screen.queryByRole('region', { name: 'Forever' })).toBeNull();
+    screen.getByRole('region', { name: 'Retail' });
+  });
+
+  it('leaves a hidden version out of first run and of the "Next" on the finished screen', async () => {
+    await startHiding('firstRun', ['wow']);
+    await screen.findByRole('heading', { name: 'Which account is your main?' });
+    expect(screen.getByText('Forever')).toBeTruthy();
+    cleanup();
+    const user = userEvent.setup();
+    await startHiding('firstRun', ['wowf']);
+    await user.click(await screen.findByRole('button', { name: 'Continue' }));
+    await toCopy(user);
+    await user.click(screen.getByRole('button', { name: 'Link now' }));
+    await screen.findByText("Linked. 3 accounts now use WoW1's setup.", undefined, { timeout: 10000 });
+    expect(screen.queryByRole('button', { name: /^Next:/ })).toBeNull();
+    screen.getByRole('button', { name: 'Done' });
+  });
+
+  it('keeps History for a hidden version, and its page opens from there', async () => {
+    const user = userEvent.setup();
+    await startHiding('historyThree', ['wow']);
+    await user.click(await screen.findByRole('button', { name: 'History' }));
+    await screen.findByRole('heading', { name: 'History' });
+    expect(screen.getAllByText(/^Retail · /).length).toBeGreaterThan(0);
+  });
+
+  it('has no "Show hidden versions" in Settings', async () => {
+    await start('severalHidden');
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Settings' }));
+    await screen.findByText('What Linkstone copies');
+    expect(screen.queryByText(/hidden versions/i)).toBeNull();
+    expect(screen.queryByText(/old installs/i)).toBeNull();
+  });
+});
+
+describe('an account refused because something about it changed after the review', () => {
+  async function runFirst(user: ReturnType<typeof userEvent.setup>) {
+    await user.click(await screen.findByRole('button', { name: 'Continue' }));
+    await toCopy(user);
+    await user.click(screen.getByRole('button', { name: 'Link now' }));
+    await screen.findByText('2 of 3 linked.', undefined, { timeout: 10000 });
+  }
+
+  it('says so plainly, not as a failure to try again, and offers the review again', async () => {
+    const user = userEvent.setup();
+    await start('accountChanged');
+    await runFirst(user);
+    await screen.findByText('Something about WoW3 changed after you reviewed it, so nothing was changed on it.');
+    expect(screen.queryByText(/Couldn't link WoW3/)).toBeNull();
+    // Try again would meet the same thing: only Done, and the review on the row.
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+    screen.getByRole('button', { name: 'Done' });
+    const review = screen.getByRole('button', { name: 'Review WoW3 again' });
+    expect(review.textContent).toBe('Review again');
+    expect(document.body.textContent).not.toMatch(BANNED);
+  });
+
+  it('opens the review for that version again, with that account on', async () => {
+    const user = userEvent.setup();
+    await start('accountChanged');
+    await runFirst(user);
+    await user.click(await screen.findByRole('button', { name: 'Review WoW3 again' }));
+    await screen.findByRole('heading', { name: ACCOUNTS });
+    expect(screen.getByRole('switch', { name: 'Link WoW3' }).getAttribute('aria-checked')).toBe('true');
+    expect(screen.queryByRole('switch', { name: 'Link WoW2' })).toBeNull();
   });
 });
 
@@ -1659,9 +1886,4 @@ describe('the independent review of the step flow: fixes', () => {
     expect(ids.map((id) => document.getElementById(id)?.textContent).join(' ')).toMatch(/changed more recently than your main's/);
   });
 
-  it('names a shown old install in the rail', async () => {
-    await start('oldInstall');
-    const nav = await screen.findByRole('navigation', { name: 'Game versions' });
-    await within(nav).findByText('Retail (old install)');
-  });
 });

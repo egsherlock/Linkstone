@@ -1,7 +1,8 @@
 import type { ScanResult, VersionSummary } from '../api/types';
 import { isTestVersion } from './versions';
 
-export const playable = (s: ScanResult) => s.versions.filter((v) => !v.oldInstall);
+/** The versions first run may choose from: not an old install, and not hidden (DECISIONS 2026-12-09, late). */
+export const playable = (s: ScanResult) => s.versions.filter((v) => !v.oldInstall && !v.hidden);
 
 /**
  * First run (FLOW 6.2): when no version is linked yet, the version that is

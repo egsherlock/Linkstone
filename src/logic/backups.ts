@@ -4,7 +4,7 @@ import type { BackupFolderView, BackupFolderWarning, BackupSet, BackupSetVersion
 import { t } from '../text/en';
 import { errorText } from './errors';
 import { calendarDays, dayAndTime, formatBytes, timeOfDay, timeWords } from './time';
-import { labelOf } from './versions';
+import { fullLabelOf } from './versions';
 
 /**
  * A folder as a person reads it: "Linkstone backups" under the user folder, otherwise the
@@ -79,7 +79,7 @@ export function setTitle(iso: string, now: Date): string {
 export function versionNamer(versions: VersionSummary[]) {
   return (versionId: string, label?: string): string => {
     const v = versions.find((x) => x.id === versionId);
-    return v ? labelOf(v) : (label ?? t.versionNoLongerHere);
+    return v ? fullLabelOf(v) : (label ?? t.versionNoLongerHere);
   };
 }
 

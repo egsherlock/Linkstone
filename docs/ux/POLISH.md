@@ -579,6 +579,38 @@ Covered in 4.13 and 3. One more rule: the fitted line (`FitLine`) and the card l
 use the same separator (" · ") and the same "and N more" form. Today rows use commas and
 cards use middots.
 
+### 4.21 The version list: old installs, Hide, the Hidden line and drawer (as built 2026-12-09, late)
+
+The owner's picture (`.dev/screenshots/proposals/options-hidden-drawer.png`), built in
+`Home.tsx` `Rail`.
+
+- **Old install row:** after every other version; name `ink-3` (`body`, 500), "Old
+  install" under it in `caption` `ink-3`; the icon gets `.icon-muted` (grayscale, 55 %
+  opacity). The row keeps its 44 px minimum and grows to two lines. Its status dot stays.
+- **Hide:** a 28 px outlined button (`border-line-hover`, `bg-surface`, `caption` 500
+  `ink-2`, eye-off 14 px and the word), 6 px from the row's right, vertically centred,
+  over the status dot, which fades while it shows (`.on-row` / `.off-row`). Seen on
+  pointer hover (only where the device can hover), while a key has moved focus into the row
+  (`:has(:focus-visible)`), and on a touch screen while the row holds focus. Always in the
+  accessibility tree with its full name ("Hide Retail (old install)" for an old install).
+  Not on the last version shown; hidden below 700 px.
+- **Hidden line:** outside the scrolling list, under it, 36 px tall, the list's 10 px side
+  inset; `caption`, "Hidden" 500 then the count, `ink-3` (`ink-2` on hover or while open),
+  a 14 px chevron-up at the right that turns to point down while open. Not rendered when
+  nothing is hidden, so it leaves no gap. Below 700 px: an eye-off icon (15 px) and the
+  count, centred, the word kept for screen readers, "N versions hidden" as its tooltip.
+- **Drawer:** a raised panel (`bg-surface`, 1 px `line` border on top and sides, top
+  corners `card` radius, a soft upward shadow `0 -10px 24px -12px` black 60 %), 6 px
+  in from the rail's sides, its foot at the bottom of the versions area, so the line sits
+  inside it as its footer. It lies over the bottom of the version list and is never taller than the area
+  between the logo and the rail's pages, scrolling inside itself past that. Rows: 44 px,
+  icon 24 muted, name `ink-3`, "Old install" under it where it is one, "Show" (eye 14 px
+  and the word) as the Hide button's twin. Below 700 px it is a 248 px panel 8 px beside
+  the rail, foot aligned with the line, all four corners rounded, with a "Hidden" caption
+  on top.
+- **Refusal by a row:** one `caption` `ink-3` line under the row it was pressed on
+  (`role="status"`), until the next Hide or Show.
+
 ---
 
 ## 5. Screen by screen
@@ -633,6 +665,12 @@ Eye lands on: the headline with the mark. Right.
 3. `93-run-attention`: warn tone (2.7); place it below the list, not above: the headline
    is the result, the list proves it, the note is the follow-up.
 4. Undo at footer left `quiet` (as now).
+5. An account refused because something about it changed after the review
+   (`planChanged` on that account, `95-account-changed`): an `info` notice in its row,
+   not the red one, "Something about WoW3 changed after you reviewed it, so nothing was
+   changed on it.", with a small secondary "Review again" at the notice's right. When it is
+   the only account left to deal with, the footer is Done alone (Try again would meet the
+   same thing).
 
 ### 5.5 Home, a version's page (`20` to `44`)
 
@@ -1067,7 +1105,8 @@ page of both), `src/components/FlowStages.tsx`, `src/logic/copyNotes.ts`.
   "Link the other versions", back to Link all without that version.
 - **An account that is on is never folded away** in "Not linking": after a run comes back
   it is in the main list, and the group opens when one inside it is on.
-- **Rail:** a shown old install reads "Retail (old install)".
+- **Rail:** an old install sits after the others, greyed, with "Old install" under its
+  name (4.21); "Retail (old install)" is how it is named where there is no second line.
 
 ---
 

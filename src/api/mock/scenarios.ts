@@ -137,6 +137,8 @@ export interface ScenarioData {
   notBroughtBack?: { accountId: string; notes: PlanNote[] }[];
   /** Undo or put back meets changed links on this account (`changedLinks`). */
   changedLinks?: { accountId: string; reason: 'recordDamaged' | 'leadsIntoGame' }[];
+  /** Versions the person hid (`setVersionHidden`), by id, as the core's app settings file would hold them. */
+  hidden?: string[];
   /** A partly missing backup with a different count per account: one `backupPartial` question each. */
   partialCounts?: { have: number; total: number }[];
   /** The next undo is refused once with `questionsUnanswered` for these kinds, answered or not. */
@@ -776,6 +778,27 @@ export const scenarios = {
   neverPlayed: () => base({ versions: [retail(retail5()), version('wow_classic_era', 'wow_classic_era', [])] }),
   oldInstall: () =>
     base({ versions: [retail(retail5()), forever(), version('wow-old', 'wow', [main(R1), fresh(R2)], { oldInstall: true, mainId: MAIN })] }),
+  // Hidden versions (DECISIONS 2026-12-09, late): one hidden, under the "Hidden 1" line.
+  oneHidden: () =>
+    base({
+      versions: [retail(retail5()), forever(), version('wow_classic_era', 'wow_classic_era', [main(C1), linked(C2)], { mainId: id(C1) })],
+      hidden: ['wow_classic_era'],
+    }),
+  // Several hidden, an old install among them; an old install still shown in the list.
+  severalHidden: () =>
+    base({
+      versions: [
+        retail(retail5()),
+        version('wow_classic', 'wow_classic', [main(C1), linked(C2)], { mainId: id(C1), expansion: 'mistsOfPandaria' }),
+        version('wow_classic_era', 'wow_classic_era', [main(C1), linked(C2)], { mainId: id(C1) }),
+        forever(),
+        version('wow-old', 'wow', [main(R1), fresh(R2)], { oldInstall: true, mainId: MAIN }),
+        version('wowf-old', 'wowf', [main(F1), fresh(F2)], { oldInstall: true, mainId: id(F1) }),
+      ],
+      hidden: ['wow_classic', 'wow_classic_era', 'wow-old'],
+    }),
+  // Only one version shown and one hidden: "Hide" is not offered on the one shown.
+  oneShown: () => base({ versions: [retail(retail5()), forever()], hidden: ['wowf'] }),
   testVersions: () =>
     base({
       versions: [
@@ -934,6 +957,13 @@ export const scenarios = {
         }),
       ],
       battleNetUpdatingFor: { wow: 6 },
+    }),
+  // One account is refused because a file of its was locked after the review (`planChanged` on that account); the others link.
+  accountChanged: () =>
+    base({
+      history: [],
+      versions: firstRunVersions(),
+      failOnce: { [id(R3)]: { code: 'planChanged', detail: 'WTF/Account/*/macros-cache.txt' } },
     }),
   oneFails: () =>
     base({
@@ -1161,14 +1191,14 @@ export const scenarioGroups: { title: string; names: ScenarioName[] }[] = [
     title: 'Home',
     names: [
       'linked', 'patchUnlinked', 'linkBroke', 'smallFix', 'playedWhileUnlinked', 'unpluggedDrive', 'outsideFolder', 'settingsReset',
-      'mainChanged', 'newAccount', 'someNotLinked', 'neverPlayed', 'oldInstall', 'testVersions', 'allVersions', 'classicNoExpansion',
+      'mainChanged', 'newAccount', 'someNotLinked', 'neverPlayed', 'oldInstall', 'oneHidden', 'severalHidden', 'oneShown', 'testVersions', 'allVersions', 'classicNoExpansion',
       'twoBattleNet', 'otherTools', 'eightLinked', 'realMachine',
     ],
   },
   {
     title: 'Waiting and failures',
     names: [
-      'gameRunning', 'battleNetUpdating', 'oneFails', 'fileInUseKnown', 'heldFolder', 'accessDenied', 'ransomware', 'notEnoughSpace', 'unlinkNoSpace',
+      'gameRunning', 'battleNetUpdating', 'oneFails', 'accountChanged', 'fileInUseKnown', 'heldFolder', 'accessDenied', 'ransomware', 'notEnoughSpace', 'unlinkNoSpace',
       'manyAccountsRun', 'planChanged', 'busyRefused', 'refusedUnknown', 'mainFolderChanged', 'runAttention', 'recoveryAttention', 'reviewMoreNotes',
     ],
   },

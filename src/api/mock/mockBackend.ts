@@ -105,6 +105,7 @@ export class MockBackend implements Backend {
     const lookOnly = opts.lookOnly ?? (typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('lookOnly') === '1' ? true : undefined);
     if (lookOnly !== undefined) this.w.lookOnlyBuild = lookOnly;
     this.speed = opts.speed ?? 1;
+    this.hiddenVersions = new Set(this.w.hidden ?? []);
     this.settings = {
       link: { ...defaultLinkSet },
       includeOldAccounts: false,

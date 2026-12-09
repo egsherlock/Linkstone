@@ -1,11 +1,10 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { motion } from 'motion/react';
-import { Archive, Check, ChevronRight, Layers, CircleAlert, CircleDashed, History as HistoryIcon, Info, OctagonAlert, Settings as SettingsIcon } from 'lucide-react';
+import { Archive, Check, ChevronRight, ChevronUp, Eye, EyeOff, Layers, CircleAlert, CircleDashed, History as HistoryIcon, Info, OctagonAlert, Settings as SettingsIcon } from 'lucide-react';
 import type { AccountView, Attention, UiError, VersionDetail, VersionSummary } from '../api/types';
 import { AttentionNotice } from '../components/AttentionNotice';
 import { ActionNotice, ReadFailed } from '../components/Failure';
 import { toUiError } from '../logic/failure';
-import { useSavePreference } from '../logic/useSavePreference';
 import { useApp } from '../state/app';
 import { AppMark } from '../components/AppMark';
 import { Button, TextButton } from '../components/Button';
@@ -24,7 +23,7 @@ import { accountStatus, linkedOnDisk, versionDot, versionState, type Tone } from
 import { UnlinkDialog } from './Unlink';
 import type { Job } from './jobs';
 import { checkedWords } from '../logic/time';
-import { labelOf, railItems } from '../logic/versions';
+import { fullLabelOf, labelOf, railItems, shownVersions } from '../logic/versions';
 import { reasonText, t } from '../text/en';
 import { tr } from '../ui/motion';
 import { Details } from './Details';
@@ -64,20 +63,14 @@ export function Shell({
   children: ReactNode;
 }) {
   const { scan } = useApp();
+  // The rail whenever more than one version is found, hidden ones included: the Hidden drawer is
+  // the only way back to a hidden version (DECISIONS 2026-12-09, late).
   const showRail = scan.versions.length > 1;
-  const { error, setError } = useSavePreference();
-  // TODO(hidden drawer): the scan now sends every version, each marked `hidden`, and old installs
-  // are shown (DECISIONS 2026-12-09, late). Until the drawer and "Hide" are built, hidden versions
-  // are simply left out of the rail and the old "N old installs hidden" line never shows.
-  const railVersions = scan.versions.filter((v) => !v.hidden);
   return (
     <div className="flex h-full bg-canvas">
       {showRail && (
         <Rail
-          versions={railVersions}
-          hidden={0}
-          shownOld={0}
-          onShowHidden={() => undefined}
+          versions={scan.versions}
           current={versionId}
           section={section}
           onSelect={onSelectVersion}
@@ -107,7 +100,6 @@ export function Shell({
         {/* The scrollbar's room is kept whether a page scrolls or not, so a long page (Settings) never moves sideways as it opens. */}
         <div className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]" data-scroll-body>
           <div className={`mx-auto w-full max-w-[760px] px-8 pb-10 max-[940px]:px-6 ${showRail ? 'pt-7' : 'pt-2'}`}>
-            {error && <ActionNotice plain className="mb-6" error={error} onDismiss={() => setError(null)} />}
             {/* On a version's page the notices sit under its title (POLISH 4.14); elsewhere, here. */}
             {section !== 'version' && banners[0] && (
               <InfoCard
@@ -145,33 +137,208 @@ function TopLink({ active, icon, children, onClick }: { active: boolean; icon: R
   );
 }
 
+/** How long a row takes to fold away, or the drawer to leave, before the list is drawn again (MOTION.md 4). */
+const FOLD_MS = 260;
+const DRAWER_OUT_MS = 120;
+const reducedMotion = () => !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+
+/**
+ * A row joining or leaving the version list: its height opens or closes by grid rows and its
+ * content fades (MOTION.md 4, 8), so nothing below it jumps. The same elements whether folding or
+ * not, so a row's button keeps focus when its fold ends.
+ */
+function Fold({ state, children }: { state: 'in' | 'joining' | 'leaving'; children: ReactNode }) {
+  const [open, setOpen] = useState(state !== 'joining');
+  useEffect(() => {
+    if (state === 'in') return;
+    // One frame in the starting state, then the change: the transition runs from there.
+    let inner = 0;
+    const outer = requestAnimationFrame(() => {
+      inner = requestAnimationFrame(() => setOpen(state === 'joining'));
+    });
+    return () => {
+      cancelAnimationFrame(outer);
+      cancelAnimationFrame(inner);
+    };
+  }, [state]);
+  return (
+    <div className={state === 'in' ? undefined : 'reveal'} data-open={state === 'in' ? undefined : open}>
+      <div>
+        <div>{children}</div>
+      </div>
+    </div>
+  );
+}
+
+/** The quiet word under an old install's name, and where a row says something could not be saved. */
+function RowNote({ children }: { children: ReactNode }) {
+  return (
+    <p role="status" className="rise-in px-2.5 pt-0.5 pb-1.5 text-caption leading-4 text-ink-3">
+      {children}
+    </p>
+  );
+}
+
+/** "Hide" or "Show" on a version's row (the owner's picture): icon and word, small and outlined. */
+function RowAction({ label, icon, onClick, busy, children }: { label: string; icon: ReactNode; onClick: () => void; busy?: boolean; children: ReactNode }) {
+  return (
+    <button
+      type="button"
+      // The word on screen begins the name it is known by: "Hide Classic Era".
+      aria-label={label}
+      onClick={onClick}
+      aria-disabled={busy || undefined}
+      className="press inline-flex h-7 shrink-0 items-center gap-1.5 rounded-control border border-line-hover bg-surface px-2 text-caption font-medium text-ink-2 hover:border-line-active hover:bg-hover hover:text-ink"
+    >
+      <span aria-hidden="true">{icon}</span>
+      {children}
+    </button>
+  );
+}
+
 function Rail({
   versions,
-  hidden,
-  shownOld,
-  onShowHidden,
   current,
   section,
   onSelect,
   onSection,
   onLinkAll,
 }: {
+  /** Every version found, hidden ones included. */
   versions: VersionSummary[];
-  /** Old installs hidden from the list. */
-  hidden: number;
-  /** Old installs in the list because they were shown. */
-  shownOld: number;
-  onShowHidden: (on: boolean) => void;
   current: string;
   section: Section;
   onSelect: (id: string) => void;
   onSection: (s: Section) => void;
   onLinkAll?: () => void;
 }) {
-  const items = railItems(versions);
+  const { backend, refreshScan } = useApp();
+  const items = railItems(shownVersions(versions));
+  const hiddenList = railItems(versions.filter((v) => v.hidden)).map((r) => r.version);
+  const canHide = items.length > 1;
+  const drawerId = useId();
+
+  // Rows that joined the list since the last scan fold open; a row being hidden folds away first.
+  const ids = items.map((r) => r.version.id).join(' ');
+  const [seen, setSeen] = useState(ids);
+  const [joining, setJoining] = useState<string[]>([]);
+  if (seen !== ids) {
+    const before = new Set(seen.split(' '));
+    setSeen(ids);
+    setJoining(items.map((r) => r.version.id).filter((id) => !before.has(id)));
+  }
+  useEffect(() => {
+    if (!joining.length) return;
+    const id = window.setTimeout(() => setJoining([]), FOLD_MS + 60);
+    return () => window.clearTimeout(id);
+  }, [joining]);
+  const [leaving, setLeaving] = useState<string | null>(null);
+
+  const [drawerState, setDrawer] = useState<'closed' | 'open' | 'closing'>('closed');
+  // Nothing left hidden: the line and its drawer go.
+  const anyHidden = hiddenList.length > 0;
+  const drawer = anyHidden ? drawerState : 'closed';
+  const [busy, setBusy] = useState<string | null>(null);
+  // What could not be saved, said by the row it was pressed on.
+  const [rowError, setRowError] = useState<{ id: string; text: string } | null>(null);
+  const lineRef = useRef<HTMLButtonElement>(null);
+  const drawerRef = useRef<HTMLDivElement>(null);
+  const rowRefs = useRef(new Map<string, HTMLButtonElement>());
+  // Where focus goes once the list has been drawn again.
+  const [focusNext, setFocusNext] = useState<{ to: 'row'; id: string } | { to: 'line' } | { to: 'firstShow' } | null>(null);
+
+  const closeDrawer = useCallback((focusLine = false) => {
+    setDrawer((d) => (d === 'open' ? 'closing' : d));
+    window.setTimeout(() => setDrawer((d) => (d === 'closing' ? 'closed' : d)), reducedMotion() ? 0 : DRAWER_OUT_MS);
+    if (focusLine) lineRef.current?.focus();
+  }, []);
+
+  // Escape, or a press anywhere outside the drawer and its line, closes it.
+  useEffect(() => {
+    if (drawer !== 'open') return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      closeDrawer(true);
+    };
+    const onDown = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (target && (drawerRef.current?.contains(target) || lineRef.current?.contains(target))) return;
+      closeDrawer();
+    };
+    document.addEventListener('keydown', onKey);
+    document.addEventListener('pointerdown', onDown);
+    return () => {
+      document.removeEventListener('keydown', onKey);
+      document.removeEventListener('pointerdown', onDown);
+    };
+  }, [drawer, closeDrawer]);
+
+  useEffect(() => {
+    if (!focusNext) return;
+    if (focusNext.to === 'firstShow') {
+      if (drawer !== 'open') return;
+      drawerRef.current?.querySelector<HTMLButtonElement>('button')?.focus();
+    } else if (focusNext.to === 'row' && rowRefs.current.get(focusNext.id)) {
+      rowRefs.current.get(focusNext.id)?.focus();
+    } else if (lineRef.current) {
+      lineRef.current.focus();
+    } else {
+      return;
+    }
+    setFocusNext(null);
+  }, [focusNext, drawer, versions]);
+
+  const hide = async (v: VersionSummary) => {
+    if (busy) return;
+    setRowError(null);
+    setBusy(v.id);
+    try {
+      await backend.setVersionHidden({ versionId: v.id, hidden: true });
+    } catch (e) {
+      const error = toUiError(e);
+      // The last version still shown: the button is not offered then, so this is a race; said quietly.
+      setRowError({ id: v.id, text: error.code === 'unknown' && error.detail?.startsWith('lastVersionShown') ? t.lastVersionShown : t.notSaved });
+      setBusy(null);
+      return;
+    }
+    // The version open was hidden: the first one still shown opens.
+    if (section === 'version' && v.id === current) {
+      const first = items.find((r) => r.version.id !== v.id);
+      if (first) onSelect(first.version.id);
+    }
+    setDrawer('closed');
+    setLeaving(v.id);
+    await new Promise((r) => window.setTimeout(r, reducedMotion() ? 0 : FOLD_MS));
+    await refreshScan().catch(() => undefined);
+    setLeaving(null);
+    setBusy(null);
+    // Focus goes where the version went.
+    setFocusNext({ to: 'line' });
+  };
+
+  const show = async (v: VersionSummary) => {
+    if (busy) return;
+    setRowError(null);
+    setBusy(v.id);
+    try {
+      await backend.setVersionHidden({ versionId: v.id, hidden: false });
+    } catch {
+      setRowError({ id: v.id, text: t.notSaved });
+      setBusy(null);
+      return;
+    }
+    // The last hidden one shown: the drawer closes and the line goes with it.
+    if (hiddenList.length === 1) setDrawer('closed');
+    await refreshScan().catch(() => undefined);
+    setBusy(null);
+    setFocusNext({ to: 'row', id: v.id });
+  };
+
   const pill = <motion.span layoutId="rail-selection" transition={tr.move} className="absolute inset-0 -z-10 rounded-control bg-raised" />;
   const item = (active: boolean) =>
     `press relative isolate flex w-full items-center gap-3 rounded-control px-2.5 text-left ${NARROW_ITEM} ${active ? 'text-ink' : 'text-ink-2 hover:bg-hover hover:text-ink'}`;
+  const open = drawer === 'open';
   return (
     // Below 700 px of content width (a small window with larger text) the rail folds to its icons;
     // each name moves to the tooltip and stays the button's accessible name (POLISH 2.13).
@@ -179,61 +346,137 @@ function Rail({
       <div className="flex h-14 shrink-0 items-center px-5 max-[700px]:justify-center max-[700px]:px-0">
         <AppMark nameClass="max-[700px]:hidden" />
       </div>
-      <ul className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-2.5 pt-3">
-        {items.map(({ version: v, child }) => {
-          const active = section === 'version' && v.id === current;
-          const card = summaryCard(v);
-          const dot = versionDot(v, card.tone);
-          // A shown old install beside the version of the same name: named as what it is.
-          const name = v.oldInstall ? t.oldInstallName(labelOf(v)) : labelOf(v);
-          return (
-            <li key={v.id} className={child ? 'pl-4 max-[700px]:pl-0' : ''}>
-              <button
-                type="button"
-                aria-current={active ? 'page' : undefined}
-                onClick={() => onSelect(v.id)}
-                className={`${item(active)} group min-h-[44px] py-[7px]`}
-                title={dot ? t.railNeeds(name, card.sentence) : name}
-              >
-                {active && pill}
-                <VersionIcon code={v.code} size={child ? 20 : 24} />
-                {/* Long names wrap to a second line under themselves, never under the icon (FLOW 3.1). */}
-                <span className={`min-w-0 flex-1 leading-[18px] font-medium max-[700px]:sr-only ${child ? 'text-small' : 'text-body'}`}>{name}</span>
-                <span className="flex w-2 shrink-0 justify-center max-[700px]:absolute max-[700px]:top-1.5 max-[700px]:right-1.5">
-                  <StatusDot dot={dot} />
-                </span>
-                {dot && <span className="sr-only">{card.sentence}</span>}
+      {/* The versions: the list scrolls; the Hidden line stays at its foot; the drawer opens over the list. */}
+      <div className="relative flex min-h-0 flex-1 flex-col">
+        <ul className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-2.5 pt-3 pb-2">
+          {items.map(({ version: v, child }) => {
+            const active = section === 'version' && v.id === current;
+            const card = summaryCard(v);
+            const dot = versionDot(v, card.tone);
+            const name = labelOf(v);
+            const fold = leaving === v.id ? 'leaving' : joining.includes(v.id) ? 'joining' : 'in';
+            return (
+              <li key={v.id} className={child ? 'pl-4 max-[700px]:pl-0' : ''}>
+                <Fold state={fold}>
+                  <div className="rail-row relative">
+                    <button
+                      type="button"
+                      ref={(el) => {
+                        if (el) rowRefs.current.set(v.id, el);
+                        else rowRefs.current.delete(v.id);
+                      }}
+                      aria-current={active ? 'page' : undefined}
+                      onClick={() => onSelect(v.id)}
+                      className={`${item(active)} group min-h-[44px] py-[7px]`}
+                      title={dot ? t.railNeeds(fullLabelOf(v), card.sentence) : fullLabelOf(v)}
+                    >
+                      {active && pill}
+                      <VersionIcon code={v.code} size={child ? 20 : 24} muted={v.oldInstall} />
+                      {/* Long names wrap to a second line under themselves, never under the icon (FLOW 3.1). */}
+                      <span className="min-w-0 flex-1 max-[700px]:sr-only">
+                        <span className={`block leading-[18px] font-medium ${child ? 'text-small' : 'text-body'} ${v.oldInstall ? 'text-ink-3' : ''}`}>{name}</span>
+                        {/* An old install says what it is, under its name, greyed (the owner's picture). */}
+                        {v.oldInstall && (
+                          <span className="block text-caption leading-4 text-ink-3">
+                            <span className="sr-only">, </span>
+                            {t.oldInstall}
+                          </span>
+                        )}
+                      </span>
+                      <span className="off-row flex w-2 shrink-0 justify-center transition-opacity max-[700px]:absolute max-[700px]:top-1.5 max-[700px]:right-1.5">
+                        <StatusDot dot={dot} />
+                      </span>
+                      {dot && <span className="sr-only">{card.sentence}</span>}
+                    </button>
+                    {/* Hide: not on the last version shown; not in the narrow rail, where it cannot fit. */}
+                    {canHide && (
+                      <span className="on-row absolute top-1/2 right-1.5 -translate-y-1/2 max-[700px]:hidden">
+                        <RowAction label={t.hideVersion(fullLabelOf(v))} icon={<EyeOff size={14} strokeWidth={1.75} />} busy={busy === v.id} onClick={() => void hide(v)}>
+                          {t.hide}
+                        </RowAction>
+                      </span>
+                    )}
+                  </div>
+                </Fold>
+                {rowError?.id === v.id && <RowNote>{rowError.text}</RowNote>}
+              </li>
+            );
+          })}
+          {/* One quiet way to the review for every version, under the list it covers (the owner's decision 3). */}
+          {onLinkAll && (
+            <li className="mt-1.5">
+              <button type="button" onClick={onLinkAll} title={t.linkAllVersions} className={`${item(false)} min-h-9 py-1.5 text-small`}>
+                <Layers size={16} strokeWidth={1.75} className="shrink-0" aria-hidden="true" />
+                <span className="max-[700px]:sr-only">{t.linkAllVersions}</span>
               </button>
             </li>
-          );
-        })}
-        {/* One quiet way to the review for every version, under the list it covers (the owner's decision 3). */}
-        {onLinkAll && (
-          <li className="mt-1.5">
-            <button type="button" onClick={onLinkAll} title={t.linkAllVersions} className={`${item(false)} min-h-9 py-1.5 text-small`}>
-              <Layers size={16} strokeWidth={1.75} className="shrink-0" aria-hidden="true" />
-              <span className="max-[700px]:sr-only">{t.linkAllVersions}</span>
-            </button>
-          </li>
-        )}
-        {/* Old installs, where the versions are: shown there and then, and hidden again from the same place. */}
-        {(hidden > 0 || shownOld > 0) && (
-          <li className="mt-1.5 px-2.5 py-1 text-caption text-ink-3 max-[700px]:hidden">
-            {hidden > 0 ? (
-              <span className="flex flex-wrap items-baseline gap-x-2">
-                <span>{t.oldInstallsHidden(hidden)}</span>
-                <TextButton className="text-caption" aria-label={t.showOldInstalls(hidden)} onClick={() => onShowHidden(true)}>
-                  {t.show}
-                </TextButton>
-              </span>
-            ) : (
-              <TextButton className="text-caption" onClick={() => onShowHidden(false)}>
-                {t.hideOldInstalls(shownOld)}
-              </TextButton>
+          )}
+        </ul>
+        {/* Hidden versions: one quiet line at the foot of the versions, only when something is hidden. */}
+        {anyHidden && (
+          <>
+            <div className="relative z-40 shrink-0 px-2.5 pb-1.5">
+              <button
+                ref={lineRef}
+                type="button"
+                aria-expanded={open}
+                aria-controls={drawerId}
+                title={t.hiddenTip(hiddenList.length)}
+                onClick={(e) => {
+                  if (open) return closeDrawer();
+                  setDrawer('open');
+                  // Opened from the keyboard (a click with no pointer): focus goes to the first "Show".
+                  if (e.detail === 0) setFocusNext({ to: 'firstShow' });
+                }}
+                className={`press flex min-h-9 w-full items-center gap-2 rounded-control px-2.5 text-caption text-ink-3 hover:bg-hover hover:text-ink-2 ${open ? 'text-ink-2' : ''} ${NARROW_ITEM} max-[700px]:gap-1`}
+              >
+                <EyeOff size={15} strokeWidth={1.75} className="hidden shrink-0 max-[700px]:block" aria-hidden="true" />
+                <span className="font-medium max-[700px]:sr-only">{t.hiddenLine}</span>
+                {' '}
+                <span className="tabular-nums">{hiddenList.length}</span>
+                <ChevronUp size={14} strokeWidth={1.75} className="turn ml-auto shrink-0 max-[700px]:hidden" data-turned={open} aria-hidden="true" />
+              </button>
+            </div>
+            {drawer !== 'closed' && (
+              <div
+                ref={drawerRef}
+                id={drawerId}
+                data-state={drawer}
+                inert={drawer === 'closing'}
+                // Over the foot of the list, never past its top (so never over the logo); in the
+                // narrow rail, a panel beside it, wide enough to read.
+                className="drawer absolute inset-x-1.5 bottom-0 z-30 flex max-h-full flex-col rounded-t-card border border-b-0 border-line bg-surface shadow-[0_-10px_24px_-12px_rgb(0_0_0/0.6)] max-[700px]:shadow-[0_12px_32px_-8px_rgb(0_0_0/0.6)] max-[700px]:right-auto max-[700px]:bottom-1.5 max-[700px]:left-full max-[700px]:ml-2 max-[700px]:w-[248px] max-[700px]:rounded-card max-[700px]:border-b"
+              >
+                <p className="hidden shrink-0 px-3 pt-2.5 text-caption font-medium text-ink-3 max-[700px]:block" aria-hidden="true">
+                  {t.hiddenLine}
+                </p>
+                <ul className="min-h-0 flex-1 overflow-y-auto px-1 pt-1.5 pb-1" aria-label={t.hiddenLine}>
+                  {hiddenList.map((v) => {
+                    const name = labelOf(v);
+                    return (
+                      <li key={v.id}>
+                        <div className="flex min-h-[44px] items-center gap-3 px-2.5 py-1.5">
+                          <VersionIcon code={v.code} size={24} muted />
+                          <span className="min-w-0 flex-1">
+                            <span className="block text-body leading-[18px] font-medium text-ink-3">{name}</span>
+                            {v.oldInstall && <span className="block text-caption leading-4 text-ink-3">{t.oldInstall}</span>}
+                          </span>
+                          <RowAction label={t.showVersion(fullLabelOf(v))} icon={<Eye size={14} strokeWidth={1.75} />} busy={busy === v.id} onClick={() => void show(v)}>
+                            {t.show}
+                          </RowAction>
+                        </div>
+                        {rowError?.id === v.id && <RowNote>{rowError.text}</RowNote>}
+                      </li>
+                    );
+                  })}
+                </ul>
+                {/* Room for the line, which stays where it was, drawn over the drawer's foot. */}
+                <div className="h-[42px] shrink-0 max-[700px]:hidden" aria-hidden="true" />
+              </div>
             )}
-          </li>
+          </>
         )}
-      </ul>
+      </div>
       <div className="flex shrink-0 flex-col gap-0.5 border-t border-line px-2.5 py-2.5">
         {pages.map(({ s, label, Icon }) => (
           <button key={s} type="button" aria-current={section === s ? 'page' : undefined} onClick={() => onSection(s)} title={label} className={`${item(section === s)} min-h-9 py-1.5`}>
@@ -351,7 +594,7 @@ export function VersionPage({
         {summary && (
           <header className="flex items-center gap-4">
             <VersionIcon code={summary.code} size={40} />
-            <h1 className="text-display leading-tight font-semibold tracking-[-0.012em] text-ink">{labelOf(summary)}</h1>
+            <h1 className="text-display leading-tight font-semibold tracking-[-0.012em] text-ink">{fullLabelOf(summary)}</h1>
           </header>
         )}
         <ReadFailed className="mt-5" what={t.readWhat.version} error={readError} onRetry={load} />
@@ -475,7 +718,7 @@ export function VersionPage({
       <header className="flex items-center gap-3">
         <VersionIcon code={v.code} size={32} />
         <h1 id="version-title" className="text-display font-semibold tracking-[-0.012em] text-ink">
-          {labelOf(v)}
+          {fullLabelOf(v)}
         </h1>
       </header>
 

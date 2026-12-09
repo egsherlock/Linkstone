@@ -27,7 +27,8 @@ const SIZES = [
 
 /**
  * [file name, query, milliseconds to let the page run before capturing, buttons to press by their
- * text?]. A number among the presses waits that many milliseconds more (a run to finish).
+ * text?]. A number among the presses waits that many milliseconds more (a run to finish); a
+ * string starting "js:" is run in the page instead, and "key:Tab" presses that key (keyboard focus).
  */
 const shots = [
   // First open
@@ -206,8 +207,15 @@ const shots = [
   ['97-backups-elsewhere', 'scenario=backupsElsewhere&screen=backups', 1500],
   ['97-backups-busy', 'scenario=backupsBusy&screen=backups', 1500, ['Back up now', 800]],
   ['97-backups-look-only', 'scenario=backupsNone&screen=backups&lookOnly=1', 1500],
-  ['99-old-installs', 'scenario=oldInstall', 1500],
-  ['99-old-installs-shown', 'scenario=oldInstall', 1500, ['Show']],
+  // The version list: an old install shown, Hide, the Hidden line and its drawer (DECISIONS 2026-12-09, late).
+  ['99-list-old-install', 'scenario=oldInstall', 1500],
+  ['99-list-hide-focused', 'scenario=oldInstall', 1500, [`js:[...document.querySelectorAll('nav button')].find((b) => b.title === 'Forever')?.focus()`, 'key:Tab']],
+  ['99-list-one-hidden', 'scenario=oneHidden', 1500],
+  ['99-list-drawer', 'scenario=oneHidden', 1500, ['Hidden']],
+  ['99-list-drawer-several', 'scenario=severalHidden', 1500, ['Hidden']],
+  ['99-list-one-shown', 'scenario=oneShown', 1500, ['Hidden']],
+  // One account refused because something about it changed after the review.
+  ['95-account-changed', 'scenario=accountChanged&screen=working', 12000],
   ...[
     'safeMode', 'otherWindowsUser', 'movedByAnotherTool', 'restorePointsMoved', 'otherWindow', 'historyDamaged', 'newerHistory',
     'programFiles', 'mainKeptOutside', 'mainFolderMissing', 'twoMains', 'unsupportedDrive', 'cloudFolder', 'waitingToTidy',
@@ -309,6 +317,18 @@ for (const size of SIZES) {
     for (const label of press ?? []) {
       if (typeof label === 'number') {
         await sleep(label);
+        continue;
+      }
+      if (label.startsWith('key:')) {
+        const key = label.slice(4);
+        await send('Input.dispatchKeyEvent', { type: 'keyDown', key, code: key, windowsVirtualKeyCode: key === 'Tab' ? 9 : 0 });
+        await send('Input.dispatchKeyEvent', { type: 'keyUp', key, code: key, windowsVirtualKeyCode: key === 'Tab' ? 9 : 0 });
+        await sleep(400);
+        continue;
+      }
+      if (label.startsWith('js:')) {
+        await send('Runtime.evaluate', { expression: label.slice(3) });
+        await sleep(400);
         continue;
       }
       await send('Runtime.evaluate', {

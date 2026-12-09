@@ -12,7 +12,7 @@ import { VersionIcon } from '../components/VersionIcon';
 import { displayNames } from '../logic/accounts';
 import { thingsText } from '../logic/loses';
 import { dayAndTime, dayHeading, formatBytes, timeOfDay } from '../logic/time';
-import { labelOf } from '../logic/versions';
+import { fullLabelOf } from '../logic/versions';
 import { joinList, t } from '../text/en';
 import { UndoDialog } from './UndoConfirm';
 import type { UndoReopen } from './jobs';
@@ -131,7 +131,7 @@ export function HistoryPage({
   const split = (result.storedByVersion ?? []).filter((x) => x.bytes > 0);
   const versionWord = (id: string) => {
     const v = versionOf(id);
-    return v ? labelOf(v) : t.versionNoLongerHere;
+    return v ? fullLabelOf(v) : t.versionNoLongerHere;
   };
 
   return (
@@ -236,10 +236,10 @@ export function HistoryPage({
                 <Button size="sm" icon={<Archive size={16} strokeWidth={1.75} />} onClick={() => void backup.start()}>
                   {t.backUpEverything}
                 </Button>
-                <span className="text-ink-3">{t.backupWhich(labelOf(backupVersion))}</span>
+                <span className="text-ink-3">{t.backupWhich(fullLabelOf(backupVersion))}</span>
               </div>
             )}
-            <BackupStatus b={backup} version={labelOf(backupVersion)} className={backup.running ? '' : 'mt-3'} />
+            <BackupStatus b={backup} version={fullLabelOf(backupVersion)} className={backup.running ? '' : 'mt-3'} />
           </div>
         )}
       </section>
@@ -353,7 +353,7 @@ function HistoryLine({
             )}
           </span>
           <span className="text-small whitespace-nowrap text-ink-3">
-            {version ? labelOf(version) : t.versionNoLongerHere} · {timeOfDay(entry.when)}
+            {version ? fullLabelOf(version) : t.versionNoLongerHere} · {timeOfDay(entry.when)}
           </span>
         </p>
         <p className="mt-0.5 text-small leading-5 text-ink-2">

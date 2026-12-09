@@ -83,7 +83,6 @@ export function SettingsPage({ autoOpen }: { /** Dev only: open a dialog on arri
           />
         </Row>
         )}
-        {/* TODO(hidden drawer): "Show hidden versions" is gone from Settings (DECISIONS 2026-12-09, late). */}
         <Row>
           <Switch
             label={t.includeOld}

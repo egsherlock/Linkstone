@@ -378,14 +378,19 @@ export const t = {
     `${n === 1 ? '1 account is' : `${n} accounts are`} already linked. ${
       updated === 0 ? (n === 1 ? 'It stays linked.' : 'They stay linked.') : updated === n ? (n === 1 ? 'It stays linked and is brought up to date.' : 'They stay linked and are brought up to date.') : `They stay linked, and ${updated} ${updated === 1 ? 'is' : 'are'} brought up to date.`
     }`,
-  // An old install shown in the rail, beside the version of the same name.
+  // An old install named where it has no "Old install" line under its name (its page title, History, Backups, the narrow rail's tooltip).
   oldInstallName: (version: string) => `${version} (old install)`,
   // Merged game options: a count per account, never a settings browser (COPY-OPTIONS 6).
   copySettingCounts: (parts: { n: number; who: string }[]) =>
     `${joinList(parts.map((p, i) => (i === 0 ? `${p.n} ${p.n === 1 ? 'setting changes' : 'settings change'} on ${p.who}` : `${p.n} on ${p.who}`)))}.`,
-  // In the rail, under the version list.
-  showOldInstalls: (n: number) => `Show ${plural(n, 'old install', 'old installs')}`,
-  hideOldInstalls: (n: number) => `Hide ${plural(n, 'old install', 'old installs')}`,
+  // The version list (DECISIONS 2026-12-09, late: versions can be hidden, and an old install is shown).
+  oldInstall: 'Old install', // the quiet second line under an old install's name; the owner's picture
+  hide: 'Hide', // the owner's picture
+  hideVersion: (version: string) => `Hide ${version}`, // its name for screen readers; new wording, owner has not reviewed
+  showVersion: (version: string) => `Show ${version}`, // its name for screen readers; new wording, owner has not reviewed
+  hiddenLine: 'Hidden', // the line at the bottom of the versions, with the count; the owner's picture
+  hiddenTip: (n: number) => `${plural(n, 'version', 'versions')} hidden`, // the narrow rail's tooltip; new wording, owner has not reviewed
+  lastVersionShown: "The last version shown can't be hidden.", // new wording, owner has not reviewed
 
   // ---------------------------------------------------------------- linking
   linkingTitle: (n: number) => `Linking ${accounts(n)}`,
@@ -455,6 +460,10 @@ export const t = {
   offerOn: 'Turned on. You can change this in Settings.',
   next: (version: string) => `Next: ${version}`,
   putBack: 'Put back as it was.',
+  // One account refused because one of its files was locked after the review (`planChanged` on a failed account).
+  accountPlanChanged: (name: string) => `Something about ${name} changed after you reviewed it, so nothing was changed on it.`, // new wording, owner has not reviewed
+  reviewAgain: 'Review again', // new wording, owner has not reviewed
+  reviewAgainFor: (name: string) => `Review ${name} again`, // its name for screen readers; new wording, owner has not reviewed
 
   // ---------------------------------------------------------------- errors
   nothingWasChanged: 'Nothing was changed.', // DIRECTION ruling 10
@@ -575,7 +584,6 @@ export const t = {
   // ---------------------------------------------------------------- home
   history: 'History',
   settings: 'Settings',
-  oldInstallsHidden: (n: number) => `${plural(n, 'old install', 'old installs')} hidden`,
   sectionMain: 'Main',
   sectionLinked: 'Linked accounts',
   sectionNotLinked: (n: number) => `Not linked (${n})`,
@@ -1047,8 +1055,6 @@ export const t = {
   groupLinkstone: 'Linkstone',
   tellMe: 'Tell me if a game update breaks a link',
   tellMeHint: () => `Checks when you sign in to ${signIn()}`,
-  showHidden: 'Show hidden versions',
-  showHiddenHint: 'Old installs that Battle.net no longer manages',
   includeOld: 'Include old accounts',
   includeOldHint: 'Offer accounts not played for over a year for linking', // new wording, owner has not reviewed
   addFolder: 'Add a folder by hand',

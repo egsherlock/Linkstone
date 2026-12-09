@@ -7,10 +7,10 @@ import { isTestVersion, railItems } from './versions';
  * A version with something Linkstone can link from one review: two or more played accounts,
  * and either no main yet, accounts not linked, a new account, settings reset by the game, or
  * accounts found already linked that the copy switches can still bring into line. Not a test
- * version, an old install, or one Linkstone can only look at. In the rail's order.
+ * version, an old install, a hidden version, or one Linkstone can only look at. In the rail's order.
  */
 export function hasSomethingToLink(v: VersionSummary, link: LinkSet): boolean {
-  if (v.oldInstall || isTestVersion(v.code) || v.playedAccountCount < 2) return false;
+  if (v.oldInstall || v.hidden || isTestVersion(v.code) || v.playedAccountCount < 2) return false;
   switch (v.card.kind) {
     case 'notSetUp':
     case 'settingsReset':

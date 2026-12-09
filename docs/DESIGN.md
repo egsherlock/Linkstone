@@ -186,6 +186,14 @@ states are plain lines, not cards.
 If one account fails, the others stay done. The failed one is put back exactly as it was
 and shows the reason in plain words with "Try again".
 
+If one account is refused because something about it changed after the review (one of its
+files was locked during the run; `planChanged` on that account), it does not read as a
+failure: "Something about WoW3 changed after you reviewed it, so nothing was changed on it."
+with "Review again" on its row, which opens that version's review again with that account
+on. "Try again" is not offered for it (it would meet the same thing); when it is the only
+account left, the footer has Done alone. In a run of several versions the finished screen
+for all of them says the same line under the version, with "Review Retail".
+
 **Questions that must be answered** have their own screen before anything runs, and an
 unanswered one is refused by name, never guessed:
 
@@ -205,9 +213,39 @@ fresh press.
 
 - **Left rail:** each installed version's icon and name in a fixed order. A dot appears only
   when a version needs the user (never for a test version or one put off). At the bottom:
-  History and Settings. Under the version list, "1 old install hidden" with "Show", which
-  shows it there and then (the same setting as Settings' switch); once shown, "Hide 1 old
-  install" in the same place.
+  Backups, History and Settings.
+- **Old installs** (Battle.net no longer manages them) are in the list, after all the
+  others: the name greyed, "Old install" as a quiet second line under it, and the icon shown
+  without colour (the file is untouched; nothing is drawn on or around it, DECISIONS
+  2026-12-09, late). It opens like any version. Where a version is named without that second
+  line (its page title, History, Backups, the narrow rail's tooltip) it is "Retail (old
+  install)".
+- **Hide.** Pointing at a version's row, or moving focus into it with the keyboard (on a
+  touch screen: while the row holds focus), shows a small "Hide" at the row's right. Screen
+  readers always have it ("Hide Classic Era"). It is not offered on the last version still
+  shown. Hiding asks nothing (it is undone from the drawer): the row folds away, and if it
+  was the version open, the first version still shown opens. A refusal is said quietly under
+  the row ("The last version shown can't be hidden." in a race; otherwise the usual "couldn't
+  save" line).
+- **The Hidden line and drawer.** When anything is hidden, one quiet line sits at the foot
+  of the versions, just above Backups, History and Settings, always in view: "Hidden" and
+  the count, with a small chevron. Nothing at all when nothing is hidden. Pressing it opens a
+  drawer upward over the foot of the list (nothing else moves): each hidden version as a row
+  (greyed name, "Old install" under it where it is one, icon without colour) with "Show".
+  The line stays where it was and its chevron turns. The line again, Escape, or a press
+  outside closes it; showing the last hidden version closes it and the line goes. Opened
+  from the keyboard, focus goes to the first "Show"; Escape returns it to the line; after
+  "Show", focus goes to that version's row in the list. A long drawer scrolls inside itself
+  and never covers the logo.
+- **What hiding means.** A hidden version is left out of the list, of "Link all versions"
+  (not counted, not offered), of first run's choice of version, of "Next: Forever" on a
+  finished screen, and of "Back up now" (the core leaves it out). History keeps its entries,
+  and a hidden version's page still opens from there. Nothing on disk changes; recovery,
+  the game check and Undo ignore hiding.
+- **The narrow rail** (icons only): "Hide" does not fit on a row and is not offered there;
+  hiding is done from the wide rail. The Hidden line is a small eye-off icon with the count
+  ("2 versions hidden" as its tooltip), and its drawer opens as a panel beside the rail,
+  wide enough to read, with the same rows and "Show".
 - **Under the title, one status line** when nothing needs doing ("3 accounts linked to WoW1",
   then "Checked just now" and "Check again"); counts never include the main. When something
   needs doing, one action card with one button; Update and Fix run in one press and the card
@@ -384,7 +422,8 @@ still means the small copies kept for Undo, and none of those words changed.
   changed with "Change" beside the main on its own page.
 - **What Linkstone copies:** the switches above, one per row, for every version; the same
   set "Choose what to copy" changes.
-- **Linkstone:** "Show hidden versions", "Include old accounts", "Add a folder by hand".
+- **Linkstone:** "Include old accounts", "Add a folder by hand". ("Show hidden versions" is
+  gone: versions are hidden and shown from the version list.)
   "Tell me if a game update breaks a link" is designed but not built, so neither the
   switch nor the finished screen's offer is shown.
 - **Help:** "Is it safe?" and "Copy report" (the report names the build, the switches and
@@ -431,7 +470,8 @@ The scenario switcher and icon sheet exist only in development builds and never 
   at its next logout, so a family member's account must never be swept in.
 - A new licence is offered as soon as its folder appears: "New account found: WoW5. Link it
   to your main?" An account unlinked by choice is not.
-- Old installs that Battle.net no longer manages are hidden.
+- Old installs that Battle.net no longer manages are shown, greyed, after the others; no
+  version starts hidden.
 - The four game options are off.
 - The main of record is the one the install's own history names, not this PC's
   preferences. With no history, the app suggests the account existing links lead to;
@@ -512,6 +552,7 @@ The situation and the gist; the exact words are in `src/text/en.ts`. Refusals le
 | Unlinked one | "Unlinked WoW3. It keeps its own copy now." or "WoW3 has what it had before <date>." |
 | Undo from before a main change | Says which account was the main then; change the main back to undo it |
 | Main's folder changed mid-run | "Stopped: your main's settings changed" + who was put back |
+| One account changed after the review (finished screen) | "Something about WoW3 changed after you reviewed it, so nothing was changed on it." + "Review again" |
 | Plan changed since "Choose what to copy" was shown | "Something in the WoW folder changed since this was checked, so nothing was done yet. This is what will change now." |
 | Backup destination inside the game | "Linkstone won't save a backup inside a World of Warcraft folder. Choose a folder somewhere else." |
 | Backup stopped early | "Stopped before the end. N files were copied to ..., kept and listed in History as unfinished." |

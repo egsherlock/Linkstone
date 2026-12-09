@@ -1,5 +1,5 @@
 import type { ClassicExpansion, VersionCode, VersionSummary } from '../api/types';
-import { expansionName, versionName } from '../text/en';
+import { expansionName, t, versionName } from '../text/en';
 
 export type IconFamily = 'retail' | 'classic' | 'classicEra' | 'anniversary' | 'forever' | 'none';
 
@@ -37,20 +37,34 @@ export function versionLabel(code: VersionCode, expansion?: ClassicExpansion | n
 
 export const labelOf = (v: Pick<VersionSummary, 'code' | 'expansion'>) => versionLabel(v.code, v.expansion);
 
+/**
+ * The name where there is no "Old install" line under it (a page title, History, Backups, the
+ * narrow rail's tooltip): an old install says so, so it is never mistaken for the version of the
+ * same name.
+ */
+export const fullLabelOf = (v: Pick<VersionSummary, 'code' | 'expansion' | 'oldInstall'>) => (v.oldInstall ? t.oldInstallName(labelOf(v)) : labelOf(v));
+
+/** The versions in the list: every one not hidden (DECISIONS 2026-12-09, late). */
+export const shownVersions = (versions: VersionSummary[]) => versions.filter((v) => !v.hidden);
+
 export interface RailItem {
   version: VersionSummary;
   /** A test version shown under its installed parent: indented, smaller icon. */
   child: boolean;
 }
 
-/** Fixed rail order by family, parent first, then its test versions (FLOW 3.2). */
+/**
+ * Fixed rail order by family, parent first, then its test versions (FLOW 3.2); old installs after
+ * all the others, in the same order among themselves (DECISIONS 2026-12-09, late). A test version
+ * sits under its parent only when both are old installs or neither is.
+ */
 export function railItems(versions: VersionSummary[]): RailItem[] {
-  const present = new Set(versions.map((v) => v.code));
+  const present = new Set(versions.map((v) => `${v.code}/${v.oldInstall}`));
   return [...versions]
-    .sort((a, b) => info[a.code].order - info[b.code].order || Number(a.oldInstall) - Number(b.oldInstall))
+    .sort((a, b) => Number(a.oldInstall) - Number(b.oldInstall) || info[a.code].order - info[b.code].order)
     .map((v) => {
       const parent = info[v.code].parent;
-      return { version: v, child: !!parent && present.has(parent) };
+      return { version: v, child: !!parent && present.has(`${parent}/${v.oldInstall}`) };
     });
 }
 
