@@ -219,10 +219,19 @@ Every claim is tagged **SOURCE** (URL given), **INFERENCE** (reasoned from sourc
   https://pubs.opengroup.org/onlinepubs/9799919799/functions/unlink.html .
   So on macOS a directory symlink is removed with `remove_file`, not `remove_dir`
   (**INFERENCE** from both; the opposite of Windows, where a directory link needs
-  `RemoveDirectoryW`). Prove it in CI. **As built:** removal is `remove_file` after
-  `symlink_metadata` and `read_link` checks, in the platform layer only; the Unix platform
-  tests (`crates/linkstone-core/tests/unix_platform.rs`) run on Linux in CI on every push
-  and on macOS weekly.
+  `RemoveDirectoryW`). Prove it in CI. **As built (2026-12-09):** removal opens the link's
+  parent folder once and does everything relative to it: `fstatat` without following
+  (must be a symlink), `readlinkat` (the stored text must equal the journal's byte for
+  byte), then `unlinkat`. A swapped parent cannot redirect it; the entry itself could
+  still be swapped between the check and the unlink (Unix has no delete-this-object
+  call). A link carrying the Locked flag (`uchg`, set with `chflags -h`) has the flag
+  cleared on the link object only, then is removed, as a read-only junction is on
+  Windows (FAILURE-MODES PM-03). Tests: `crates/linkstone-core/tests/unix_platform.rs`
+  and `unix_links_and_mac.rs`, on Linux on every push and on macOS by hand or weekly.
+- **As built:** every symlink at P is a link, whatever it points at: one to a file, to
+  nothing, to itself or in a loop is broken (K6), never a stray file. The stored text is
+  read and recreated byte for byte (non-UTF-8 included), so bring back restores a broken
+  link exactly.
 - Safe removal recipe: `symlink_metadata` → must be a symlink → `read_link` equals the
   journalled target → `remove_file`. Never `remove_dir_all` on a path that may be a link;
   although since Rust 1.58.1 it "will simply remove the symbolic link itself" (fix for
@@ -231,9 +240,19 @@ Every claim is tagged **SOURCE** (URL given), **INFERENCE** (reasoned from sourc
   https://blog.rust-lang.org/2022/01/20/cve-2022-21658/
 - `canonicalize` (realpath) follows links: use it only for the target, never to identify
   the link. **SOURCE** https://doc.rust-lang.org/std/fs/fn.canonicalize.html
-- **As built:** moves never replace: `renamex_np` with `RENAME_EXCL` on macOS (`renameat2`
-  with no-replace on Linux), so a name clash fails. Creating a link at T uses `symlink(2)`,
-  which fails if T exists (A-04).
+- **As built:** moves never replace: `renamex_np` with `RENAME_EXCL` on macOS (the path
+  form of `renameatx_np`; `renameat2` with no-replace on Linux), so a name clash fails.
+  Where a volume reports that exclusive rename is unsupported, a file or link is
+  hard-linked to the new name (which fails atomically if the name exists) and the old name
+  removed; a folder is checked absent and then renamed, and plain `rename(2)` can then at
+  worst replace an empty folder that appeared in between, never a non-empty one or a
+  file. Creating a link at T uses `symlink(2)`, which fails if T exists (A-04), and the
+  folder is flushed after.
+- **As built:** every flush on macOS is `fcntl(F_FULLFSYNC)` (files, journal appends and
+  the folder after each move, link and new file), because `fsync(2)` there only hands
+  data to the drive, whose cache can still lose it. **SOURCE** fsync(2) and fcntl(2)
+  manual pages. Cost **UNVERIFIED**: a whole drive-cache flush per call, perhaps 5-30 ms
+  on an Apple SSD, about 15-25 per linked account.
 - `rename` across volumes fails with `EXDEV`; renaming a symlink renames the link.
   **SOURCE** https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man2/rename.2.html
 
@@ -403,11 +422,27 @@ practical route. Every update repeats it, and any privacy grant is asked for aga
   The identifier is now `io.github.egsherlock.linkstone` (provisional; the owner has not
   confirmed it), so the folders are `~/Library/Application Support/io.github.egsherlock.linkstone`
   and so on. Changing it later orphans preferences and privacy grants. **INFERENCE**.
-- **As built:** `tauri.conf.json` has no macOS bundle settings yet (no
-  `minimumSystemVersion`, no signing identity); the bundle is switched off.
-- A non-sandboxed app that lists processes and writes under `/Applications` needs no
-  entitlements or Info.plist usage strings. **INFERENCE**. `macOSPrivateApi` is not needed
-  (and is a no-op from Tauri 2.12.1). **SOURCE** https://v2.tauri.app/reference/config/
+- **As built (2026-12-09):** the macOS settings live in `src-tauri/tauri.macos.conf.json`,
+  which Tauri merges into `tauri.conf.json` only when building on macOS (JSON Merge Patch;
+  **SOURCE** https://v2.tauri.app/develop/configuration-files/ ), so the Windows portable
+  exe is unchanged. It turns bundling on for `app` and `dmg`, sets category `Utility`,
+  `minimumSystemVersion` `12.0` (the oldest macOS current WoW reportedly runs on, section
+  1; Tauri's default is 10.13), ad-hoc signing (`signingIdentity` `-`) and the hardened
+  runtime (Tauri's default, kept so the tester runs what a notarised build would run; the
+  app loads no third-party libraries and its JavaScript runs in WebKit's own process, so
+  no entitlements are needed). The icon is the existing `src-tauri/icons/icon.icns`,
+  made with the other icons. Identifier unchanged (provisional).
+- **As built:** `src-tauri/Info.plist` (merged by Tauri) holds the sentences macOS shows
+  in its privacy prompt when Linkstone first reads a game folder on a removable or
+  network volume, or in Desktop, Documents or Downloads. Without them the prompt shows no
+  reason. A non-sandboxed app needs no entitlements to list processes or write under
+  `/Applications`. **INFERENCE**. `macOSPrivateApi` is not needed (and is a no-op from
+  Tauri 2.12.1). **SOURCE** https://v2.tauri.app/reference/config/
+- **As built:** the app's builds come from `.github/workflows/mac-app.yml`, run by hand:
+  an Apple silicon look-only build and, clearly named, an Apple silicon build with the
+  `changes` feature. **The changes build is for a tester's own Mac only**, to run the
+  checklist in section 8; it is never handed on. A universal build is an option of the
+  same workflow.
 
 ## 7. Detecting the game and Battle.net
 
@@ -423,6 +458,12 @@ practical route. Every update repeats it, and any privacy grant is asked for aga
 - Same-user, non-sandboxed processes need no entitlement. **INFERENCE**; prove on CI by
   launching a dummy `.app` and finding it.
 - Mid-update: `product.db` state, see section 2. **INFERENCE**.
+- **As built:** the app's probe is the scan crate's `sysinfo` one; the version's
+  executables are the files in each bundle's `Contents/MacOS`, matched by file identity.
+  The core adds `processes::exe_in_bundle` (a running image anywhere inside a version's
+  `.app`, by identity, so a firmlink or symlink spelling still matches) and a direct
+  probe, `processes::NativeProcesses` (`proc_listallpids`, `proc_pidpath`, `proc_name`).
+  The launcher's bundle is assumed to be `Battle.net.app` (**UNVERIFIED**).
 
 ## 8. Testing without a Mac
 
@@ -469,31 +510,95 @@ practical route. Every update repeats it, and any privacy grant is asked for aga
   - Real TCC prompts (the runner's TCC database is pre-seeded) and what a user sees.
   - The Gatekeeper dialogs and Open Anyway flow on a fresh Mac.
 
-### Ten-minute checklist for a friend with a Mac and WoW
+### What CI runs on macOS (as built, 2026-12-09)
 
-Give them a signed build (or ad-hoc plus the `xattr` line), and ask for screenshots.
+- `test.yml`, job `macos` (by hand, weekly and on tags): clippy for every crate but the
+  app, the tests of the core, the test kit, detection and the engine on the runner's real
+  APFS volume (real symlinks, `pathconf`, the Locked flag, `F_FULLFSYNC`, libproc), then
+  `cargo check` of the app crate, look-only and with `changes`.
+- `mac-app.yml` (by hand only): builds and ad-hoc signs the look-only app and the tester's
+  changes app for Apple silicon, each as a zipped `.app` and a `.dmg`, kept 5 days.
 
-1. Open the DMG, drag Linkstone to Applications, open it. Screenshot every dialog.
-2. Terminal: `ls -la "/Applications/World of Warcraft" "/Applications/World of Warcraft/_retail_"`
-   and `ls -la "/Applications/World of Warcraft/_retail_/WTF/Account"`. Send the output
-   (account folder names can be blurred).
-3. `ls -la "/Applications/World of Warcraft/.build.info" "/Applications/World of Warcraft/_retail_/.flavor.info"`.
-4. `ls -la "/Users/Shared/Battle.net/Agent/"` (is `product.db` there).
-5. Does Linkstone find the install and name the right versions? Screenshot.
-6. **The key test** (needs two WoW licences; otherwise use the manual check below): link
-   one other account. Log into a character on that account, change any addon
-   setting, `/reload`, log out. Check the main account's
-   `WTF/Account/<main>/SavedVariables/<Addon>.lua` changed time
-   (`ls -la` before and after), and that `ls -la` on the other account shows
-   `SavedVariables -> ../<main>/SavedVariables`.
-   Manual check with one licence: rename `WTF/Account/<account>/SavedVariables` to
-   `SavedVariables.real`, move it to `WTF/Account/<account>/../SV-test`, run
-   `ln -s ../SV-test "WTF/Account/<account>/SavedVariables"` from the `Account` folder,
-   log in, change a setting, `/reload`, log out, confirm `SV-test` changed, then undo.
-7. Start WoW: does Linkstone say "Close World of Warcraft (Retail)"? Quit WoW: does it
-   carry on?
-8. Click Undo. Is the account's old folder back and the link gone?
-9. After the next game patch: is the link still there (`ls -la`)?
+### Ten-minute checklist for a Mac tester
+
+For a friend with a Mac, World of Warcraft (Retail) and **at least two WoW licences on
+one Battle.net login**. They use the build named **CHANGES-tester-only**, on their own Mac
+only: it really changes game folders. Every step can be put back (the last step).
+
+**Steps, top to bottom.** Send a screenshot of every window Linkstone or macOS shows
+(Shift-Command-4, then Space, then click the window).
+
+1. Quit World of Warcraft and the Battle.net app completely.
+2. **Make a safety copy.** In Finder, choose Go > Applications, open **World of
+   Warcraft**, then **_retail_**. Click the **WTF** folder once, press Command-D. A folder
+   named **WTF copy** appears. Leave it alone until the end.
+3. **Install.** Download the file you were sent and double-click it: you get
+   **Linkstone.app** (or a disk window: drag **Linkstone** onto **Applications**). Move
+   **Linkstone** into your **Applications** folder.
+4. **Let it open.** This test build is not approved by Apple yet, so macOS blocks it.
+   Press Command-Space, type `Terminal`, press Return, and paste this line, then press
+   Return:
+
+   ```
+   xattr -dr com.apple.quarantine /Applications/Linkstone.app
+   ```
+
+   Keep Terminal open. Now open **Linkstone** from Applications. If a box asks to allow
+   access to files, click **Allow** and take a screenshot first.
+5. **Is everything found?** Linkstone should show Retail and your accounts. Screenshot.
+6. **Link one other account.** Follow Linkstone's screens: choose your main account,
+   include one other account, and finish. Screenshot the last screen.
+7. **Look at the link.** Paste into Terminal and press Return:
+
+   ```
+   ls -ld "/Applications/World of Warcraft/_retail_/WTF/Account/"*/SavedVariables
+   ```
+
+   Screenshot the result.
+8. **Start the clock.** Paste into Terminal and press Return:
+
+   ```
+   touch /tmp/linkstone-check
+   ```
+
+9. **Play on the other account.** Open Battle.net, choose the **other** account (the one
+   you just linked, not your main), log into any character, change one addon setting you
+   will notice (for example move an addon's window), type `/reload` and press Return, then
+   log out and quit the game.
+10. **The deciding check.** Paste into Terminal and press Return:
+
+    ```
+    find "/Applications/World of Warcraft/_retail_/WTF/Account" -name "*.lua" -newer /tmp/linkstone-check
+    ```
+
+    Screenshot the result. Then run the line from step 7 again and screenshot it.
+11. **Game running.** Open Linkstone, then start World of Warcraft (stay at the login
+    screen). Does Linkstone say to close World of Warcraft? Quit the game. Does Linkstone
+    carry on by itself? Screenshot both.
+12. **Undo.** In Linkstone open **History** and undo the link you made. Run the line from
+    step 7 again and screenshot it.
+13. **Put everything back** (always, even if all went well). Quit Linkstone and World of
+    Warcraft. In Finder, in **_retail_**: rename **WTF** to `WTF after test`, then rename
+    **WTF copy** to `WTF`. Drag **Linkstone** from Applications to the Trash. Keep `WTF
+    after test` and the **Linkstone** folder inside **_retail_** until we have looked at
+    your screenshots; you can drag both to the Trash after that.
+
+**What to check, and what a pass looks like**
+
+| Step | Check | Pass |
+|---|---|---|
+| 4 | Linkstone opens | The window opens after the Terminal line. Note any message macOS showed. |
+| 4 | Privacy box | None for a game in Applications. On an external drive: one box about a removable volume, with Linkstone's own sentence. |
+| 5 | Installs found | Retail is listed with your accounts; no error. |
+| 6 | Linking | The last screen says the account was linked; no error. |
+| 7 | The link | The linked account's line ends in `SavedVariables -> ../<main account>/SavedVariables` and starts with `l`. Your main's line starts with `d` and has no arrow. |
+| 10 | **The deciding check: does the game save through the link?** | `find` lists at least one `.lua` file inside your **main** account's folder, although you only played on the other account. Nothing listed means the game did not save through the link (a fail: tell us). |
+| 10 | The link survived the game | The step 7 line still shows the arrow for the linked account. |
+| 11 | Game check | Linkstone asks you to close World of Warcraft while it runs and carries on after you quit. |
+| 12 | Undo | The linked account's line has no arrow any more and starts with `d`. |
+| 13 | Back as before | `WTF` is your copy from step 2; the game starts normally. |
+
+If you have only one licence, steps 6 to 12 cannot be done. Send steps 1 to 5 and say so.
 
 ## 9. Mac things that change the design
 
@@ -504,9 +609,11 @@ Give them a signed build (or ad-hoc plus the `xattr` line), and ask for screensh
   operation stops and rolls back; it is never retried as copy-then-delete
   (FAILURE-MODES MC-07, FS-05).
 - **Allowed filesystems:** read `statfs().f_fstypename`; allow only `apfs` and `hfs`.
-  **As built:** a refuse list instead: `msdos`, `exfat`, `vfat` and `fat32` are refused as
-  not supporting links, and any mount without `MNT_LOCAL` as remote; anything else is
-  allowed. Whether to switch to the allow list is an open question.
+  **As built (2026-12-09), settled:** the allow list. On macOS only `apfs` and `hfs`
+  support links (`platform::unix::fs_supports_links`); any mount without `MNT_LOCAL` is
+  remote and refused; a mount under `/Volumes/` is reported as external (removable), which
+  is allowed with the removable-volume note. Linux (development and CI only) keeps a
+  refuse list of the FAT family.
   exFAT/FAT (`exfat`, `msdos`) store symlinks as small Minshall-French placeholder files
   that other systems see as plain files; SMB (`smbfs`) is unreliable. **SOURCE**
   https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man2/statfs.2.html ,
@@ -522,10 +629,12 @@ Give them a signed build (or ad-hoc plus the `xattr` line), and ask for screensh
   `~/Desktop`, `~/Documents` or `~/Library/Mobile Documents`, and under any
   `~/Library/CloudStorage/` (Dropbox, OneDrive, Google Drive; Dropbox no longer follows
   symlinks on Mac, https://www.dropboxforum.com/discussions/101001014/how-can-i-keep-my-symlinks-in-the-dropbox-folder-on-my-mac-os/372339 ).
-  **INFERENCE**. **As built:** `~/Library/Mobile Documents`, `~/Library/CloudStorage`, a
-  Dropbox folder named in its `info.json` and Google Drive's default folders are treated
-  as cloud folders; `~/Desktop` and `~/Documents` (iCloud Desktop & Documents) are not
-  checked yet.
+  **INFERENCE**. **As built:** the core's `cloud_sync` answers for
+  `~/Library/Mobile Documents` (iCloud), `~/Library/CloudStorage/<provider>` (OneDrive,
+  Dropbox, Google Drive, else unknown), `~/Desktop` and `~/Documents` while iCloud Desktop
+  & Documents is on (its mirror folder exists in iCloud Drive), and any folder on the way
+  carrying the dataless placeholder flag (`SF_DATALESS`). The scan crate adds a Dropbox
+  folder named in its `info.json` and Google Drive's default folders.
 - **Time Machine** stores the link, not what it points to (**INFERENCE**; a 2012 report,
   https://regex.info/blog/2012-11-20/2144 , no Apple doc). The main's real folder is backed
   up once, which is what we want. `/Applications` is backed up by default **UNVERIFIED**.
@@ -535,7 +644,22 @@ Give them a signed build (or ad-hoc plus the `xattr` line), and ask for screensh
   itself never uses the Trash for links; for user-deleted restore points, moving to the
   Trash is the gentle default. **INFERENCE**.
 - **App Translocation:** if Linkstone runs from the DMG or Downloads, its own path is
-  random and read-only. Store nothing beside the app. **INFERENCE**.
+  random and read-only. Store nothing beside the app. **INFERENCE**. **As built:**
+  `platform::location::is_app_translocated` spots it from the executable's path (an
+  `AppTranslocation` folder); the app should then say only "Move Linkstone to your
+  Applications folder, then open it again" (patch handed to the app's owner).
+- **The Locked flag:** Finder's "Locked" is the user-immutable flag (`uchg`). **As
+  built:** it counts as read-only (`Attributes::read_only`); `clear_read_only` clears it
+  on the item itself only after the user agreed (CP-08); a system flag (`schg`) or System
+  Integrity Protection is never touched and reads as access denied. `denial::explain`
+  tells Locked, system-protected, privacy protection (`EPERM` where the permission bits
+  would allow) and another owner apart.
+- **Finder's `.DS_Store`:** Finder writes one into any folder a person opens. **As
+  built:** on macOS a settings folder holding only a `.DS_Store` counts as empty (K2),
+  and restore manifests leave `.DS_Store` out (Finder rewrites it when a restore point is
+  opened, which would otherwise make the backup look partly missing). It still moves with
+  its folder. Linkstone never deletes it, so one of Linkstone's own temp folders that
+  Finder wrote into is left in place rather than emptied.
 - **Wording:** the Mac UI should say "Mac" and "folder", not "PC" and "drive"
   ("Couldn't find World of Warcraft on this Mac."). **INFERENCE**.
 - **The `Linkstone` folder moved mid-run:** on Windows the held lock file stops it being
@@ -548,11 +672,13 @@ Give them a signed build (or ad-hoc plus the `xattr` line), and ask for screensh
 
 ## Open
 
-- Allow-list (`apfs`, `hfs`) or the built refuse-list for Mac file systems; whether to
-  refuse iCloud Desktop & Documents folders.
-- The Mac client saving SavedVariables through a symlinked folder (checklist step 6).
+- The Mac client saving SavedVariables through a symlinked folder (the deciding check in
+  section 8).
+- How macOS privacy protection answers `access(2)` and folder reads in practice, and the
+  real cost of `F_FULLFSYNC`.
+- Whether the ad-hoc build opens on macOS 15 and 26 with Open Anyway, or only after the
+  `xattr` line in the checklist.
 - Whether Mac patches or Scan and Repair remove the link.
 - Owner and mode of a Battle.net install, `.build.info`/`.flavor.info` on Mac.
 - `product.db` operation fields during a real update (both platforms).
-- Open Anyway for quarantined ad-hoc apps on macOS 26 and 27.
 - Current UK price of the Apple Developer Program.

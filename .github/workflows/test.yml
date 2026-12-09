@@ -23,6 +23,7 @@ jobs:
   windows:
     # The app's platform: every Rust and web gate, real junctions, and the exe itself.
     runs-on: windows-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
@@ -59,8 +60,10 @@ jobs:
           retention-days: 7
 
   linux:
-    # The Unix platform code (symlinks, statfs) in the core, the test kit and detection.
+    # The Unix platform code (symlinks, statfs) in the core, the test kit, detection and
+    # the engine.
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
@@ -70,10 +73,11 @@ jobs:
       - run: cargo fmt --all --check
       # The app crate needs WebKitGTK on Linux, which is not a target: it is left out here.
       - run: cargo clippy --workspace --exclude linkstone-app --all-targets -- -D warnings
-      - run: cargo test -p linkstone-core -p linkstone-testkit -p linkstone-scan
+      - run: cargo test --no-fail-fast -p linkstone-core -p linkstone-testkit -p linkstone-scan -p linkstone-engine
 
   deny:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2
@@ -81,13 +85,23 @@ jobs:
           command: check
 
   macos:
-    # Build check, with real symlinks in the core tests. Weekly, on tags and by hand, to
-    # save minutes (ARCHITECTURE 8.3).
+    # The Mac platform code on APFS with real symlinks and flags, and the app crate's
+    # check. Weekly, on tags and by hand: a macOS minute counts ten times against the
+    # quota (ARCHITECTURE 8.3), so no web build and no app build here (that is
+    # mac-app.yml, by hand).
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/')
     runs-on: macos-latest
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          components: clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: cargo check --workspace --all-targets
-      - run: cargo test -p linkstone-core -p linkstone-testkit -p linkstone-scan
+      - run: cargo clippy --workspace --exclude linkstone-app --all-targets -- -D warnings
+      - name: Rust tests (fake installs in temp folders only; real symlinks on APFS)
+        run: cargo test --no-fail-fast -p linkstone-core -p linkstone-testkit -p linkstone-scan -p linkstone-engine
+      - name: The app crate compiles on macOS (look-only and with changes)
+        run: |
+          cargo check -p linkstone-app --all-targets
+          cargo check -p linkstone-app --all-targets --features changes

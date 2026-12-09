@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- Merged by Tauri into the macOS bundle's Info.plist. macOS shows these sentences
+	     in its privacy prompt when Linkstone first reads a protected place where a
+	     World of Warcraft folder can be (docs/MAC.md section 4). -->
+	<key>NSRemovableVolumesUsageDescription</key>
+	<string>Linkstone needs to see your World of Warcraft folder on this drive to show and link your accounts' settings.</string>
+	<key>NSNetworkVolumesUsageDescription</key>
+	<string>Linkstone needs to see your World of Warcraft folder on this network drive to tell you whether it can be used.</string>
+	<key>NSDesktopFolderUsageDescription</key>
+	<string>Linkstone needs to see your World of Warcraft folder on the Desktop to show and link your accounts' settings.</string>
+	<key>NSDocumentsFolderUsageDescription</key>
+	<string>Linkstone needs to see your World of Warcraft folder in Documents to show and link your accounts' settings.</string>
+	<key>NSDownloadsFolderUsageDescription</key>
+	<string>Linkstone needs to see your World of Warcraft folder in Downloads to show and link your accounts' settings.</string>
+</dict>
+</plist>

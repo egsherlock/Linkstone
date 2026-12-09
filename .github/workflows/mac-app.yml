@@ -1,0 +1,98 @@
+# Builds the macOS app by hand only: a macOS minute counts ten times against the quota.
+# Two Apple silicon builds, ad-hoc signed (signingIdentity "-" in
+# src-tauri/tauri.macos.conf.json), never notarised, no secrets:
+#   - linkstone-macos-arm64-look-only: the default build; it never changes a game file.
+#   - linkstone-macos-arm64-CHANGES-tester-only: built with the `changes` feature, for a
+#     Mac tester to run docs/MAC.md's checklist on their own Mac. Never hand it on.
+# Each artifact holds the .app zipped with ditto (keeps the signature, symlinks and the
+# executable bit, which a plain artifact upload loses) and the .dmg.
+# Actions are pinned by commit as in test.yml.
+name: mac-app
+
+on:
+  workflow_dispatch:
+    inputs:
+      universal:
+        description: "Also build a universal (Apple silicon and Intel) look-only app. Adds about 12-15 runner minutes."
+        type: boolean
+        default: false
+  # Later, with releases: push: tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mac-app-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          targets: ${{ inputs.universal && 'aarch64-apple-darwin,x86_64-apple-darwin' || 'aarch64-apple-darwin' }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: mac-app
+
+      # Tauri runs `npm run build` (beforeBuildCommand) itself before each build.
+      - name: Look-only app (Apple silicon)
+        run: npx tauri build --ci --target aarch64-apple-darwin --bundles app,dmg
+      - name: Set the look-only bundle aside
+        run: |
+          mkdir -p out/look-only
+          ditto -c -k --keepParent target/aarch64-apple-darwin/release/bundle/macos/Linkstone.app out/look-only/Linkstone-look-only-macos-arm64.app.zip
+          mv target/aarch64-apple-darwin/release/bundle/dmg/*.dmg out/look-only/
+          codesign --verify --deep --strict --verbose=2 target/aarch64-apple-darwin/release/bundle/macos/Linkstone.app
+          mv target/aarch64-apple-darwin/release/bundle/macos/Linkstone.app out/look-only/Linkstone.app
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linkstone-macos-arm64-look-only
+          path: |
+            out/look-only/*.app.zip
+            out/look-only/*.dmg
+          retention-days: 5
+
+      - name: Tester app with changes (Apple silicon)
+        run: npx tauri build --ci --target aarch64-apple-darwin --bundles app,dmg --features changes
+      - name: Set the tester bundle aside
+        run: |
+          mkdir -p out/changes
+          ditto -c -k --keepParent target/aarch64-apple-darwin/release/bundle/macos/Linkstone.app out/changes/Linkstone-CHANGES-tester-only-macos-arm64.app.zip
+          for f in target/aarch64-apple-darwin/release/bundle/dmg/*.dmg; do
+            mv "$f" "out/changes/CHANGES-tester-only-$(basename "$f")"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linkstone-macos-arm64-CHANGES-tester-only
+          path: |
+            out/changes/*.app.zip
+            out/changes/*.dmg
+          retention-days: 5
+
+      - name: Look-only app (universal)
+        if: ${{ inputs.universal }}
+        run: |
+          npx tauri build --ci --target universal-apple-darwin --bundles app,dmg
+          mkdir -p out/universal
+          ditto -c -k --keepParent target/universal-apple-darwin/release/bundle/macos/Linkstone.app out/universal/Linkstone-look-only-macos-universal.app.zip
+          mv target/universal-apple-darwin/release/bundle/dmg/*.dmg out/universal/
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ inputs.universal }}
+        with:
+          name: linkstone-macos-universal-look-only
+          path: |
+            out/universal/*.app.zip
+            out/universal/*.dmg
+          retention-days: 5
