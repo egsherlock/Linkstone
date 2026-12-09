@@ -16,6 +16,21 @@ expression: views
       "lastPlayed": "2026-12-08T12:00:00Z",
       "playedAccountCount": 3,
       "firstRunState": "needsPick",
+      "card": {
+        "kind": "notSetUp"
+      },
+      "actions": [
+        "pickMain"
+      ],
+      "statuses": [
+        "notLinked",
+        "notLinked",
+        "linked",
+        "notLinked"
+      ],
+      "gameRunning": false,
+      "battleNetBusy": false,
+      "battleNetState": "unknown",
       "main": null,
       "proposal": {
         "accountId": "987654321#1",
@@ -89,7 +104,14 @@ expression: views
           "addonDataSize": "normal",
           "isMain": false,
           "include": true,
-          "includeReason": null
+          "isNew": false,
+          "status": "notLinked",
+          "conditions": [],
+          "reason": null,
+          "ownThings": [],
+          "uses": [],
+          "broken": [],
+          "notes": []
         },
         {
           "id": "OLDLOGIN",
@@ -135,7 +157,14 @@ expression: views
           "addonDataSize": "none",
           "isMain": false,
           "include": false,
-          "includeReason": "differentLogin"
+          "isNew": false,
+          "status": "notLinked",
+          "conditions": [],
+          "reason": "differentLogin",
+          "ownThings": [],
+          "uses": [],
+          "broken": [],
+          "notes": []
         },
         {
           "id": "987654321#3",
@@ -207,7 +236,16 @@ expression: views
           "addonDataSize": "normal",
           "isMain": false,
           "include": true,
-          "includeReason": null
+          "isNew": false,
+          "status": "linked",
+          "conditions": [],
+          "reason": null,
+          "ownThings": [],
+          "uses": [
+            "addonSettings"
+          ],
+          "broken": [],
+          "notes": []
         },
         {
           "id": "987654321#4",
@@ -234,7 +272,14 @@ expression: views
           "addonDataSize": "none",
           "isMain": false,
           "include": true,
-          "includeReason": null
+          "isNew": false,
+          "status": "notLinked",
+          "conditions": [],
+          "reason": null,
+          "ownThings": [],
+          "uses": [],
+          "broken": [],
+          "notes": []
         }
       ]
     },
@@ -250,6 +295,16 @@ expression: views
       "lastPlayed": "2026-12-06T12:00:00Z",
       "playedAccountCount": 1,
       "firstRunState": "needsPick",
+      "card": {
+        "kind": "onlyOneAccount"
+      },
+      "actions": [],
+      "statuses": [
+        "notLinked"
+      ],
+      "gameRunning": false,
+      "battleNetBusy": false,
+      "battleNetState": "unknown",
       "main": null,
       "proposal": {
         "accountId": "987654321#1",
@@ -313,7 +368,14 @@ expression: views
           "addonDataSize": "none",
           "isMain": false,
           "include": true,
-          "includeReason": null
+          "isNew": false,
+          "status": "notLinked",
+          "conditions": [],
+          "reason": null,
+          "ownThings": [],
+          "uses": [],
+          "broken": [],
+          "notes": []
         }
       ]
     }

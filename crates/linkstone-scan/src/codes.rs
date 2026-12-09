@@ -173,18 +173,18 @@ impl VersionCode {
     }
 }
 
-/// The expansion a Classic build belongs to, from the build's major version.
+/// The expansion a Classic build belongs to, from the build's major version; serialised
+/// as the interface's `ClassicExpansion` key (the wording lives in `src/text/en.ts`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Expansion {
+    Classic,
     BurningCrusade,
-    WrathOfTheLichKing,
+    Wrath,
     Cataclysm,
     MistsOfPandaria,
     WarlordsOfDraenor,
     Legion,
-    BattleForAzeroth,
-    Shadowlands,
 }
 
 impl Expansion {
@@ -193,14 +193,13 @@ impl Expansion {
     pub fn from_build(build: &str) -> Option<Expansion> {
         let major: u32 = build.trim().split('.').next()?.parse().ok()?;
         Some(match major {
+            1 => Expansion::Classic,
             2 => Expansion::BurningCrusade,
-            3 => Expansion::WrathOfTheLichKing,
+            3 => Expansion::Wrath,
             4 => Expansion::Cataclysm,
             5 => Expansion::MistsOfPandaria,
             6 => Expansion::WarlordsOfDraenor,
             7 => Expansion::Legion,
-            8 => Expansion::BattleForAzeroth,
-            9 => Expansion::Shadowlands,
             _ => return None,
         })
     }
@@ -276,6 +275,7 @@ mod tests {
             Some(Expansion::MistsOfPandaria)
         );
         assert_eq!(Expansion::from_build("garbage"), None);
-        assert_eq!(Expansion::from_build("1.15.8.1"), None);
+        assert_eq!(Expansion::from_build("1.15.8.1"), Some(Expansion::Classic));
+        assert_eq!(Expansion::from_build("12.1.7.1"), None);
     }
 }

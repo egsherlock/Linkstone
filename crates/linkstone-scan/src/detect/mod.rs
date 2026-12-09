@@ -13,9 +13,12 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 
 use jiff::Timestamp;
+use linkstone_core::model::{AccountId, VersionId};
+use linkstone_core::platform::Platform;
 
 use crate::codes::{Expansion, ForeverServers, Playstyle, VersionCode};
 
+pub(crate) use install::exe_name_matches as install_exe_name_matches;
 pub use install::{PickedFolder, resolve_picked_folder};
 
 /// Where to look. Tests build this from temp folders; only the example program and the
@@ -91,7 +94,7 @@ impl Scan {
     }
 
     pub fn version(&self, id: &str) -> Option<&Version> {
-        self.versions().find(|v| v.id == id)
+        self.versions().find(|v| v.id.0 == id)
     }
 
     /// Nothing installed was found anywhere.
@@ -155,7 +158,7 @@ pub enum LinkedPart {
 #[derive(Clone, Debug)]
 pub struct Version {
     /// Stable per install: a hash of the root path and the version folder name.
-    pub id: String,
+    pub id: VersionId,
     pub code: VersionCode,
     pub folder_name: OsString,
     pub path: PathBuf,
@@ -167,6 +170,9 @@ pub struct Version {
     /// `.flavor.info` names this version's code.
     pub flavor_matches: bool,
     pub exe_found: bool,
+    /// The game executables found (Windows exe files, macOS bundle executables), for the
+    /// game-running check by file identity (LK-01).
+    pub exe_paths: Vec<PathBuf>,
     /// Installed and managed by Battle.net (listed in `product.db` or `Active=1`).
     pub live: bool,
     /// Present but no longer managed: hidden by default.
@@ -187,7 +193,12 @@ pub struct Version {
 
 impl Version {
     pub fn account(&self, id: &str) -> Option<&Account> {
-        self.accounts.iter().find(|a| a.id == id)
+        self.accounts.iter().find(|a| a.id.0 == id)
+    }
+
+    /// `<version>/WTF/Account`.
+    pub fn accounts_dir(&self) -> PathBuf {
+        self.path.join("WTF").join("Account")
     }
 
     /// Newest dated last-played of any account.
@@ -289,7 +300,7 @@ pub enum CountSource {
 #[derive(Clone, Debug)]
 pub struct Account {
     /// The folder name. Account names are ASCII by construction (`N#n` or capitals).
-    pub id: String,
+    pub id: AccountId,
     pub folder_name: OsString,
     pub path: PathBuf,
     pub login: LoginKey,
@@ -432,15 +443,16 @@ pub enum RealmSummary {
 }
 
 /// Reads every location and returns what is installed. Never writes anything.
-pub fn scan(locations: &Locations, options: &ScanOptions) -> Scan {
-    let mut scan = install::find_roots(locations);
+pub fn scan(platform: &Platform, locations: &Locations, options: &ScanOptions) -> Scan {
+    let d = crate::disk::Disk::new(platform);
+    let mut scan = install::find_roots(platform, locations);
     scan.forever_servers = options.forever_servers.clone();
     for root in &mut scan.roots {
         for version in &mut root.versions {
             if version.settings == SettingsTree::Present {
                 let key = version.code.code().to_string();
                 let stored = scan.forever_servers.remove(&key).unwrap_or_default();
-                let updated = accounts::read_accounts(version, options.now, &stored);
+                let updated = accounts::read_accounts(d, version, options.now, &stored);
                 if !updated.is_empty() {
                     scan.forever_servers.insert(key, updated);
                 }

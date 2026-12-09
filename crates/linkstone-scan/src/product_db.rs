@@ -4,8 +4,9 @@
 //! Field map: 1 repeated product; per product 2 = product code, 3.1 = install root,
 //! 3.13 = version subfolder, 4.1.7 = full version, 6 = family (`wow`).
 
-use std::io::Read;
 use std::path::{Path, PathBuf};
+
+use linkstone_core::platform::Fs;
 
 use prost::Message;
 
@@ -65,7 +66,7 @@ pub struct ProductEntry {
 #[derive(Debug, thiserror::Error)]
 pub enum ProductDbError {
     #[error("could not read product.db: {0}")]
-    Read(#[from] std::io::Error),
+    Read(String),
     #[error("product.db is larger than expected")]
     TooLarge,
     #[error("product.db could not be decoded: {0}")]
@@ -105,11 +106,20 @@ pub fn parse(bytes: &[u8]) -> Result<Vec<ProductEntry>, ProductDbError> {
     Ok(out)
 }
 
-/// Reads and decodes the file at `path`, with a size cap.
-pub fn read(path: &Path) -> Result<Vec<ProductEntry>, ProductDbError> {
-    let file = std::fs::File::open(path)?;
-    let mut bytes = Vec::new();
-    file.take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
+/// Reads and decodes the file at `path` through the platform layer, with a size cap.
+pub fn read(fs: &dyn Fs, path: &Path) -> Result<Vec<ProductEntry>, ProductDbError> {
+    let info = fs
+        .file_info(path)
+        .map_err(|e| ProductDbError::Read(e.to_string()))?;
+    if info.is_dir || info.is_link {
+        return Err(ProductDbError::Read("not a plain file".into()));
+    }
+    if info.len > MAX_BYTES {
+        return Err(ProductDbError::TooLarge);
+    }
+    let bytes = fs
+        .read_file(path)
+        .map_err(|e| ProductDbError::Read(e.to_string()))?;
     if bytes.len() as u64 > MAX_BYTES {
         return Err(ProductDbError::TooLarge);
     }

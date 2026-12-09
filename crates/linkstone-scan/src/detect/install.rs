@@ -5,9 +5,12 @@ use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
+use linkstone_core::model::VersionId;
+use linkstone_core::platform::{FileIdentity, Platform};
+
 use super::{InstallRoot, LinkedPart, Locations, Scan, ScanProblem, SettingsTree, Version};
 use crate::codes::{Expansion, VersionCode};
-use crate::fsread::{self, Kind};
+use crate::disk::{self, Disk, Kind};
 use crate::product_db::{self, ProductDbError, ProductEntry};
 
 const SMALL_FILE: u64 = 1024 * 1024;
@@ -59,14 +62,14 @@ pub(crate) fn parse_build_info(text: &str) -> Option<Vec<BuildInfoRow>> {
     Some(rows)
 }
 
-fn read_build_info(root: &Path) -> Option<Vec<BuildInfoRow>> {
-    let text = fsread::read_text(&root.join(".build.info"), SMALL_FILE)?;
+fn read_build_info(d: Disk<'_>, root: &Path) -> Option<Vec<BuildInfoRow>> {
+    let text = d.read_text(&root.join(".build.info"), SMALL_FILE)?;
     parse_build_info(&text)
 }
 
 /// The product code on the second line of `<version>/.flavor.info`.
-fn read_flavor(version: &Path) -> Option<String> {
-    let text = fsread::read_text(&version.join(".flavor.info"), 64 * 1024)?;
+fn read_flavor(d: Disk<'_>, version: &Path) -> Option<String> {
+    let text = d.read_text(&version.join(".flavor.info"), 64 * 1024)?;
     let code = text.lines().nth(1)?.trim();
     (!code.is_empty()).then(|| code.to_string())
 }
@@ -77,11 +80,11 @@ fn is_version_folder_name(name: &OsStr) -> bool {
 }
 
 /// A real root: `.build.info` with a `Product` column, plus `Data` or a `_*_` folder.
-fn is_root(dir: &Path) -> bool {
-    if read_build_info(dir).is_none() {
+fn is_root(d: Disk<'_>, dir: &Path) -> bool {
+    if read_build_info(d, dir).is_none() {
         return false;
     }
-    fsread::list(dir).iter().any(|e| {
+    d.list(dir).iter().any(|e| {
         matches!(e.kind, Kind::Dir | Kind::Link)
             && (e.name.eq_ignore_ascii_case("Data") || is_version_folder_name(&e.name))
     })
@@ -89,11 +92,11 @@ fn is_root(dir: &Path) -> bool {
 
 /// A folder holding a known version folder that has a `WTF` folder. On macOS `.build.info`
 /// may be absent (MAC section 1), so a picked folder is accepted on this alone.
-fn has_version_with_wtf(dir: &Path) -> bool {
-    fsread::list(dir).iter().any(|e| {
+fn has_version_with_wtf(d: Disk<'_>, dir: &Path) -> bool {
+    d.list(dir).iter().any(|e| {
         e.kind == Kind::Dir
             && e.name.to_str().and_then(VersionCode::from_folder).is_some()
-            && fsread::find(&fsread::list(&e.path), "WTF").is_some_and(|w| w.kind == Kind::Dir)
+            && disk::find(&d.list(&e.path), "WTF").is_some_and(|w| w.kind == Kind::Dir)
     })
 }
 
@@ -106,11 +109,15 @@ pub enum PickedFolder {
 /// A hand-picked folder may be the root, a version folder, `WTF` or below; walk up at most
 /// four levels to the root (RESEARCH "Finding installs"). Without `.build.info`, a folder
 /// holding a known version folder with `WTF` is accepted too (macOS).
-pub fn resolve_picked_folder(path: &Path) -> PickedFolder {
+pub fn resolve_picked_folder(platform: &Platform, path: &Path) -> PickedFolder {
+    if !path.is_absolute() {
+        return PickedFolder::NotWow;
+    }
+    let d = Disk::new(platform);
     let mut current = Some(path);
     for _ in 0..4 {
         let Some(dir) = current else { break };
-        if is_root(dir) || has_version_with_wtf(dir) {
+        if is_root(d, dir) || has_version_with_wtf(d, dir) {
             return PickedFolder::Root(dir.to_path_buf());
         }
         current = dir.parent();
@@ -118,8 +125,8 @@ pub fn resolve_picked_folder(path: &Path) -> PickedFolder {
     PickedFolder::NotWow
 }
 
-/// A comparison key for root paths, used only to merge duplicates within one scan; never
-/// used to open anything. Identity by handle comes with the core (FAILURE-MODES I-1).
+/// A stable text key for a root path, for version IDs and sorting; never used to open
+/// anything. Duplicates are merged by file identity (FAILURE-MODES I-1), not by this.
 fn root_key(path: &Path) -> String {
     let s = path.to_string_lossy();
     if cfg!(windows) {
@@ -131,51 +138,90 @@ fn root_key(path: &Path) -> String {
     }
 }
 
-fn version_id(root: &Path, folder: &OsStr) -> String {
+fn version_id(root: &Path, folder: &OsStr) -> VersionId {
     let mut h = Sha256::new();
     h.update(root_key(root).as_bytes());
     h.update(b"\n");
     h.update(folder.to_string_lossy().to_ascii_lowercase().as_bytes());
     let digest = h.finalize();
-    digest[..8].iter().map(|b| format!("{b:02x}")).collect()
+    VersionId(digest[..8].iter().map(|b| format!("{b:02x}")).collect())
 }
 
-fn exe_found(entries: &[fsread::Entry], code: VersionCode) -> bool {
-    entries.iter().any(|e| {
+/// The version's game executables: Windows exe files (with or without `-arm64`) and the
+/// files in each macOS bundle's `Contents/MacOS`. The bundle itself also counts as "found".
+fn exes(d: Disk<'_>, entries: &[disk::Entry], code: VersionCode) -> (bool, Vec<PathBuf>) {
+    let mut found = false;
+    let mut paths = Vec::new();
+    for e in entries {
         let Some(name) = e.name.to_str() else {
-            return false;
+            continue;
         };
         match e.kind {
-            Kind::File => code.exe_names().iter().any(|exe| {
-                let stem = &exe[..exe.len() - 4];
-                name.eq_ignore_ascii_case(exe)
-                    || name.eq_ignore_ascii_case(&format!("{stem}-arm64.exe"))
-            }),
-            Kind::Dir => code
-                .mac_bundles()
-                .iter()
-                .any(|b| name.eq_ignore_ascii_case(b)),
-            _ => false,
+            Kind::File
+                if code
+                    .exe_names()
+                    .iter()
+                    .any(|exe| exe_name_matches(name, exe)) =>
+            {
+                found = true;
+                paths.push(e.path.clone());
+            }
+            Kind::Dir
+                if code
+                    .mac_bundles()
+                    .iter()
+                    .any(|b| name.eq_ignore_ascii_case(b)) =>
+            {
+                found = true;
+                let macos = e.path.join("Contents").join("MacOS");
+                paths.extend(
+                    d.list(&macos)
+                        .into_iter()
+                        .filter(|x| x.kind == Kind::File)
+                        .map(|x| x.path),
+                );
+            }
+            _ => {}
         }
-    })
+    }
+    (found, paths)
+}
+
+/// `Wow.exe` matches `wow.exe` and `Wow-arm64.exe` (RESEARCH "Finding installs").
+pub(crate) fn exe_name_matches(name: &str, exe: &str) -> bool {
+    let stem = &exe[..exe.len() - 4];
+    name.eq_ignore_ascii_case(exe) || name.eq_ignore_ascii_case(&format!("{stem}-arm64.exe"))
 }
 
 struct Candidate {
     path: PathBuf,
     key: String,
+    identity: Option<FileIdentity>,
     entries: Vec<ProductEntry>,
     picked: bool,
 }
 
-pub(super) fn find_roots(locations: &Locations) -> Scan {
+impl Candidate {
+    fn same_as(&self, key: &str, identity: Option<FileIdentity>) -> bool {
+        match (self.identity, identity) {
+            (Some(a), Some(b)) => a == b,
+            _ => self.key == key,
+        }
+    }
+}
+
+pub(super) fn find_roots(platform: &Platform, locations: &Locations) -> Scan {
+    let d = Disk::new(platform);
+    // Same folder by handle (I-1): an 8.3 path, other case or a `subst` drive is one root.
+    let identity = |p: &Path| platform.identity.identity(p).ok();
     let mut problems = Vec::new();
     let mut candidates: Vec<Candidate> = Vec::new();
 
     for db in &locations.product_dbs {
-        if fsread::kind(db).is_none() {
+        if d.kind(db).is_none() {
             continue;
         }
-        let entries = match product_db::read(db) {
+        let entries = match product_db::read(platform.fs.as_ref(), db) {
             Ok(e) => e,
             Err(ProductDbError::Read(_)) => {
                 problems.push(ScanProblem::ProductDbUnreadable { path: db.clone() });
@@ -189,11 +235,13 @@ pub(super) fn find_roots(locations: &Locations) -> Scan {
         };
         for entry in entries {
             let key = root_key(&entry.install_root);
-            match candidates.iter_mut().find(|c| c.key == key) {
+            let id = identity(&entry.install_root);
+            match candidates.iter_mut().find(|c| c.same_as(&key, id)) {
                 Some(c) => c.entries.push(entry),
                 None => candidates.push(Candidate {
                     path: entry.install_root.clone(),
                     key,
+                    identity: id,
                     entries: vec![entry],
                     picked: false,
                 }),
@@ -202,14 +250,16 @@ pub(super) fn find_roots(locations: &Locations) -> Scan {
     }
 
     for picked in &locations.extra_roots {
-        match resolve_picked_folder(picked) {
+        match resolve_picked_folder(platform, picked) {
             PickedFolder::Root(root) => {
                 let key = root_key(&root);
-                match candidates.iter_mut().find(|c| c.key == key) {
+                let id = identity(&root);
+                match candidates.iter_mut().find(|c| c.same_as(&key, id)) {
                     Some(c) => c.picked = true,
                     None => candidates.push(Candidate {
                         path: root,
                         key,
+                        identity: id,
                         entries: Vec::new(),
                         picked: true,
                     }),
@@ -223,13 +273,13 @@ pub(super) fn find_roots(locations: &Locations) -> Scan {
 
     let mut roots = Vec::new();
     for c in candidates {
-        if !matches!(fsread::kind(&c.path), Some(Kind::Dir | Kind::Link)) {
+        if !matches!(d.kind(&c.path), Some(Kind::Dir | Kind::Link)) {
             problems.push(ScanProblem::ListedRootMissing { root: c.path });
             continue;
         }
-        let build_info = read_build_info(&c.path);
+        let build_info = read_build_info(d, &c.path);
         let folder_only = c.picked && c.entries.is_empty() && build_info.is_none();
-        let versions = read_versions(&c.path, &c.entries, build_info.as_deref(), folder_only);
+        let versions = read_versions(d, &c.path, &c.entries, build_info.as_deref(), folder_only);
         roots.push(InstallRoot {
             in_product_db: !c.entries.is_empty(),
             picked: c.picked,
@@ -247,13 +297,14 @@ pub(super) fn find_roots(locations: &Locations) -> Scan {
 }
 
 fn read_versions(
+    d: Disk<'_>,
     root: &Path,
     db: &[ProductEntry],
     build_info: Option<&[BuildInfoRow]>,
     allow_folder_only: bool,
 ) -> Vec<Version> {
     let mut out: Vec<Version> = Vec::new();
-    for entry in fsread::list(root) {
+    for entry in d.list(root) {
         if !is_version_folder_name(&entry.name) || !matches!(entry.kind, Kind::Dir | Kind::Link) {
             continue;
         }
@@ -262,12 +313,12 @@ fn read_versions(
         let inner = if is_link {
             Vec::new()
         } else {
-            fsread::list(&entry.path)
+            d.list(&entry.path)
         };
         let flavor = if is_link {
             None
         } else {
-            read_flavor(&entry.path)
+            read_flavor(d, &entry.path)
         };
         let flavor_code = flavor.as_deref().and_then(VersionCode::from_code);
         let db_for_folder = db
@@ -297,11 +348,11 @@ fn read_versions(
         });
         let build_info_active = bi_row.is_some_and(|r| r.active);
         let flavor_matches = flavor_code == Some(code);
-        let exe = exe_found(&inner, code);
+        let (exe, exe_paths) = exes(d, &inner, code);
         let installed = flavor_matches && exe;
         let found_by_folder_only = allow_folder_only
             && !(installed || in_product_db || build_info_active)
-            && fsread::find(&inner, "WTF").is_some_and(|w| w.kind == Kind::Dir);
+            && disk::find(&inner, "WTF").is_some_and(|w| w.kind == Kind::Dir);
         if !(installed || in_product_db || build_info_active || found_by_folder_only) {
             continue;
         }
@@ -320,7 +371,7 @@ fn read_versions(
         let (settings, licence_lists) = if is_link {
             (SettingsTree::Linked(LinkedPart::VersionFolder), Vec::new())
         } else {
-            settings_tree(&entry.path, &inner)
+            settings_tree(d, &entry.path, &inner)
         };
 
         out.push(Version {
@@ -334,6 +385,7 @@ fn read_versions(
             build_info_active,
             flavor_matches,
             exe_found: exe,
+            exe_paths,
             live,
             // The user picked it; whether Battle.net manages it is not known.
             old_install: !live && !found_by_folder_only,
@@ -349,8 +401,12 @@ fn read_versions(
     out
 }
 
-fn settings_tree(version: &Path, entries: &[fsread::Entry]) -> (SettingsTree, Vec<Vec<String>>) {
-    let Some(wtf) = fsread::find(entries, "WTF") else {
+fn settings_tree(
+    d: Disk<'_>,
+    version: &Path,
+    entries: &[disk::Entry],
+) -> (SettingsTree, Vec<Vec<String>>) {
+    let Some(wtf) = disk::find(entries, "WTF") else {
         return (SettingsTree::NeverLaunched, Vec::new());
     };
     match wtf.kind {
@@ -358,9 +414,9 @@ fn settings_tree(version: &Path, entries: &[fsread::Entry]) -> (SettingsTree, Ve
         Kind::Dir => {}
         _ => return (SettingsTree::NeverLaunched, Vec::new()),
     }
-    let wtf_entries = fsread::list(&version.join(&wtf.name));
-    let licences = super::accounts::licence_lists(&wtf_entries);
-    let tree = match fsread::find(&wtf_entries, "Account").map(|a| a.kind) {
+    let wtf_entries = d.list(&version.join(&wtf.name));
+    let licences = super::accounts::licence_lists(d, &wtf_entries);
+    let tree = match disk::find(&wtf_entries, "Account").map(|a| a.kind) {
         Some(Kind::Dir) => SettingsTree::Present,
         Some(Kind::Link) => SettingsTree::Linked(LinkedPart::Account),
         _ => SettingsTree::NoAccounts,

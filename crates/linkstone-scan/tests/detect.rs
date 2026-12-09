@@ -91,7 +91,7 @@ fn all_versions_in_one_root_in_rail_order() {
             .all(|v| v.build_version.as_deref() == Some("1.0.0.1"))
     );
     // Every id is distinct.
-    let mut ids: Vec<&str> = scan.versions().map(|v| v.id.as_str()).collect();
+    let mut ids: Vec<&str> = scan.versions().map(|v| v.id.0.as_str()).collect();
     ids.dedup();
     assert_eq!(ids.len(), 13);
 }
@@ -122,11 +122,14 @@ fn picked_folder_resolution() {
         v.wtf().join("Account"),
     ] {
         assert_eq!(
-            resolve_picked_folder(&p),
+            resolve_picked_folder(&fake.platform, &p),
             PickedFolder::Root(root.path.clone())
         );
     }
-    assert_eq!(resolve_picked_folder(fake.path()), PickedFolder::NotWow);
+    assert_eq!(
+        resolve_picked_folder(&fake.platform, fake.path()),
+        PickedFolder::NotWow
+    );
     let scan = fake.scan(vec![], vec![fake.path().to_path_buf()]);
     assert!(scan.not_found());
     assert!(matches!(scan.problems[0], ScanProblem::NotWow { .. }));
@@ -234,7 +237,7 @@ fn never_launched_and_linked_settings_folders() {
     let ptr = root.version_with(VersionCode::Wowt, Some("WowT.exe"), false);
     let elsewhere = fake.path().join("Elsewhere WTF");
     fs::create_dir_all(elsewhere.join("Account").join("1#1")).unwrap();
-    dir_link(&elsewhere, &ptr.wtf());
+    dir_link(&fake, &elsewhere, &ptr.wtf());
     let scan = scan_root(&fake, &root);
     let v: Vec<_> = scan.versions().collect();
     assert_eq!(v[0].settings, SettingsTree::NeverLaunched);
@@ -248,7 +251,11 @@ fn linked_account_folder_is_never_walked() {
     let main = v.account("123456789#1");
     main.character("Argent Dawn", "Thunderhoof")
         .played(ago(1, 0));
-    dir_link(&main.path, &v.wtf().join("Account").join("123456789#2"));
+    dir_link(
+        &fake,
+        &main.path,
+        &v.wtf().join("Account").join("123456789#2"),
+    );
     let scan = scan_root(&fake, &root);
     let v = only_version(&scan);
     let linked = v.account("123456789#2").unwrap();
@@ -265,13 +272,18 @@ fn linked_settings_and_character_folders_are_recorded_not_followed() {
     main.addons(5);
     let other = v.account("1#2");
     dir_link(
+        &fake,
         &main.path.join("SavedVariables"),
         &other.path.join("SavedVariables"),
     );
     let c = main.character("Argent Dawn", "Thunderhoof");
     c.played(ago(1, 0));
     fs::create_dir_all(other.path.join("Argent Dawn")).unwrap();
-    dir_link(&c.path, &other.path.join("Argent Dawn").join("Thunderhoof"));
+    dir_link(
+        &fake,
+        &c.path,
+        &other.path.join("Argent Dawn").join("Thunderhoof"),
+    );
     let scan = scan_root(&fake, &root);
     let v = only_version(&scan);
     let o = v.account("1#2").unwrap();
@@ -308,7 +320,7 @@ fn accounts_by_name_and_content() {
     .unwrap();
     let scan = scan_root(&fake, &root);
     let v = only_version(&scan);
-    let ids: Vec<&str> = v.accounts.iter().map(|a| a.id.as_str()).collect();
+    let ids: Vec<&str> = v.accounts.iter().map(|a| a.id.0.as_str()).collect();
     assert_eq!(ids, vec!["123456789#1", "LEGACYNAME", "123456789#2"]);
     let mut ignored: Vec<String> = v
         .ignored_folders
@@ -365,7 +377,7 @@ fn two_battle_net_numbers() {
     let logins: Vec<(&str, &LoginKey, &str)> = v
         .accounts
         .iter()
-        .map(|a| (a.id.as_str(), &a.login, a.licence_name.as_str()))
+        .map(|a| (a.id.0.as_str(), &a.login, a.licence_name.as_str()))
         .collect();
     assert_eq!(logins[0].2, "WoW1");
     assert_eq!(logins[1].2, "WoW1");
@@ -854,11 +866,11 @@ fn mac_picked_folder_without_build_info() {
     // A version folder with no WTF next to it is not enough on its own.
     fs::create_dir_all(fake.path().join("Other/_classic_")).unwrap();
     assert_eq!(
-        resolve_picked_folder(&retail.join("WTF")),
+        resolve_picked_folder(&fake.platform, &retail.join("WTF")),
         PickedFolder::Root(root.clone())
     );
     assert_eq!(
-        resolve_picked_folder(&fake.path().join("Other")),
+        resolve_picked_folder(&fake.platform, &fake.path().join("Other")),
         PickedFolder::NotWow
     );
     let scan = fake.scan(vec![], vec![root.clone()]);

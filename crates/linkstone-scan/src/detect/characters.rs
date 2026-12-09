@@ -5,7 +5,7 @@ use std::ffi::OsString;
 use jiff::Timestamp;
 
 use super::{Character, Place, PlayTime, UnknownReason};
-use crate::fsread::{self, Kind};
+use crate::disk::{Disk, Entry, Kind};
 
 const SMALL_FILE: u64 = 1024 * 1024;
 
@@ -64,24 +64,24 @@ fn is_future(t: Timestamp, now: Timestamp) -> bool {
     t.as_millisecond() > now.as_millisecond() + FUTURE_SLACK_MS
 }
 
-fn newest_named(entries: &[fsread::Entry], names: &[&str]) -> Option<Timestamp> {
+fn newest_named(d: Disk<'_>, entries: &[Entry], names: &[&str]) -> Option<Timestamp> {
     entries
         .iter()
         .filter(|e| e.kind == Kind::File && names.iter().any(|n| e.name.eq_ignore_ascii_case(n)))
-        .filter_map(|e| fsread::file_mtime(&e.path))
+        .filter_map(|e| d.file_mtime(&e.path))
         .max()
 }
 
 /// Newest logout-group time; the character's `SavedVariables/*.lua` only when the group
 /// is empty (CHARACTERS 2.3 rule 1).
-fn character_time(entries: &[fsread::Entry]) -> Option<Timestamp> {
-    if let Some(t) = newest_named(entries, &LOGOUT_GROUP) {
+fn character_time(d: Disk<'_>, entries: &[Entry]) -> Option<Timestamp> {
+    if let Some(t) = newest_named(d, entries, &LOGOUT_GROUP) {
         return Some(t);
     }
     let sv = entries
         .iter()
         .find(|e| e.kind == Kind::Dir && e.name.eq_ignore_ascii_case("SavedVariables"))?;
-    fsread::list(&sv.path)
+    d.list(&sv.path)
         .iter()
         .filter(|e| {
             e.kind == Kind::File
@@ -89,7 +89,7 @@ fn character_time(entries: &[fsread::Entry]) -> Option<Timestamp> {
                     .to_str()
                     .is_some_and(|n| n.to_ascii_lowercase().ends_with(".lua"))
         })
-        .filter_map(|e| fsread::file_mtime(&e.path))
+        .filter_map(|e| d.file_mtime(&e.path))
         .max()
 }
 
@@ -104,7 +104,8 @@ fn display_name(folder: &OsString, forever: bool) -> String {
 }
 
 pub(super) fn walk_account(
-    entries: &[fsread::Entry],
+    d: Disk<'_>,
+    entries: &[Entry],
     forever: bool,
     now: Timestamp,
 ) -> AccountWalk {
@@ -115,10 +116,10 @@ pub(super) fn walk_account(
         let lower = entry.name.to_string_lossy().to_ascii_lowercase();
         match entry.kind {
             Kind::File if lower == "cache.md5" => {
-                walk.account_cache_time = fsread::file_mtime(&entry.path);
+                walk.account_cache_time = d.file_mtime(&entry.path);
             }
             Kind::File if lower == "character-list-order.txt" => {
-                if let Some(text) = fsread::read_text(&entry.path, SMALL_FILE)
+                if let Some(text) = d.read_text(&entry.path, SMALL_FILE)
                     && let Some((count, groups)) = parse_character_list(&text)
                 {
                     walk.listed_count = Some(count);
@@ -134,7 +135,7 @@ pub(super) fn walk_account(
                 }
             }
             Kind::Dir => {
-                let realm_entries = fsread::list(&entry.path);
+                let realm_entries = d.list(&entry.path);
                 let mut any = false;
                 for ch in &realm_entries {
                     match ch.kind {
@@ -146,11 +147,11 @@ pub(super) fn walk_account(
                         walk.skipped_links += 1;
                         PlayTime::Unknown(UnknownReason::Link)
                     } else {
-                        let inner = fsread::list(&ch.path);
-                        if let Some(t) = newest_named(&inner, &["AddOns.txt"]) {
+                        let inner = d.list(&ch.path);
+                        if let Some(t) = newest_named(d, &inner, &["AddOns.txt"]) {
                             addons_times.push((walk.characters.len(), t));
                         }
-                        match character_time(&inner) {
+                        match character_time(d, &inner) {
                             Some(t) if is_future(t, now) => {
                                 PlayTime::Unknown(UnknownReason::FutureDate)
                             }

@@ -6,13 +6,26 @@
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::SystemTime;
 
 use jiff::Timestamp;
+use linkstone_core::platform::Platform;
 use linkstone_scan::codes::{ForeverServers, VersionCode};
 use linkstone_scan::detect::{Locations, Scan, ScanOptions, Version};
 use linkstone_scan::product_db::{self, ProductEntry};
-use tempfile::TempDir;
+use linkstone_testkit::{FakeClock, FakeProcesses, TestDir};
+
+/// The real file system with a fake clock and an empty fake process list.
+pub fn platform() -> Platform {
+    platform_with(Arc::new(FakeProcesses::new()))
+}
+
+pub fn platform_with(processes: Arc<FakeProcesses>) -> Platform {
+    let mut p = Platform::native(processes);
+    p.clock = Arc::new(FakeClock::default());
+    p
+}
 
 pub fn now() -> Timestamp {
     "2026-12-09T12:00:00Z".parse().unwrap()
@@ -36,21 +49,26 @@ pub fn write(path: &Path, content: &[u8], at: Timestamp) {
 }
 
 pub struct Fake {
-    pub dir: TempDir,
+    pub dir: TestDir,
+    base: PathBuf,
+    pub platform: Platform,
 }
 
 impl Fake {
     pub fn new() -> Fake {
+        let dir = TestDir::new();
+        // Odd characters in every path above the install (FS-08, FS-10).
+        let base = dir.join("linkstone scan #'é");
+        fs::create_dir(&base).unwrap();
         Fake {
-            dir: tempfile::Builder::new()
-                .prefix("linkstone scan #'é ")
-                .tempdir()
-                .unwrap(),
+            dir,
+            base,
+            platform: platform(),
         }
     }
 
     pub fn path(&self) -> &Path {
-        self.dir.path()
+        &self.base
     }
 
     /// An install root with `.build.info` rows `(product, active, version)`.
@@ -88,6 +106,7 @@ impl Fake {
         forever_servers: ForeverServers,
     ) -> Scan {
         linkstone_scan::scan(
+            &self.platform,
             &Locations {
                 product_dbs,
                 extra_roots,
@@ -239,10 +258,8 @@ pub fn only_version(scan: &Scan) -> &Version {
     all[0]
 }
 
-/// Makes a directory link at `link` to `target`: a junction on Windows, a symlink elsewhere.
-pub fn dir_link(target: &Path, link: &Path) {
-    #[cfg(windows)]
-    junction::create(target, link).unwrap();
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(target, link).unwrap();
+/// Makes a directory link at `link` to `target` through the test kit's fixture (a junction
+/// with raw reparse data on Windows, a symlink elsewhere), inside `fake`'s test folder.
+pub fn dir_link(fake: &Fake, target: &Path, link: &Path) {
+    linkstone_testkit::tree::junction(fake.dir.guard(), link, target);
 }

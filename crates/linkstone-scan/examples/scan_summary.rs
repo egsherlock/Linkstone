@@ -1,41 +1,72 @@
 //! Scans this machine's real default locations (read-only) and prints an anonymised
 //! summary: no character, realm or account folder names, no Battle.net numbers, no paths.
 //! Run only with the owner's go-ahead: `cargo run -p linkstone-scan --example scan_summary`.
+//!
+//! Reads `product.db`, the game folders it names, each version's journal (without the
+//! lock), the running process list and this user's cloud folder settings. Writes nothing.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use jiff::Timestamp;
+use linkstone_core::platform::Platform;
+use linkstone_scan::checks::{self, CheckOptions, SystemProcesses, SystemSession};
 use linkstone_scan::detect::{
-    CountSource, PlayTime, RealmSummary, SettingsTree, default_product_db_paths,
+    CountSource, PlayTime, RealmSummary, ScanProblem, SettingsTree, Version,
+    default_product_db_paths,
 };
-use linkstone_scan::propose::{self, LinkStates, LoginGroup};
+use linkstone_scan::propose::{self, LoginGroup};
+use linkstone_scan::settings::Preferences;
+use linkstone_scan::status::{self, Card, StatusInput};
 use linkstone_scan::{Locations, ScanOptions, scan};
+
+fn label(v: &Version, id: &str) -> String {
+    match v.account(id) {
+        Some(a) if a.legacy_name.is_some() => {
+            format!("old-style account (licence index {})", a.licence_index)
+        }
+        Some(a) => a.licence_name.clone(),
+        None => "?".into(),
+    }
+}
+
+fn counts<K: Ord + std::fmt::Debug>(items: impl Iterator<Item = K>) -> String {
+    let mut m: BTreeMap<K, u32> = BTreeMap::new();
+    for k in items {
+        *m.entry(k).or_default() += 1;
+    }
+    m.iter()
+        .map(|(k, n)| format!("{k:?} {n}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
 
 fn main() {
     let now = Timestamp::now();
+    let platform = Platform::native(Arc::new(SystemProcesses));
     let locations = Locations {
         product_dbs: default_product_db_paths(),
         extra_roots: Vec::new(),
         preferences_dir: None,
     };
-    let result = scan(&locations, &ScanOptions::new(now));
+    let result = scan(&platform, &locations, &ScanOptions::new(now));
+    // Preferences are not read here: statuses are as on a first open.
+    let prefs = Preferences::default();
+    let sync_roots = checks::known_sync_roots();
 
     println!("Linkstone scan summary (read-only, anonymised)");
     println!(
-        "Install roots: {}; problems: {}",
+        "Install roots: {}; problems: {}; known cloud folders: {}",
         result.roots.len(),
-        result.problems.len()
+        result.problems.len(),
+        sync_roots.len()
     );
     for p in &result.problems {
         let kind = match p {
-            linkstone_scan::detect::ScanProblem::ProductDbUnreadable { .. } => {
-                "a product list could not be read"
-            }
-            linkstone_scan::detect::ScanProblem::ProductDbDamaged { .. } => {
-                "a product list is damaged"
-            }
-            linkstone_scan::detect::ScanProblem::ListedRootMissing { .. } => {
-                "a listed install is missing"
-            }
-            linkstone_scan::detect::ScanProblem::NotWow { .. } => "a chosen folder is not WoW",
+            ScanProblem::ProductDbUnreadable { .. } => "a product list could not be read",
+            ScanProblem::ProductDbDamaged { .. } => "a product list is damaged",
+            ScanProblem::ListedRootMissing { .. } => "a listed install is missing",
+            ScanProblem::NotWow { .. } => "a chosen folder is not WoW",
         };
         println!("  problem: {kind}");
     }
@@ -44,8 +75,6 @@ fn main() {
         return;
     }
 
-    // Sharing states come from the core in phase B; here every account counts as its own.
-    let links = LinkStates::new();
     for (ri, root) in result.roots.iter().enumerate() {
         println!(
             "\nRoot {}: in product.db {}, build file {}",
@@ -68,18 +97,87 @@ fn main() {
                 }
             );
             println!(
-                "    accounts {}; played accounts {}; folders that are not accounts {}; licence names listed {}",
+                "    accounts {}; played accounts {}; folders that are not accounts {}; licence names listed {}; executables found {}",
                 v.accounts.len(),
                 v.played_account_count(),
                 v.ignored_folders.len(),
-                v.licence_list.len()
+                v.licence_list.len(),
+                v.exe_paths.len()
             );
-            let proposal = propose::propose_main(v, &links, now);
-            let main = proposal.as_ref().map(|p| p.account_id.as_str());
-            let groups = propose::login_groups(v, main);
+
+            let session = SystemSession;
+            let found = checks::blockers(
+                &platform,
+                v,
+                &CheckOptions {
+                    sync_roots: &sync_roots,
+                    session: &session,
+                    need_bytes: None,
+                },
+            );
+            let blockers: Vec<String> = found
+                .blockers
+                .iter()
+                .map(|b| {
+                    serde_json::to_value(b)
+                        .ok()
+                        .and_then(|j| j.get("kind").and_then(|k| k.as_str()).map(str::to_string))
+                        .unwrap_or_default()
+                })
+                .collect();
+            println!(
+                "    blockers: [{}]; game running {} ({:?}); Battle.net {:?}; drive unsupported {}; cloud {:?}; same user as desktop {:?}; elevated {:?}; free space known {}",
+                blockers.join(", "),
+                found.game.running,
+                found.game.because,
+                found.battle_net,
+                found.drive.unsupported,
+                found.drive.cloud,
+                found.session.same_user_as_shell,
+                found.session.elevated,
+                found.free_bytes.is_some()
+            );
+
+            let st = status::evaluate(
+                &platform,
+                v,
+                &StatusInput {
+                    prefs: &prefs,
+                    checks: &found,
+                    now,
+                },
+            );
+            let card = match &st.card {
+                Card::LookOnly { reason, .. } => format!("lookOnly ({reason:?})"),
+                Card::AccountQuestion { question, .. } => format!("accountQuestion ({question:?})"),
+                other => other.kind_name().to_string(),
+            };
+            println!(
+                "    card: {card}; actions {:?}; first run {:?}; main source {:?}; history {:?}, unfinished operations {}",
+                st.actions,
+                st.first_run_state,
+                st.main_source,
+                st.history.health,
+                st.history.unfinished.len()
+            );
+            println!("    statuses: {}", counts(st.rows.iter().map(|r| r.status)));
+            println!(
+                "    K-classes: {}",
+                counts(
+                    st.links
+                        .iter()
+                        .map(|l| l.kind.map_or("account folder is a link", |k| k.label()))
+                )
+            );
+
+            let effective = st
+                .main
+                .clone()
+                .or_else(|| st.proposal.as_ref().map(|p| p.account_id.clone()));
+            let groups = propose::login_groups(v, effective.as_ref());
             let mut yours = 0;
             let mut legacy = 0;
-            let mut others: std::collections::BTreeMap<u32, u32> = Default::default();
+            let mut others: BTreeMap<u32, u32> = BTreeMap::new();
             for g in groups.values() {
                 match g {
                     LoginGroup::Yours => yours += 1,
@@ -97,22 +195,13 @@ fn main() {
             let merged = v
                 .accounts
                 .iter()
-                .filter(|a| a.legacy_name.is_some() && a.licence_index == 1)
-                .filter(|a| matches!(a.login, linkstone_scan::detect::LoginKey::Number(_)))
+                .filter(|a| {
+                    a.legacy_name.is_some()
+                        && matches!(a.login, linkstone_scan::detect::LoginKey::Number(_))
+                })
                 .count();
             println!("{line}; old-style accounts merged into a numbered login: {merged}");
-            let includes = main
-                .map(|m| propose::default_include(v, &links, m, now))
-                .unwrap_or_default();
-            let label = |id: &str| -> String {
-                match v.account(id) {
-                    Some(a) if a.legacy_name.is_some() => {
-                        format!("old-style account (licence index {})", a.licence_index)
-                    }
-                    Some(a) => a.licence_name.clone(),
-                    None => "?".into(),
-                }
-            };
+
             for a in &v.accounts {
                 let (count, source) = a.character_count();
                 let b = a.play_buckets(now);
@@ -134,13 +223,29 @@ fn main() {
                     PlayTime::NotPlayedHere => "not played here".into(),
                     PlayTime::Unknown(r) => format!("unknown ({r:?})"),
                 };
-                let inc = includes.get(&a.id);
+                let row = st.row(&a.id);
+                let k = st
+                    .links
+                    .iter()
+                    .find(|l| l.account == a.id)
+                    .map_or("-", |l| {
+                        l.kind.map_or("account folder is a link", |k| k.label())
+                    });
                 println!(
-                    "    - {} [{}]: characters {} ({}), folders {}, older folders {}; last played {}; \
-                     30d {} / year {} / older {} / not here {} / unknown {}; bulk reset {}; realm summary {}; \
-                     addon files {} ({:?}); folder is link {}; older backups {}; default include {}{}",
-                    label(&a.id),
+                    "    - {} [{}]: {} {:?}, reason {:?}, include {}, new {}; addon folder {}; characters {} ({}), folders {}, older folders {}; last played {}; \
+                     30d {} / year {} / older {} / not here {} / unknown {}; bulk reset {}; realm summary {}; addon files {}",
+                    label(v, &a.id.0),
                     group,
+                    if row.is_some_and(|r| r.is_main) {
+                        "MAIN"
+                    } else {
+                        "status"
+                    },
+                    row.map(|r| r.status),
+                    row.and_then(|r| r.reason),
+                    row.is_some_and(|r| r.include),
+                    row.is_some_and(|r| r.is_new),
+                    k,
                     count,
                     match source {
                         CountSource::GameList => "game list",
@@ -157,22 +262,18 @@ fn main() {
                     a.bulk_reset_suspected,
                     summary,
                     a.addon_data.files,
-                    a.addon_data.folder,
-                    a.folder_is_link,
-                    a.older_settings_backups,
-                    inc.map(|i| i.include).unwrap_or(true),
-                    inc.and_then(|i| i.reason)
-                        .map(|r| format!(" ({r:?})"))
-                        .unwrap_or_default()
                 );
             }
-            match &proposal {
+            match &st.proposal {
                 Some(p) => println!(
                     "    proposal: {} ({:?}); warning {:?}; alternative {}",
-                    label(&p.account_id),
+                    label(v, &p.account_id.0),
                     p.reason,
                     p.warning,
-                    p.alternative.as_deref().map(label).unwrap_or("-".into())
+                    p.alternative
+                        .as_ref()
+                        .map(|a| label(v, &a.0))
+                        .unwrap_or("-".into())
                 ),
                 None => println!("    proposal: none"),
             }

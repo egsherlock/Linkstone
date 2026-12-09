@@ -1,12 +1,13 @@
 //! Preferences: one JSON file in the folder the caller gives (the app's data folder).
-//! Written atomically beside itself. A missing, older, newer or damaged file never stops
-//! the app: whatever cannot be read falls back to defaults (FAILURE-MODES AP-02).
+//! Written atomically beside itself through the core's `Fs` (a fresh temp file, then the
+//! one deliberate replace). A missing, older, newer or damaged file never stops the app:
+//! whatever cannot be read falls back to defaults (FAILURE-MODES AP-02).
 
 use std::collections::BTreeMap;
-use std::ffi::OsString;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 
+use linkstone_core::model::{AccountId, EncodedPath, VersionId};
+use linkstone_core::platform::{Fs, PlatformError, PlatformErrorKind};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -36,64 +37,11 @@ pub struct VersionPrefs {
     pub accounts: BTreeMap<String, AccountPrefs>,
 }
 
-/// A path kept losslessly: UTF-16 code units on Windows, bytes elsewhere (FAILURE-MODES
-/// A-08). `display` is for people only and is never used to open anything.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct StoredPath {
-    pub display: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub utf16: Option<Vec<u16>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub bytes: Option<Vec<u8>>,
-}
-
-impl StoredPath {
-    pub fn new(path: &Path) -> StoredPath {
-        let display = path.to_string_lossy().into_owned();
-        #[cfg(windows)]
-        {
-            use std::os::windows::ffi::OsStrExt;
-            StoredPath {
-                display,
-                utf16: Some(path.as_os_str().encode_wide().collect()),
-                bytes: None,
-            }
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::ffi::OsStrExt;
-            StoredPath {
-                display,
-                utf16: None,
-                bytes: Some(path.as_os_str().as_bytes().to_vec()),
-            }
-        }
-    }
-
-    /// The exact path, or `None` if it was stored on another kind of system.
-    pub fn to_path(&self) -> Option<PathBuf> {
-        #[cfg(windows)]
-        {
-            use std::os::windows::ffi::OsStringExt;
-            self.utf16
-                .as_ref()
-                .map(|w| PathBuf::from(OsString::from_wide(w)))
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::ffi::OsStringExt;
-            self.bytes
-                .as_ref()
-                .map(|b| PathBuf::from(OsString::from_vec(b.clone())))
-        }
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct KnownInstall {
-    pub path: StoredPath,
+    /// Lossless (A-08): UTF-16 units on Windows, bytes elsewhere, plus a display copy.
+    pub path: EncodedPath,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -146,20 +94,22 @@ pub enum LoadState {
 pub enum SettingsError {
     /// Maps to "Linkstone can't save its preferences on this PC" (AP-02).
     #[error("preferences could not be saved: {0}")]
-    NotWritable(#[from] std::io::Error),
+    NotWritable(#[from] PlatformError),
+    #[error("preferences could not be encoded: {0}")]
+    Encoding(String),
 }
 
 impl Preferences {
-    pub fn version(&self, id: &str) -> Option<&VersionPrefs> {
-        self.versions.get(id)
+    pub fn version(&self, id: &VersionId) -> Option<&VersionPrefs> {
+        self.versions.get(&id.0)
     }
 
-    pub fn version_mut(&mut self, id: &str) -> &mut VersionPrefs {
-        self.versions.entry(id.to_string()).or_default()
+    pub fn version_mut(&mut self, id: &VersionId) -> &mut VersionPrefs {
+        self.versions.entry(id.0.clone()).or_default()
     }
 
     pub fn add_known_install(&mut self, path: &Path) {
-        let stored = StoredPath::new(path);
+        let stored = EncodedPath::from(path);
         if !self.known_installs.iter().any(|k| k.path == stored) {
             self.known_installs.push(KnownInstall { path: stored });
         }
@@ -168,30 +118,51 @@ impl Preferences {
     pub fn known_install_paths(&self) -> Vec<PathBuf> {
         self.known_installs
             .iter()
-            .filter_map(|k| k.path.to_path())
+            .map(|k| k.path.to_path_buf())
             .collect()
     }
 }
 
+impl VersionPrefs {
+    pub fn account(&self, id: &AccountId) -> Option<&AccountPrefs> {
+        self.accounts.get(&id.0)
+    }
+
+    pub fn account_mut(&mut self, id: &AccountId) -> &mut AccountPrefs {
+        self.accounts.entry(id.0.clone()).or_default()
+    }
+}
+
+enum Read {
+    Missing,
+    Unreadable,
+    TooLarge,
+    Bytes(Vec<u8>),
+}
+
+fn read(fs: &dyn Fs, path: &Path) -> Read {
+    match fs.file_info(path) {
+        Err(e) if e.is_not_found() => return Read::Missing,
+        Err(_) => return Read::Unreadable,
+        Ok(i) if i.is_dir || i.is_link => return Read::Unreadable,
+        Ok(i) if i.len > MAX_BYTES => return Read::TooLarge,
+        Ok(_) => {}
+    }
+    match fs.read_file(path) {
+        Ok(b) if b.len() as u64 > MAX_BYTES => Read::TooLarge,
+        Ok(b) => Read::Bytes(b),
+        Err(_) => Read::Unreadable,
+    }
+}
+
 /// Reads `<dir>/preferences.json`. Never fails: the worst case is defaults.
-pub fn load(dir: &Path) -> (Preferences, LoadState) {
-    use std::io::Read;
-    let path = dir.join(FILE_NAME);
-    let file = match std::fs::File::open(&path) {
-        Ok(f) => f,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return (Preferences::default(), LoadState::Missing);
-        }
-        Err(_) => return (Preferences::default(), LoadState::Unreadable),
-    };
-    let mut bytes = Vec::new();
-    if file.take(MAX_BYTES + 1).read_to_end(&mut bytes).is_err() {
-        return (Preferences::default(), LoadState::Unreadable);
+pub fn load(fs: &dyn Fs, dir: &Path) -> (Preferences, LoadState) {
+    match read(fs, &dir.join(FILE_NAME)) {
+        Read::Missing => (Preferences::default(), LoadState::Missing),
+        Read::Unreadable => (Preferences::default(), LoadState::Unreadable),
+        Read::TooLarge => (Preferences::default(), LoadState::Damaged),
+        Read::Bytes(b) => from_bytes(&b),
     }
-    if bytes.len() as u64 > MAX_BYTES {
-        return (Preferences::default(), LoadState::Damaged);
-    }
-    from_bytes(&bytes)
 }
 
 /// Field by field, so one bad field does not lose the rest.
@@ -258,43 +229,74 @@ pub fn from_bytes(bytes: &[u8]) -> (Preferences, LoadState) {
     (prefs, state)
 }
 
-/// Writes `<dir>/preferences.json` atomically: a temp file in the same folder, flushed,
-/// then renamed over the old one. Creates `dir` if needed. Nothing else is written.
-pub fn save(dir: &Path, prefs: &Preferences) -> Result<(), SettingsError> {
-    save_at(dir, prefs, jiff::Timestamp::now())
+/// Writes `<dir>/preferences.json` atomically: a new temp file in the same folder,
+/// written and flushed, then the one deliberate replace over the old file. Creates `dir`
+/// (and missing parents) if needed. Nothing else is written, except a damaged old file
+/// kept aside first.
+pub fn save(fs: &dyn Fs, dir: &Path, prefs: &Preferences) -> Result<(), SettingsError> {
+    save_at(fs, dir, prefs, jiff::Timestamp::now())
 }
 
 /// As [`save`], with the time used to name a damaged file kept aside.
-pub fn save_at(dir: &Path, prefs: &Preferences, now: jiff::Timestamp) -> Result<(), SettingsError> {
-    std::fs::create_dir_all(dir)?;
-    keep_damaged_aside(dir, now)?;
-    let bytes = serde_json::to_vec_pretty(prefs).map_err(std::io::Error::other)?;
-    let mut temp = tempfile::Builder::new()
-        .prefix(".preferences-")
-        .suffix(".tmp")
-        .tempfile_in(dir)?;
-    temp.write_all(&bytes)?;
-    temp.as_file().sync_all()?;
-    temp.persist(dir.join(FILE_NAME)).map_err(|e| e.error)?;
+pub fn save_at(
+    fs: &dyn Fs,
+    dir: &Path,
+    prefs: &Preferences,
+    now: jiff::Timestamp,
+) -> Result<(), SettingsError> {
+    create_dirs(fs, dir)?;
+    keep_damaged_aside(fs, dir, now)?;
+    let bytes =
+        serde_json::to_vec_pretty(prefs).map_err(|e| SettingsError::Encoding(e.to_string()))?;
+    let temp = dir.join(format!(
+        ".{FILE_NAME}.{}.tmp",
+        now.as_nanosecond().rem_euclid(1_000_000_000_000)
+    ));
+    let id = fs.write_new_file(&temp, &bytes)?;
+    if let Err(e) = fs.replace_file(&temp, &dir.join(FILE_NAME)) {
+        let _ = fs.remove_own_file(&temp, id);
+        return Err(e.into());
+    }
     Ok(())
+}
+
+/// Create `dir` and any missing parents, one folder at a time.
+fn create_dirs(fs: &dyn Fs, dir: &Path) -> Result<(), PlatformError> {
+    match fs.file_info(dir) {
+        Ok(i) if i.is_dir => return Ok(()),
+        Ok(_) => {
+            return Err(PlatformError::new(
+                "create_dir",
+                Some(dir),
+                PlatformErrorKind::NotADirectory,
+                None,
+            ));
+        }
+        Err(e) if !e.is_not_found() => return Err(e),
+        Err(_) => {}
+    }
+    if let Some(parent) = dir.parent() {
+        create_dirs(fs, parent)?;
+    }
+    match fs.create_dir(dir) {
+        Ok(_) => Ok(()),
+        Err(e) if e.kind == PlatformErrorKind::AlreadyExists => Ok(()),
+        Err(e) => Err(e),
+    }
 }
 
 /// A damaged preferences file is kept beside itself as
 /// `preferences.json.<yyyymmdd-hhmmss>.damaged` before it is replaced. Written as a new file
-/// (never replacing one) rather than renamed: `std::fs::rename` replaces an existing file and
-/// is banned in this workspace (clippy.toml); the atomic save then replaces the original.
-fn keep_damaged_aside(dir: &Path, now: jiff::Timestamp) -> std::io::Result<()> {
-    use std::io::Read;
-    let path = dir.join(FILE_NAME);
-    let Ok(file) = std::fs::File::open(&path) else {
-        return Ok(());
+/// (`write_new_file` never replaces); the atomic save then replaces the original.
+fn keep_damaged_aside(fs: &dyn Fs, dir: &Path, now: jiff::Timestamp) -> Result<(), PlatformError> {
+    let bytes = match read(fs, &dir.join(FILE_NAME)) {
+        Read::Bytes(b) if from_bytes(&b).1 == LoadState::Damaged => b,
+        Read::TooLarge => match fs.read_file(&dir.join(FILE_NAME)) {
+            Ok(b) => b,
+            Err(_) => return Ok(()),
+        },
+        _ => return Ok(()),
     };
-    let mut bytes = Vec::new();
-    file.take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
-    let damaged = bytes.len() as u64 > MAX_BYTES || from_bytes(&bytes).1 == LoadState::Damaged;
-    if !damaged {
-        return Ok(());
-    }
     let digits: String = now
         .to_string()
         .chars()
@@ -307,66 +309,71 @@ fn keep_damaged_aside(dir: &Path, now: jiff::Timestamp) -> std::io::Result<()> {
         } else {
             format!("{FILE_NAME}.{stamp}-{n}.damaged")
         };
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(dir.join(name))
-        {
-            Ok(mut f) => {
-                f.write_all(&bytes)?;
-                return f.sync_all();
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+        match fs.write_new_file(&dir.join(name), &bytes) {
+            Ok(_) => return Ok(()),
+            Err(e) if e.kind == PlatformErrorKind::AlreadyExists => continue,
             Err(e) => return Err(e),
         }
     }
-    Err(std::io::Error::other("too many damaged preference copies"))
+    Err(PlatformError::new(
+        "keep_damaged_aside",
+        Some(dir),
+        PlatformErrorKind::AlreadyExists,
+        None,
+    ))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use linkstone_core::platform::Native;
+    use linkstone_testkit::TestDir;
+
+    fn names(dir: &Path) -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        v.sort();
+        v
+    }
 
     #[test]
     fn missing_file_gives_defaults() {
-        let dir = tempfile::tempdir().unwrap();
-        let (p, s) = load(dir.path());
+        let dir = TestDir::new();
+        let (p, s) = load(&Native::default(), dir.path());
         assert_eq!(s, LoadState::Missing);
         assert_eq!(p, Preferences::default());
     }
 
     #[test]
-    fn round_trip_with_odd_path() {
-        let dir = tempfile::tempdir().unwrap();
+    fn round_trip_with_odd_path_and_new_folders() {
+        let dir = TestDir::new();
+        let fs = Native::default();
+        let prefs_dir = dir.join("App Data #1").join("Linkstone é");
         let mut p = Preferences {
             update_notice: true,
             ..Default::default()
         };
-        let v = p.version_mut("abc");
+        let v = p.version_mut(&VersionId("abc".into()));
         v.main = Some("123#1".into());
         v.first_run_put_off = true;
-        v.accounts.insert(
-            "123#2".into(),
-            AccountPrefs {
-                nickname: Some("Raid alt".into()),
-                include: Some(false),
-            },
-        );
+        *v.account_mut(&AccountId("123#2".into())) = AccountPrefs {
+            nickname: Some("Raid alt".into()),
+            include: Some(false),
+        };
         p.add_known_install(Path::new("D:/Games #2/World of Warcraft é"));
-        save(dir.path(), &p).unwrap();
-        let (back, state) = load(dir.path());
+        save(&fs, &prefs_dir, &p).unwrap();
+        let (back, state) = load(&fs, &prefs_dir);
         assert_eq!(state, LoadState::Ok);
         assert_eq!(back, p);
         assert_eq!(
             back.known_install_paths(),
             vec![PathBuf::from("D:/Games #2/World of Warcraft é")]
         );
-        // Only the preferences file is left in the folder.
-        let names: Vec<_> = std::fs::read_dir(dir.path())
-            .unwrap()
-            .map(|e| e.unwrap().file_name())
-            .collect();
-        assert_eq!(names, vec![OsString::from(FILE_NAME)]);
+        // Saving again replaces it; only the preferences file is left.
+        save(&fs, &prefs_dir, &back).unwrap();
+        assert_eq!(names(&prefs_dir), vec![FILE_NAME.to_string()]);
     }
 
     #[test]
@@ -380,15 +387,21 @@ mod tests {
         );
         assert_eq!(s, LoadState::Damaged);
         assert!(!p.update_notice);
-        assert_eq!(p.version("a").unwrap().main.as_deref(), Some("1#1"));
-        assert!(p.version("b").is_none());
+        assert_eq!(
+            p.version(&VersionId("a".into())).unwrap().main.as_deref(),
+            Some("1#1")
+        );
+        assert!(p.version(&VersionId("b".into())).is_none());
     }
 
     #[test]
     fn older_and_newer_files() {
         let (p, s) = from_bytes(br#"{"versions":{"a":{"main":"1#1"}}}"#);
         assert_eq!(s, LoadState::Older);
-        assert_eq!(p.version("a").unwrap().main.as_deref(), Some("1#1"));
+        assert_eq!(
+            p.version(&VersionId("a".into())).unwrap().main.as_deref(),
+            Some("1#1")
+        );
 
         let (p, s) = from_bytes(br#"{"schema":9,"updateNotice":true,"futureThing":[1,2]}"#);
         assert_eq!(s, LoadState::Newer);
@@ -400,37 +413,42 @@ mod tests {
 
     #[test]
     fn damaged_file_is_kept_aside_before_saving() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join(FILE_NAME);
-        std::fs::write(&path, b"{ broken").unwrap();
+        let dir = TestDir::new();
+        let fs = Native::default();
+        std::fs::write(dir.join(FILE_NAME), b"{ broken").unwrap();
         let now: jiff::Timestamp = "2026-12-09T12:34:56Z".parse().unwrap();
-        save_at(dir.path(), &Preferences::default(), now).unwrap();
-        save_at(dir.path(), &Preferences::default(), now).unwrap();
-        let aside = dir.path().join("preferences.json.20261209-123456.damaged");
+        save_at(&fs, dir.path(), &Preferences::default(), now).unwrap();
+        save_at(&fs, dir.path(), &Preferences::default(), now).unwrap();
+        let aside = dir.join("preferences.json.20261209-123456.damaged");
         assert_eq!(std::fs::read(&aside).unwrap(), b"{ broken");
-        assert_eq!(load(dir.path()).1, LoadState::Ok);
-        // A healthy file is not copied again.
-        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+        assert_eq!(load(&fs, dir.path()).1, LoadState::Ok);
+        assert_eq!(
+            names(dir.path()),
+            vec![
+                FILE_NAME.to_string(),
+                "preferences.json.20261209-123456.damaged".to_string()
+            ]
+        );
     }
 
     #[test]
     fn forever_servers_round_trip() {
         use crate::codes::{LearnedPlaystyle, Playstyle};
-        let dir = tempfile::tempdir().unwrap();
+        let dir = TestDir::new();
+        let fs = Native::default();
         let mut p = Preferences::default();
         let map = p.forever_servers.entry("wowf".into()).or_default();
         map.insert("93".into(), LearnedPlaystyle::Known(Playstyle::Pvp));
         map.insert("91".into(), LearnedPlaystyle::Conflict);
-        save(dir.path(), &p).unwrap();
-        assert_eq!(load(dir.path()), (p, LoadState::Ok));
+        save(&fs, dir.path(), &p).unwrap();
+        assert_eq!(load(&fs, dir.path()), (p, LoadState::Ok));
     }
 
     #[test]
     fn unwritable_folder_is_an_error_not_a_panic() {
-        let dir = tempfile::tempdir().unwrap();
-        // A file where the folder should be.
-        let blocker = dir.path().join("prefs");
+        let dir = TestDir::new();
+        let blocker = dir.join("prefs");
         std::fs::write(&blocker, b"x").unwrap();
-        assert!(save(&blocker, &Preferences::default()).is_err());
+        assert!(save(&Native::default(), &blocker, &Preferences::default()).is_err());
     }
 }

@@ -3,10 +3,12 @@ mod common;
 use std::path::PathBuf;
 
 use common::*;
+use linkstone_core::model::{AccountId, VersionId};
+use linkstone_scan::checks::{self, CheckOptions, FixedSession, Session};
 use linkstone_scan::codes::VersionCode;
-use linkstone_scan::propose::{LinkInput, LinkStates};
 use linkstone_scan::report::{ReportContext, copy_report};
 use linkstone_scan::settings::{AccountPrefs, Preferences};
+use linkstone_scan::status::{self, StatusInput};
 use linkstone_scan::view::{self, ViewContext};
 
 const NUMBER: &str = "987654321";
@@ -41,7 +43,12 @@ fn tree() -> (Fake, Root) {
     one.character("Draenor", "Unplayed").addons_txt(ago(3, 0));
 
     let three = v.account(&format!("{NUMBER}#3"));
-    three.addons(12);
+    // WoW3 already shares WoW1's addon settings, set up by another tool (K4, then K3).
+    dir_link(
+        &fake,
+        &one.path.join("SavedVariables"),
+        &three.path.join("SavedVariables"),
+    );
     three.character("Silvermoon", "Fennwick").played(ago(13, 0));
     three.character("Silvermoon", "Lunarae").played(ago(14, 0));
     three.character("Silvermoon", "Brisketh").played(ago(15, 0));
@@ -66,33 +73,44 @@ fn version_views_snapshot() {
     let scan = fake.scan(vec![], vec![root.path.clone()]);
     let retail_id = scan.versions().next().unwrap().id.clone();
     let mut prefs = Preferences::default();
-    prefs.version_mut(&retail_id).accounts.insert(
-        format!("{NUMBER}#3"),
-        AccountPrefs {
-            nickname: Some("Raid alt".into()),
-            include: None,
-        },
-    );
-    let links = |id: &str| -> LinkStates {
-        if id == retail_id {
-            [(
-                format!("{NUMBER}#3"),
-                LinkInput::SharesWith(format!("{NUMBER}#1")),
-            )]
-            .into_iter()
-            .collect()
-        } else {
-            LinkStates::new()
-        }
+    *prefs
+        .version_mut(&retail_id)
+        .account_mut(&AccountId(format!("{NUMBER}#3"))) = AccountPrefs {
+        nickname: Some("Raid alt".into()),
+        include: None,
+    };
+    let session = FixedSession(Session {
+        elevated: Some(false),
+        same_user_as_shell: Some(true),
+    });
+    let evaluate = |v: &linkstone_scan::detect::Version| {
+        let found = checks::blockers(
+            &fake.platform,
+            v,
+            &CheckOptions {
+                sync_roots: &[],
+                session: &session,
+                need_bytes: None,
+            },
+        );
+        let st = status::evaluate(
+            &fake.platform,
+            v,
+            &StatusInput {
+                prefs: &prefs,
+                checks: &found,
+                now: now(),
+            },
+        );
+        (st, Some(found))
     };
     let ctx = ViewContext {
         now: now(),
-        links: &links,
         prefs: &prefs,
     };
-    let mut views = view::scan_view(&scan, &ctx);
+    let mut views = view::scan_view(&scan, &evaluate, &ctx);
     for v in &mut views.versions {
-        v.id = "<version id>".into();
+        v.id = VersionId("<version id>".into());
     }
     insta::assert_json_snapshot!(views);
 

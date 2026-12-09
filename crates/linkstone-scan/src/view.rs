@@ -6,16 +6,20 @@
 use jiff::Timestamp;
 use serde::Serialize;
 
+use linkstone_core::model::{AccountId, VersionId};
+
+use crate::checks::{BattleNetState, Checks};
 use crate::codes::{Expansion, Playstyle, VersionCode};
 use crate::detect::{
     Account, Character, CountSource, LinkedPart, Place, PlayTime, RealmSummary, Scan, SettingsTree,
     Version,
 };
 use crate::propose::{
-    self, AddonDataSize, ExistingSharing, IncludeReason, LinkStates, LoginGroup, MainWarning,
-    Proposal, ProposalReason,
+    self, AddonDataSize, ExistingSharing, LoginGroup, MainWarning, Proposal, ProposalReason,
 };
 use crate::settings::Preferences;
+pub use crate::status::FirstRunState;
+use crate::status::{Card, CardAction, Condition, LinkThing, Note, Reason, Status, VersionStatus};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
@@ -79,21 +83,10 @@ pub enum AddonDataSizeView {
     Normal,
 }
 
-/// Matches the interface's `StatusReason` names for Not included.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub enum IncludeReasonView {
-    TurnedOff,
-    DifferentLogin,
-    NotPlayedForAYear,
-    SetUpByAnotherTool,
-    ManagedByAnotherProgram,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountView {
-    pub id: String,
+    pub id: AccountId,
     pub licence_name: String,
     pub licence_index: u32,
     /// The old-style account name, for Details only. Null for numbered folders.
@@ -118,7 +111,16 @@ pub struct AccountView {
     pub is_main: bool,
     /// Against the saved main, or the proposal before one is saved.
     pub include: bool,
-    pub include_reason: Option<IncludeReasonView>,
+    /// A licence that appeared since the last link.
+    pub is_new: bool,
+    /// From the same evaluation as the version's card ([`crate::status`]).
+    pub status: Status,
+    pub conditions: Vec<Condition>,
+    pub reason: Option<Reason>,
+    pub own_things: Vec<LinkThing>,
+    pub uses: Vec<LinkThing>,
+    pub broken: Vec<LinkThing>,
+    pub notes: Vec<Note>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -139,38 +141,25 @@ pub enum ProposalReasonView {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MainProposalView {
-    pub account_id: String,
+    pub account_id: AccountId,
     pub reason: ProposalReasonView,
     /// Accounts are already linked to this one.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub linked_to: Option<String>,
+    pub linked_to: Option<AccountId>,
     /// Two mains found: the two most recently played, newest first.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub two_mains: Option<[String; 2]>,
+    pub two_mains: Option<[AccountId; 2]>,
     /// The warning for this account if picked (also from `propose::check_main`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub warning: Option<MainWarningView>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub alternative: Option<String>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub enum FirstRunState {
-    NeedsPick,
-    /// Every played account already shares one main. Phase B must also confirm nothing
-    /// differs from the main before the screens are skipped (FLOW 6.4).
-    AlreadyLinkedNothingToDecide,
-    TwoMains,
-    Linked,
-    /// "Do this later" was chosen.
-    PutOff,
+    pub alternative: Option<AccountId>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VersionView {
-    pub id: String,
+    pub id: VersionId,
     pub code: VersionCode,
     pub folder: String,
     pub build_version: Option<String>,
@@ -182,8 +171,18 @@ pub struct VersionView {
     pub last_played: Option<String>,
     pub played_account_count: u32,
     pub first_run_state: FirstRunState,
-    /// The saved main only; before first run it is null and `proposal` is preselected.
-    pub main: Option<String>,
+    pub card: Card,
+    /// The card's buttons, quieter first (DIRECTION ruling 10).
+    pub actions: Vec<CardAction>,
+    /// Every account's status, for the rail dot; the same as the rows.
+    pub statuses: Vec<Status>,
+    pub game_running: bool,
+    /// Always false today: no reliable signal (LK-04); see `battle_net_state`.
+    pub battle_net_busy: bool,
+    pub battle_net_state: BattleNetState,
+    /// The saved main (or the journal's, if preferences were lost); null before first run,
+    /// when `proposal` is preselected.
+    pub main: Option<AccountId>,
     pub proposal: Option<MainProposalView>,
     pub accounts: Vec<AccountView>,
 }
@@ -196,11 +195,9 @@ pub struct ScanView {
     pub not_found: bool,
 }
 
-/// Inputs beyond the scan.
+/// Inputs beyond the scan and the evaluation.
 pub struct ViewContext<'a> {
     pub now: Timestamp,
-    /// Per version id, each account's link state (phase A: from the caller).
-    pub links: &'a dyn Fn(&str) -> LinkStates,
     pub prefs: &'a Preferences,
 }
 
@@ -260,9 +257,9 @@ pub fn character_list(account: &Account) -> Vec<CharacterView> {
 pub fn proposal_view(version: &Version, p: &Proposal) -> MainProposalView {
     let two_mains = match &p.existing {
         ExistingSharing::Split(ids) => {
-            let mut ids: Vec<&String> = ids.iter().collect();
+            let mut ids: Vec<&AccountId> = ids.iter().collect();
             ids.sort_by_key(|id| {
-                std::cmp::Reverse(version.account(id).and_then(|a| a.last_played.time()))
+                std::cmp::Reverse(version.account(&id.0).and_then(|a| a.last_played.time()))
             });
             Some([ids[0].clone(), ids[1].clone()])
         }
@@ -292,83 +289,36 @@ pub fn warning_view(w: MainWarning) -> MainWarningView {
     }
 }
 
-fn reason_view(r: IncludeReason) -> IncludeReasonView {
-    match r {
-        IncludeReason::TurnedOff => IncludeReasonView::TurnedOff,
-        IncludeReason::DifferentLogin => IncludeReasonView::DifferentLogin,
-        IncludeReason::NotPlayedForAYear => IncludeReasonView::NotPlayedForAYear,
-        IncludeReason::SetUpByAnotherTool => IncludeReasonView::SetUpByAnotherTool,
-        IncludeReason::ManagedByAnotherProgram => IncludeReasonView::ManagedByAnotherProgram,
-    }
-}
-
-pub fn version_view(version: &Version, ctx: &ViewContext<'_>) -> VersionView {
-    let links = (ctx.links)(&version.id);
+/// One version for the interface, from the scan and one evaluation ([`crate::status`]),
+/// with the live checks when the caller has them.
+pub fn version_view(
+    version: &Version,
+    status: &VersionStatus,
+    checks: Option<&Checks>,
+    ctx: &ViewContext<'_>,
+) -> VersionView {
     let prefs = ctx.prefs.version(&version.id);
-    let proposal = propose::propose_main(version, &links, ctx.now);
-    let saved_main = prefs
-        .and_then(|p| p.main.clone())
-        .filter(|m| version.account(m).is_some());
-    // Before a main is chosen, groups and default Include are worked out against the
-    // proposal, which the pick screen preselects (FLOW 6.4).
-    let effective_main = saved_main
+    let effective = status
+        .main
         .clone()
-        .or(proposal.as_ref().map(|p| p.account_id.clone()));
-    let groups = propose::login_groups(version, effective_main.as_deref());
-    let includes = effective_main
-        .as_deref()
-        .map(|m| propose::default_include(version, &links, m, ctx.now))
-        .unwrap_or_default();
-
-    let first_run_state = if saved_main.is_some() {
-        FirstRunState::Linked
-    } else if prefs.is_some_and(|p| p.first_run_put_off) {
-        FirstRunState::PutOff
-    } else {
-        match proposal.as_ref().map(|p| &p.existing) {
-            Some(ExistingSharing::Split(_)) => FirstRunState::TwoMains,
-            Some(ExistingSharing::One(m)) => {
-                let all = version
-                    .accounts
-                    .iter()
-                    .filter(|a| a.has_game_files && &a.id != m)
-                    .all(|a| {
-                        includes.get(&a.id).is_some_and(|i| i.include)
-                            && matches!(links.get(&a.id), Some(propose::LinkInput::SharesWith(_)))
-                    });
-                if all {
-                    FirstRunState::AlreadyLinkedNothingToDecide
-                } else {
-                    FirstRunState::NeedsPick
-                }
-            }
-            _ => FirstRunState::NeedsPick,
-        }
-    };
+        .or_else(|| status.proposal.as_ref().map(|p| p.account_id.clone()));
+    let groups = propose::login_groups(version, effective.as_ref());
 
     let accounts = version
         .accounts
         .iter()
-        .map(|acc| {
-            let is_main = saved_main.as_deref() == Some(acc.id.as_str());
-            let saved = prefs.and_then(|p| p.accounts.get(&acc.id));
-            let default = includes.get(&acc.id).copied().unwrap_or(propose::Include {
-                include: true,
-                reason: None,
-            });
-            let inc = propose::apply_preference(
-                default,
-                saved.and_then(|s| s.include),
-                effective_main.as_deref() == Some(acc.id.as_str()),
-            );
+        .filter_map(|acc| {
+            let row = status.row(&acc.id)?;
             let (count, source) = acc.character_count();
-            AccountView {
+            Some(AccountView {
                 id: acc.id.clone(),
                 licence_name: acc.licence_name.clone(),
                 licence_index: acc.licence_index,
                 legacy_name: acc.legacy_name.clone(),
                 folder: acc.folder_name.to_string_lossy().into_owned(),
-                nickname: saved.and_then(|s| s.nickname.clone()),
+                nickname: prefs
+                    .and_then(|p| p.account(&acc.id))
+                    .and_then(|a| a.nickname.clone()),
                 login_group: match groups.get(&acc.id) {
                     Some(LoginGroup::Other(n)) => LoginGroupView::Other { n: *n },
                     Some(LoginGroup::Legacy) => LoginGroupView::Legacy,
@@ -400,10 +350,17 @@ pub fn version_view(version: &Version, ctx: &ViewContext<'_>) -> VersionView {
                     AddonDataSize::Little => AddonDataSizeView::Little,
                     AddonDataSize::Normal => AddonDataSizeView::Normal,
                 },
-                is_main,
-                include: inc.include,
-                include_reason: inc.reason.map(reason_view),
-            }
+                is_main: row.is_main,
+                include: row.include,
+                is_new: row.is_new,
+                status: row.status,
+                conditions: row.conditions.clone(),
+                reason: row.reason,
+                own_things: row.own_things.clone(),
+                uses: row.uses.clone(),
+                broken: row.broken.clone(),
+                notes: row.notes.clone(),
+            })
         })
         .collect();
 
@@ -418,19 +375,36 @@ pub fn version_view(version: &Version, ctx: &ViewContext<'_>) -> VersionView {
         moved_by_another_tool: matches!(
             version.settings,
             SettingsTree::Linked(LinkedPart::VersionFolder | LinkedPart::Wtf | LinkedPart::Account)
-        ),
+        ) || checks.is_some_and(|c| c.moved_by_another_tool),
         last_played: time(version.last_played()),
         played_account_count: version.played_account_count() as u32,
-        first_run_state,
-        main: saved_main,
-        proposal: proposal.as_ref().map(|p| proposal_view(version, p)),
+        first_run_state: status.first_run_state,
+        card: status.card.clone(),
+        actions: status.actions.clone(),
+        statuses: status.rows.iter().map(|r| r.status).collect(),
+        game_running: checks.is_some_and(|c| c.game.running),
+        battle_net_busy: false,
+        battle_net_state: checks.map_or(BattleNetState::Unknown, |c| c.battle_net),
+        main: status.main.clone(),
+        proposal: status.proposal.as_ref().map(|p| proposal_view(version, p)),
         accounts,
     }
 }
 
 /// Every version, in the left rail's order; old installs included and flagged.
-pub fn scan_view(scan: &Scan, ctx: &ViewContext<'_>) -> ScanView {
-    let mut versions: Vec<VersionView> = scan.versions().map(|v| version_view(v, ctx)).collect();
+/// `evaluate` gives each version's evaluation and, optionally, its live checks.
+pub fn scan_view(
+    scan: &Scan,
+    evaluate: &dyn Fn(&Version) -> (VersionStatus, Option<Checks>),
+    ctx: &ViewContext<'_>,
+) -> ScanView {
+    let mut versions: Vec<VersionView> = scan
+        .versions()
+        .map(|v| {
+            let (status, checks) = evaluate(v);
+            version_view(v, &status, checks.as_ref(), ctx)
+        })
+        .collect();
     versions.sort_by_key(|v| (v.old_install, v.code.rail_order()));
     ScanView {
         versions,

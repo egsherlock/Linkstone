@@ -7,7 +7,7 @@ use jiff::Timestamp;
 use super::characters::{self, AccountWalk};
 use super::{Account, AddonData, LoginKey, Place, PlayTime, SettingsFolder, Version};
 use crate::codes::{LearnedPlaystyle, Playstyle, Ruleset};
-use crate::fsread::{self, Kind};
+use crate::disk::{self, Disk, Entry, Kind};
 
 const SMALL_FILE: u64 = 1024 * 1024;
 
@@ -27,8 +27,8 @@ const ACCOUNT_FILES: [&str; 8] = [
 /// `SET accountList "!LEGACY|WoW2|WoW3"` from `Config.wtf` and the other `Config*.wtf`
 /// files in `WTF` (CHARACTERS 6), one list per `SET accountList` line. `!` marks the
 /// last-chosen licence and is dropped.
-pub(super) fn licence_lists(wtf_entries: &[fsread::Entry]) -> Vec<Vec<String>> {
-    let mut files: Vec<&fsread::Entry> = wtf_entries
+pub(super) fn licence_lists(d: Disk<'_>, wtf_entries: &[Entry]) -> Vec<Vec<String>> {
+    let mut files: Vec<&Entry> = wtf_entries
         .iter()
         .filter(|e| {
             e.kind == Kind::File
@@ -42,7 +42,7 @@ pub(super) fn licence_lists(wtf_entries: &[fsread::Entry]) -> Vec<Vec<String>> {
     files.sort_by_key(|e| (!e.name.eq_ignore_ascii_case("Config.wtf"), e.name.clone()));
     let mut out: Vec<Vec<String>> = Vec::new();
     for file in files {
-        let Some(text) = fsread::read_text(&file.path, SMALL_FILE) else {
+        let Some(text) = d.read_text(&file.path, SMALL_FILE) else {
             continue;
         };
         for line in text.lines() {
@@ -226,17 +226,18 @@ fn licence_for(kind: &NameKind, list: &[String]) -> (String, u32) {
 /// Reads every account. `stored` is the Forever folder map saved from earlier runs for this
 /// version's product code; the updated map is returned.
 pub(super) fn read_accounts(
+    d: Disk<'_>,
     version: &mut Version,
     now: Timestamp,
     stored: &BTreeMap<String, LearnedPlaystyle>,
 ) -> BTreeMap<String, LearnedPlaystyle> {
     let account_dir = {
-        let entries = fsread::list(&version.path);
-        let Some(wtf) = fsread::find(&entries, "WTF") else {
+        let entries = d.list(&version.path);
+        let Some(wtf) = disk::find(&entries, "WTF") else {
             return stored.clone();
         };
-        let wtf_entries = fsread::list(&wtf.path);
-        let Some(acc) = fsread::find(&wtf_entries, "Account") else {
+        let wtf_entries = d.list(&wtf.path);
+        let Some(acc) = disk::find(&wtf_entries, "Account") else {
             return stored.clone();
         };
         acc.path.clone()
@@ -244,7 +245,7 @@ pub(super) fn read_accounts(
     let forever = version.code.is_forever();
     let mut walks: Vec<(Account, AccountWalk)> = Vec::new();
 
-    for entry in fsread::list(&account_dir) {
+    for entry in d.list(&account_dir) {
         let Some(name) = entry.name.to_str() else {
             version.ignored_folders.push(entry.name.clone());
             continue;
@@ -269,7 +270,7 @@ pub(super) fn read_accounts(
         let inner = if folder_is_link {
             Vec::new()
         } else {
-            fsread::list(&entry.path)
+            d.list(&entry.path)
         };
         let has_content = inner.iter().any(|e| {
             ACCOUNT_FILES
@@ -286,7 +287,7 @@ pub(super) fn read_accounts(
         let walk = if folder_is_link {
             AccountWalk::default()
         } else {
-            characters::walk_account(&inner, forever, now)
+            characters::walk_account(d, &inner, forever, now)
         };
         let addon_data = if folder_is_link {
             AddonData {
@@ -295,10 +296,10 @@ pub(super) fn read_accounts(
                 bytes: 0,
             }
         } else {
-            addon_data(&inner)
+            addon_data(d, &inner)
         };
         let account = Account {
-            id: name.to_string(),
+            id: linkstone_core::model::AccountId(name.to_string()),
             folder_name: entry.name.clone(),
             path: entry.path.clone(),
             login,
@@ -409,7 +410,7 @@ fn learn_forever_servers(walks: &[(Account, AccountWalk)]) -> HashMap<String, Op
     learned
 }
 
-fn addon_data(account_entries: &[fsread::Entry]) -> AddonData {
+fn addon_data(d: Disk<'_>, account_entries: &[Entry]) -> AddonData {
     let Some(sv) = account_entries
         .iter()
         .find(|e| e.name.eq_ignore_ascii_case("SavedVariables"))
@@ -428,14 +429,14 @@ fn addon_data(account_entries: &[fsread::Entry]) -> AddonData {
     };
     let (mut files, mut bytes) = (0u32, 0u64);
     if folder == SettingsFolder::Real {
-        for e in fsread::list(&sv.path) {
+        for e in d.list(&sv.path) {
             let is_lua = e
                 .name
                 .to_str()
                 .is_some_and(|n| n.to_ascii_lowercase().ends_with(".lua"));
             if e.kind == Kind::File && is_lua {
                 files += 1;
-                bytes += fsread::file_len(&e.path).unwrap_or(0);
+                bytes += d.file_len(&e.path).unwrap_or(0);
             }
         }
     }

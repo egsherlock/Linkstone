@@ -8,6 +8,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use jiff::Timestamp;
+use linkstone_core::model::AccountId;
 
 use crate::detect::{Account, LoginKey, SettingsFolder, Version};
 
@@ -17,19 +18,23 @@ pub enum LinkInput {
     /// Its own real folder, or none yet (K0, K1, K2).
     Own,
     /// Shared with another account of this version (K3/K4), by account id.
-    SharesWith(String),
+    SharesWith(AccountId),
     /// Shared with a folder outside this version (K5).
     SharesOutside,
     /// A broken link (K6).
     Broken,
-    /// A file, another kind of reparse point, or unreadable (K7, K8, K9).
+    /// A file where the folder belongs (K7, EX-14): moved into a backup when linked, so
+    /// it is included by default, but it cannot hold the main's settings.
+    StrayFile,
+    /// Another kind of reparse point, unreadable, or an account folder that is a link
+    /// (K8, K9, EX-09).
     Unusable,
 }
 
 /// Link state per account id. Accounts missing from the map count as [`LinkInput::Own`].
-pub type LinkStates = HashMap<String, LinkInput>;
+pub type LinkStates = HashMap<AccountId, LinkInput>;
 
-fn link<'a>(links: &'a LinkStates, id: &str) -> &'a LinkInput {
+fn link<'a>(links: &'a LinkStates, id: &AccountId) -> &'a LinkInput {
     links.get(id).unwrap_or(&LinkInput::Own)
 }
 
@@ -53,37 +58,37 @@ pub enum MainWarning {
 pub enum ExistingSharing {
     None,
     /// Every sharing account resolves to this one.
-    One(String),
+    One(AccountId),
     /// Two or more mains (EX-04), most sharers first.
-    Split(Vec<String>),
+    Split(Vec<AccountId>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Proposal {
-    pub account_id: String,
+    pub account_id: AccountId,
     pub reason: ProposalReason,
     pub warning: Option<MainWarning>,
     /// With a warning: the account the user may prefer instead.
-    pub alternative: Option<String>,
+    pub alternative: Option<AccountId>,
     pub existing: ExistingSharing,
 }
 
 /// The account a sharing account finally resolves to: follows chains (EX-11) within the
 /// version, stopping at an account with its own settings. Loops give `None` (EX-12).
-fn resolve_target(version: &Version, links: &LinkStates, start: &str) -> Option<String> {
-    let mut current = start.to_string();
+fn resolve_target(version: &Version, links: &LinkStates, start: &AccountId) -> Option<AccountId> {
+    let mut current = start.clone();
     let mut seen = vec![current.clone()];
     loop {
         match link(links, &current) {
             LinkInput::SharesWith(next) => {
-                if seen.contains(next) || version.account(next).is_none() {
+                if seen.contains(next) || version.account(&next.0).is_none() {
                     return None;
                 }
                 seen.push(next.clone());
                 current = next.clone();
             }
             LinkInput::Own => {
-                let acc = version.account(&current)?;
+                let acc = version.account(&current.0)?;
                 return (!acc.folder_is_link).then_some(current);
             }
             _ => return None,
@@ -93,7 +98,7 @@ fn resolve_target(version: &Version, links: &LinkStates, start: &str) -> Option<
 
 /// The mains other accounts already share, most sharers first, then most recently played.
 pub fn existing_sharing(version: &Version, links: &LinkStates) -> ExistingSharing {
-    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+    let mut counts: BTreeMap<AccountId, usize> = BTreeMap::new();
     for acc in &version.accounts {
         if let LinkInput::SharesWith(_) = link(links, &acc.id)
             && let Some(target) = resolve_target(version, links, &acc.id)
@@ -101,10 +106,10 @@ pub fn existing_sharing(version: &Version, links: &LinkStates) -> ExistingSharin
             *counts.entry(target).or_default() += 1;
         }
     }
-    let mut mains: Vec<(String, usize)> = counts.into_iter().collect();
+    let mut mains: Vec<(AccountId, usize)> = counts.into_iter().collect();
     mains.sort_by(|(a, ca), (b, cb)| {
         cb.cmp(ca).then_with(|| {
-            let t = |id: &str| version.account(id).and_then(|x| x.last_played.time());
+            let t = |id: &AccountId| version.account(&id.0).and_then(|x| x.last_played.time());
             t(b).cmp(&t(a))
         })
     });
@@ -120,11 +125,11 @@ const LITTLE_FRACTION_PERCENT: u32 = 25;
 /// Below this many files in the largest account, nobody is "far less".
 const LITTLE_FLOOR: u32 = 4;
 
-fn largest_other<'a>(version: &'a Version, except: &str) -> Option<&'a Account> {
+fn largest_other<'a>(version: &'a Version, except: &AccountId) -> Option<&'a Account> {
     version
         .accounts
         .iter()
-        .filter(|a| a.id != except && a.addon_data.folder == SettingsFolder::Real)
+        .filter(|a| a.id != *except && a.addon_data.folder == SettingsFolder::Real)
         .max_by_key(|a| a.addon_data.files)
 }
 
@@ -167,11 +172,11 @@ pub fn addon_data_size(version: &Version, acc: &Account) -> AddonDataSize {
 pub fn check_main(
     version: &Version,
     links: &LinkStates,
-    picked: &str,
-) -> Option<(MainWarning, Option<String>)> {
-    let acc = version.account(picked)?;
+    picked: &AccountId,
+) -> Option<(MainWarning, Option<AccountId>)> {
+    let acc = version.account(&picked.0)?;
     match existing_sharing(version, links) {
-        ExistingSharing::One(main) if main != picked => {
+        ExistingSharing::One(main) if main != *picked => {
             return Some((MainWarning::OthersShareAnother, Some(main)));
         }
         _ => {}
@@ -204,7 +209,7 @@ pub fn propose_main(version: &Version, links: &LinkStates, now: Timestamp) -> Op
         ExistingSharing::Split(ids) => {
             let id = ids
                 .iter()
-                .max_by_key(|id| version.account(id).and_then(|a| a.last_played.time()))
+                .max_by_key(|id| version.account(&id.0).and_then(|a| a.last_played.time()))
                 .cloned()?;
             (id, ProposalReason::AlreadyShared)
         }
@@ -247,8 +252,8 @@ pub enum LoginGroup {
     Legacy,
 }
 
-pub fn login_groups(version: &Version, main: Option<&str>) -> HashMap<String, LoginGroup> {
-    let main_key = main.and_then(|m| version.account(m)).map(|a| &a.login);
+pub fn login_groups(version: &Version, main: Option<&AccountId>) -> HashMap<AccountId, LoginGroup> {
+    let main_key = main.and_then(|m| version.account(&m.0)).map(|a| &a.login);
     let mut numbers: Vec<&String> = version
         .accounts
         .iter()
@@ -317,22 +322,22 @@ impl Include {
 pub fn default_include(
     version: &Version,
     links: &LinkStates,
-    main: &str,
+    main: &AccountId,
     now: Timestamp,
-) -> HashMap<String, Include> {
+) -> HashMap<AccountId, Include> {
     let groups = login_groups(version, Some(main));
     version
         .accounts
         .iter()
         .map(|acc| {
-            let inc = if acc.id == main {
+            let inc = if acc.id == *main {
                 Include::YES
             } else if acc.folder_is_link {
                 Include::no(IncludeReason::SetUpByAnotherTool)
             } else {
                 match link(links, &acc.id) {
                     LinkInput::SharesWith(_)
-                        if resolve_target(version, links, &acc.id).as_deref() == Some(main) =>
+                        if resolve_target(version, links, &acc.id).as_ref() == Some(main) =>
                     {
                         Include::YES
                     }
