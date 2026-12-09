@@ -1,0 +1,166 @@
+@import 'tailwindcss';
+
+/* Design tokens. Dark only: the app sits beside the game, usually in a dim room. */
+@theme {
+  --font-sans: 'Segoe UI Variable Text', 'Segoe UI', system-ui, -apple-system, 'Helvetica Neue', sans-serif;
+  --font-display: 'Cinzel Variable', 'Cinzel', Georgia, serif;
+
+  --color-canvas: #0d131d;
+  --color-rail: #0a0f17;
+  --color-surface: #121a26;
+  --color-raised: #172131;
+  --color-hover: #1b2638;
+  --color-line: #212c3c;
+  --color-line-strong: #2e3a4e;
+  --color-ink: #e8ecf3;
+  --color-ink-2: #a6b1c3;
+  --color-ink-3: #8390a6;
+
+  --color-gold: #e3b45a;
+  --color-gold-hover: #efc472;
+  --color-gold-press: #d4a248;
+  --color-on-gold: #1b1305;
+
+  --color-ok: #4ec38a;
+  --color-ok-ink: #93e2bb;
+  --color-warn: #f0a13c;
+  --color-warn-ink: #f8c886;
+  --color-bad: #ef6a6a;
+  --color-bad-ink: #ffa3a3;
+  --color-focus: #7eaaff;
+
+  /* Test-version flags (DESIGN.md: PTR amber, BETA blue, ALPHA purple, TEST teal) */
+  --color-tag-ptr: #f0a43a;
+  --color-tag-beta: #5c9dff;
+  --color-tag-alpha: #b48cff;
+  --color-tag-test: #39c5ba;
+
+  --radius-card: 10px;
+  --text-2xs: 12px;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+  html {
+    color-scheme: dark;
+    background: var(--color-canvas);
+  }
+  body {
+    margin: 0;
+    font-family: var(--font-sans);
+    font-size: 14px;
+    line-height: 1.45;
+    color: var(--color-ink);
+    background: var(--color-canvas);
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+    caret-color: var(--color-gold);
+    font-variant-numeric: tabular-nums;
+  }
+  ::selection {
+    background: rgb(227 180 90 / 0.32);
+    color: var(--color-ink);
+  }
+  :focus-visible {
+    outline: 2px solid var(--color-focus);
+    outline-offset: 2px;
+  }
+  h1,
+  h2,
+  h3 {
+    text-wrap: balance;
+    margin: 0;
+  }
+  p {
+    margin: 0;
+    text-wrap: pretty;
+  }
+  button {
+    font: inherit;
+    color: inherit;
+  }
+  input {
+    font: inherit;
+  }
+
+  /* Scrollbars in the palette. */
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--color-line-strong) transparent;
+  }
+  *::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+  *::-webkit-scrollbar-thumb {
+    background: var(--color-line-strong);
+    border-radius: 999px;
+    border: 3px solid transparent;
+    background-clip: content-box;
+  }
+  *::-webkit-scrollbar-track {
+    background: transparent;
+  }
+}
+
+@layer utilities {
+  .spin {
+    animation: spin 0.9s linear infinite;
+  }
+  .fade-in {
+    animation: fade-in 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  }
+  .rise-in {
+    animation: rise-in 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  }
+  .bar-fill {
+    transition: width 420ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  .sheet-in {
+    animation: sheet-in 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  }
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes rise-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+@keyframes sheet-in {
+  from {
+    opacity: 0;
+    transform: translateX(16px);
+  }
+}
+
+dialog::backdrop {
+  background: rgb(4 7 12 / 0.6);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+  .spin {
+    animation: none !important;
+  }
+}

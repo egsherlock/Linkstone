@@ -193,3 +193,21 @@ None was rejected: no amendment conflicts with a decision above or with the word
   (FAILURE-MODES section 6, items 25-28).
 - **Linkstone's own app mark** (window and taskbar icon): not designed.
 - **Flag colours** for PTR, BETA, ALPHA, TEST (proposed: amber, blue, purple, teal).
+
+## 2026-12-09, later: the web UI exists
+
+- **The web UI was built against the mock backend** (all screens in `DESIGN.md`, 54 mock
+  scenarios, dark theme only so far). Type check, lint, 94 unit tests and the production
+  build pass. It has never talked to a real backend or a real install.
+- **To reconcile into `ARCHITECTURE.md` before the core is written:** the UI needed three
+  things the command surface did not have: `check_main` (the warning for a hand-picked
+  main), `dismiss_question` ("Not now" / "Leave it"), and `skipReadOnly` on `build_plan`.
+  Progress gained a `blockedByBattleNet` event and a `puttingBack` step; `ApplyResult`
+  gained `refused` and `notes`.
+- **Wording the UI had to invent** is marked "not in DESIGN.md" in `src/text/en.ts` (undo
+  confirmation, History line names, a few Settings hints and messages). The owner has not
+  reviewed it; move each into `DESIGN.md` once approved.
+- **Known shortfalls:** on Classic icons at 44 px and up the corner flag covers part of
+  the word "CLASSIC"; below 40 px the flag shows one letter and the chip carries the word;
+  no light theme; the production build still contains the mock backend; the no-WoW screen
+  is sparse.
