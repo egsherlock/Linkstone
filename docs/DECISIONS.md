@@ -11,7 +11,8 @@ fills in the detail. Everything here stands until the owner overturns it. Entrie
 - **Design agreed after an independent review** (`DESIGN.md`): one question per screen, at
   most one main button, safe defaults, plain words ("main", "other accounts", "share"),
   no technical terms on normal screens. Reason: the users are gamers, not technical, and
-  will not read a manual.
+  will not read a manual. *Superseded in part 2026-12-09 (later): the verb is "link", never
+  "share"; see "Docs brought into line", item 1.*
 - **Addon settings are shared by a folder link; keybinds, macros and HUD layout are
   copied.** Reason: the game rewrites each addon file whole, so only a folder link stays
   in step; the other files are per licence and are kept by the servers after a copy.
@@ -32,7 +33,7 @@ fills in the detail. Everything here stands until the owner overturns it. Entrie
   account must never be swept in. (Refined 2026-12-09.)
 - **No multiboxing features.** Reason: Blizzard's input-broadcasting policy.
 - **Blizzard's version icons, never a game icon as the app's own.** (Marker style revised
-  2026-12-09.)
+  2026-12-09; markers dropped altogether later that day, "Docs brought into line", item 1.)
 - **Progress counts accounts, never files.**
 - **History (one-line record):** a C# WPF app on .NET Framework 4.8 was chosen on this date
   and replaced by Tauri on 2026-12-09.
@@ -49,6 +50,8 @@ fills in the detail. Everything here stands until the owner overturns it. Entrie
 2. **Layout and command surface as `ARCHITECTURE.md`:** web UI at the repo root,
    `src-tauri` app crate, pure-Rust `linkstone-core` with no Tauri dependency, narrow
    commands only. Reason: the core is testable on its own and the UI can touch no file.
+   *Superseded in part: one core crate became four Rust crates plus the app ("Docs brought
+   into line", item 2).*
 3. **State lives in a `Linkstone` folder inside each game version's folder, beside `WTF`**
    (journal, lock, restore points). App data holds preferences only. Reason: same drive,
    so moves are instant renames; it survives the app being run by a different Windows user
@@ -66,16 +69,20 @@ fills in the detail. Everything here stands until the owner overturns it. Entrie
    must not be broken by the app's caution.
 7. **"Tell me after a game update" is in version 1**, opt-in, off by default, offered once
    on the finished screen and always in Settings. Reason: a broken link means the game
-   cannot save that account's addon settings at all.
+   cannot save that account's addon settings at all. *Still decided; not built yet
+   (`ARCHITECTURE.md` 6.8). Now worded "Tell me if a game update breaks a link".*
 8. **Test-version markers:** a small colour-coded corner flag in capitals ("PTR", "BETA",
    "ALPHA", "TEST") drawn by the app on the shared icon, and the same word as a chip
    beside the version's name wherever a name is shown. The icon file is never edited.
    Reason: the owner asked for an on-icon marker (and may still switch style). Trade-off:
    Blizzard's trademark guidelines forbid altering a logo beyond resizing, so before any
-   public release this is reviewed and may fall back to the chip only.
+   public release this is reviewed and may fall back to the chip only. *Superseded: no
+   flags, chips or letters on or around an icon ("Docs brought into line", item 1).*
 9. **Where icons appear:** the version list, each version's status card header, the setup
    and review headers, History lines. The app's own window and taskbar icon is Linkstone's
-   own mark (not designed yet), never a game icon.
+   own mark (not designed yet), never a game icon. *Updated: the mark is designed and
+   bundled (`src/assets/linkstone-mark.svg`, `src-tauri/icons/`); where icons appear is
+   now `docs/ux/FLOW.md` 3.3.*
 10. **macOS:** built for from day one behind the same platform interface, tested in CI,
     released later; Windows ships first. Labelled "Mac: preview, not tested with the game"
     until a Mac owner has run the `MAC.md` checklist and a link has survived one game
@@ -85,9 +92,12 @@ fills in the detail. Everything here stands until the owner overturns it. Entrie
 11. **Version icons are bundled, unaltered, under `src/assets/version-icons/`.** Reason:
     the content security policy allows no remote content, and the app must work offline.
 12. **The app identifier is not decided:** `<app-id>` everywhere until it is.
+    *Superseded: `io.github.egsherlock.linkstone`, provisional ("Docs brought into line",
+    item 10).*
 13. **Local build needs:** Microsoft C++ Build Tools (MSVC compiler and a Windows SDK) and
     rustup. Not installed on the owner's PC; the owner's permission is needed first. The
     web UI builds and runs in a browser against the mock backend without them.
+    *Superseded: installed ("Docs brought into line", item 11).*
 
 ### Earlier choices recorded in `ARCHITECTURE.md` (same date)
 
@@ -118,7 +128,8 @@ fills in the detail. Everything here stands until the owner overturns it. Entrie
 - **Moves use an exclusive rename**, not `std::fs::rename`, which replaces an existing
   file (FAILURE-MODES section 7), over `ARCHITECTURE.md`'s original crate table.
 - **Link removal goes through one handle with the tag and target checked** (I-7), not the
-  `junction` crate's `delete` or a plain `remove_dir`.
+  `junction` crate's `delete` or a plain `remove_dir`. *Extended: the `junction` crate is
+  not used at all ("Docs brought into line", item 3).*
 - **Do not rely on std's `is_symlink()` for junctions** (FAILURE-MODES section 7), over
   `ARCHITECTURE.md`'s "std reports junctions as symlinks".
 - **Journal states and recovery rules are FAILURE-MODES section 4's** intent/done records,
@@ -128,16 +139,19 @@ fills in the detail. Everything here stands until the owner overturns it. Entrie
 - **App data folder** is Tauri's `%LOCALAPPDATA%\<app-id>\` (and the macOS equivalent),
   not `%LOCALAPPDATA%\Linkstone\`.
 - **Fonts:** bundled Inter with the system UI font as fallback on both platforms, over
-  `MAC.md`'s "system fonts".
+  `MAC.md`'s "system fonts". *Superseded: as built, the system UI font, with bundled Cinzel
+  for the wordmark only ("Docs brought into line", item 12).*
 - **User-facing word "Battle.net login"**, not "Battle.net account", because "account"
   already means each licence in the app.
-- **Both Retail test realms show "PTR"**; their names tell them apart.
+- **Both Retail test realms show "PTR"**; their names tell them apart. *Superseded: no
+  flags; the names alone tell them apart.*
 - **The update notice checks at Windows sign-in** (a per-user start entry, check-only,
   no window), registered only while the setting is on (`ARCHITECTURE.md` 6.8).
 - **"Back up everything now" asks where to save**, through a save dialog opened by Rust;
   the path never passes through the UI.
 - **Retail alpha (`wowdev`, `_alpha_`)** added to the version table from instawow's list,
-  so the ALPHA flag has a version to apply to; its exe is unverified.
+  so the ALPHA flag has a version to apply to; its exe is unverified. *The flag is gone;
+  the row stays ("Retail alpha").*
 - **Example character names** in `DESIGN.md` replaced with invented ones.
 
 ### FAILURE-MODES amendments
@@ -172,6 +186,11 @@ None was rejected: no amendment conflicts with a decision above or with the word
 
 ## Open decisions for the owner
 
+*Superseded 2026-12-09 (later): the live list is `DESIGN.md` "For the owner to confirm".
+This list is kept as written. Since settled: the app identifier (provisional), installing
+Build Tools and rustup (done), Linkstone's own mark (designed), keeping the on-icon marker
+and flag colours (no marks are drawn now).*
+
 - **The app identifier** (`<app-id>`): must be chosen once before the first build and
   never changed (it names the WebView2 data folder and the macOS app support folder).
 - **Paying for Apple signing** (Developer ID and notarization, 99 USD a year): needed for
@@ -202,6 +221,8 @@ None was rejected: no amendment conflicts with a decision above or with the word
 - **To reconcile into `ARCHITECTURE.md` before the core is written:** the UI needed three
   things the command surface did not have: `check_main` (the warning for a hand-picked
   main), `dismiss_question` ("Not now" / "Leave it"), and `skipReadOnly` on `build_plan`.
+  *Done: `check_main` was later removed (the pick screen works its notes out from the
+  scan); the others are in `src/api/CONTRACT.md`.*
   Progress gained a `blockedByBattleNet` event and a `puttingBack` step; `ApplyResult`
   gained `refused` and `notes`.
 - **Wording the UI had to invent** is marked "not in DESIGN.md" in `src/text/en.ts` (undo
@@ -210,4 +231,70 @@ None was rejected: no amendment conflicts with a decision above or with the word
 - **Known shortfalls:** on Classic icons at 44 px and up the corner flag covers part of
   the word "CLASSIC"; below 40 px the flag shows one letter and the chip carries the word;
   no light theme; the production build still contains the mock backend; the no-WoW screen
-  is sparse.
+  is sparse. *Since then: the flags are gone and the production build drops the mock;
+  still no light theme.*
+
+## 2026-12-09, later still: built, reviewed, docs brought into line
+
+The interface was rebuilt after the owner's review, the Rust core, engine and app were
+built, the engine was reviewed twice, and the docs were brought into line with the code.
+Item 1 is the owner's direction; the rest record what was built and why. Where an
+older entry above disagrees, these win, and the older entry is marked.
+
+1. **Interface direction** (`docs/ux/DIRECTION.md`, the owner's words). The verb is
+   **link**, never "share": "Link now", "Linked", "Unlink all accounts". Statuses: Main,
+   Linked, Needs update, Needs fixing, Not linked, plus "New, not linked yet" and "Not
+   checked". **Nothing on or around a version icon**: no letters, flags, chips or badges;
+   the name beside it does the work. Buttons bottom right, "Back" to the left of the main
+   one. Classic named by its current expansion. A cleaner first open: the pick-your-main
+   list is the welcome. Each account shows its recent characters, with realms on
+   Retail-style versions and playstyles on Forever. Supersedes decision 8 and the marker
+   lines above.
+2. **Five crates, not one core crate.** `linkstone-core` (platform layer, classification,
+   journal, restore points), `linkstone-testkit` (fake installs, the temp-folder fence,
+   crash and fault injection), `linkstone-engine` (plan, run, recover, history),
+   `linkstone-scan` (detection, status, proposals, preferences, report; reads the journal
+   through the engine's record names) and `src-tauri` (the app, `linkstone.exe`). Reason:
+   detection and the engine can be tested and reviewed on their own, and the app stays
+   thin.
+3. **Links are made by the project's own code over `windows-sys`**, not the `junction`
+   crate. Reason: `junction::create` passes the target through `GetFullPathNameW`, which
+   trims trailing dots and spaces from names, so a link could point at a different folder
+   (FAILURE-MODES I-10, FS-09).
+4. **The default build is look-only.** The Cargo feature `changes` is off by default;
+   without it every write to a game folder is refused in code (`src-tauri/src/guard.rs`),
+   and the engine is wired in only with it on. Reason: the app could be run on real PCs
+   before the engine had ever touched a real install. No `changes` build has been run
+   against a real install.
+5. **The main of record is read from the install's own journal**, not from preferences,
+   and the main's folder is pinned by identity for the whole run (first engine review H-1,
+   H-2). Reason: a stale main in preferences could silently swap everyone's settings, and a
+   main folder swapped mid-run could link accounts outside the game.
+6. **Restore points never hold links** (second engine review N-1). Links found inside a
+   settings folder are recorded in `links.json`, taken out before the folder is backed up,
+   and re-created exactly on undo. Reason: a restore point is the one thing a user may
+   delete by hand, and deleting a folder that holds a junction with a tool that follows it
+   deletes the target's files.
+7. **A question before making a different account the main than existing links lead to**,
+   when no journal names a main (second review N-2).
+8. **A refused change is diagnosed into three causes:** a file open (with the program
+   named), the folder itself held, or no permission (FAILURE-MODES A-10; first review
+   departure 10).
+9. **Character facts** (`docs/CHARACTERS.md`): last played is the newest of the files the
+   game writes at every logout of that character, never `AddOns.txt`; Forever's numeric
+   folder is a server number, and its playstyle comes from codes in the character list file
+   (medium confidence); class and level are not available without reading addon data, so
+   they are not shown.
+10. **App identifier: `io.github.egsherlock.linkstone`**, provisional until the owner
+    confirms it. Supersedes decision 12.
+11. **The toolchain is installed** on the owner's PC: Rust stable MSVC, Visual Studio Build
+    Tools, and the Linux and macOS targets for type-checking only. Supersedes decision 13.
+12. **Fonts:** the system UI font, with Cinzel bundled for the wordmark only. Supersedes
+    the Inter reconciliation above.
+13. **Copies never replace a file:** the old file is moved into the restore point and the
+    verified temp moved into place (first review departure 2). **A change of main is not
+    undone directly:** the user changes the main back, and bring back of an operation
+    older than a main change is refused (departure 6).
+14. **The lint bans apply to the whole workspace**, not only the core and the test kit:
+    `clippy.toml` with `[lints] workspace = true` in every crate (`ARCHITECTURE.md` 6.5).
+15. **The owner's open items are one list** in `DESIGN.md` "For the owner to confirm".

@@ -1,31 +1,42 @@
 # Linkstone
 
-A small desktop program that makes every World of Warcraft licence on one Battle.net
-account share the main licence's setup: addon settings shared, keybinds, macros and HUD
-layout copied, everything backed up and undoable. Built for the owner and for friends who
-are gamers but not technical, so every screen has to be obvious and every default safe.
-Windows ships first; macOS is built for from day one and released later as a preview.
+A small desktop program that links every World of Warcraft licence on one Battle.net
+account to the main licence: the others use the main's addon settings through a directory
+link, and get copies of its keybinds, macros and HUD layout; everything replaced is backed
+up and can be undone. Built for the owner and for friends who are gamers but not
+technical, so every screen has to be obvious and every default safe. Windows ships first;
+macOS is built for from day one and released later as a preview.
 
 Stack: Tauri 2 (pinned to the current 2.x minor), Rust stable (MSVC toolchain on Windows),
 web UI in React 19 + TypeScript + Vite + Tailwind 4.
 
-**Status (2026-12-09): design agreed; the web UI is being built against a mock backend in
-the browser; no Rust yet.** The Rust toolchain is not installed on the owner's PC (see
-Build).
+**Status (2026-12-09): built, not released.** Detection, the interface and the app are
+built; the default build is look-only (it reads game folders and refuses every write in
+code). The engine that changes files is built, tested on fake installs and reviewed twice,
+and is wired into the app only with the Cargo feature `changes`. No build with `changes`
+on has been run against a real install. What is not built or not verified is listed in
+`docs/ARCHITECTURE.md` section 11.
 
 ## Docs: where and when to read
 
 | File | Read before |
 |---|---|
-| `docs/DESIGN.md` | Changing anything a user sees: screens, states, wording, messages, icons |
-| `docs/ARCHITECTURE.md` | Any code: layout, crates, commands, security, tests, CI, build plan |
-| `docs/RESEARCH.md` | Anything that touches game files: detection, the link algorithm, copy rules, change main, undo, journal |
+| `docs/DESIGN.md` | Changing anything a user sees: what each screen is for, statuses, defaults, checks, messages, icons |
+| `docs/ux/DIRECTION.md` | Any interface work. The ruling over `FLOW.md` (the base spec), `CLARITY.md` (fixes on top) and `MOTION.md` (motion) |
+| `src/text/en.ts` | Any wording. Every word on screen lives here |
+| `src/api/CONTRACT.md` | Changing a command or a type that crosses between the interface and Rust |
+| `docs/ARCHITECTURE.md` | Any code: crates, platform layer, journal, engine, the app, tests, CI, release |
 | `docs/FAILURE-MODES.md` | Any engine code or engine test. The authority for every failure case, the journal and recovery state machine, and the test list. Do not copy its cases elsewhere; cite them by ID (EX-05, I-7) |
+| `docs/REVIEW-ENGINE.md`, `docs/REVIEW-ENGINE-2.md` | Engine work. Findings are cited by ID (H-1, N-1) in code comments |
+| `docs/RESEARCH.md` | Anything that touches game files: detection, the link procedure, copy rules, change main, undo |
+| `docs/CHARACTERS.md` | Characters, realms, playstyles, last played, licence names |
 | `docs/MAC.md` | Anything macOS |
-| `docs/DECISIONS.md` | Questioning a decision, or when docs seem to disagree. Lists what the owner still has to decide |
+| `docs/DECISIONS.md` | Questioning a decision, or when docs seem to disagree |
 
-If two docs disagree, `DECISIONS.md` wins, then `FAILURE-MODES.md` for engine behaviour
-and `DESIGN.md` for what users see. Fix the doc that is wrong; don't guess.
+If two docs disagree: the code as committed shows what is built; `DECISIONS.md` (newest
+entry first) wins on what was decided; then `FAILURE-MODES.md` and the two reviews (the
+second over the first) for engine behaviour, and `docs/ux/DIRECTION.md` then
+`DESIGN.md` for what users see. Fix the doc that is wrong; don't guess.
 
 The owner's separate WoW Toolkit project holds the original research and install notes
 (`docs/account-link-tool.md` there).
@@ -33,28 +44,46 @@ The owner's separate WoW Toolkit project holds the original research and install
 ## Hard rules
 
 - **Never touch a real WoW install while developing or testing.** All engine tests run
-  against fake install trees built by `linkstone-testkit` in a temp folder. Builder agents
-  never read or write a real game folder. Anything that could write to one needs the
-  owner's say for that specific run. The one read-only exception: the overseeing session
-  may run `cargo run -p linkstone-scan --example scan_summary`, which only reads and
-  prints counts with no names, numbers or paths, to check detection against reality.
-- **No shell strings, ever.** Links are created and removed through the OS API behind the
-  core's platform interface (on Windows `DeviceIoControl` with `FSCTL_SET_REPARSE_POINT`,
-  and removal through the link's own handle). Moves, copies and writes go through the
-  core's `Fs` wrapper. Nothing builds a command line.
-- **The core crate never deletes recursively and never launches other programs.** Enforced
-  by lint: `clippy.toml` bans `std::fs::remove_dir_all` and `std::process::Command` in
-  `linkstone-core` and `linkstone-testkit`, CI fails on any use, and no `#[allow]` is
-  accepted for them.
+  against fake install trees built by `linkstone-testkit` in a temp folder; the test kit
+  panics before it builds or changes anything outside its temp folder. Builder agents
+  never read or write a real game folder. Anything that could write to one, including any
+  build with the `changes` feature pointed at a real install, needs the owner's say for
+  that specific run. The one read-only exception: the overseeing session may run
+  `cargo run -p linkstone-scan --example scan_summary`, which only reads and prints counts
+  with no names, numbers or paths, to check detection against reality. The `rehearsal`
+  example is not covered by that exception: without `--fake` it reads the real install
+  and copies its settings into a temp folder, so it needs the owner's word for each run.
+  `rehearsal --fake` uses a built-in fake and is fine.
+- **No shell strings, ever.** Links are created and removed through the OS API by the
+  project's own code in `crates/linkstone-core/src/platform/` (on Windows
+  `DeviceIoControl` with `FSCTL_SET_REPARSE_POINT` over `windows-sys`, and removal through
+  the link's own handle; not the `junction` crate, which trims trailing dots and spaces
+  from names). Moves, copies and writes go through the core's `Fs` wrapper. Nothing
+  builds a command line. Opening a folder in File Explorer goes through the opener
+  plugin's Rust API with the path as one argument.
+- **No recursive delete and no launching programs from Rust, anywhere.** Enforced by
+  lint: `clippy.toml` applies to every crate in the workspace (each has
+  `[lints] workspace = true`). `std::fs::remove_dir_all`, `std::process::Command::new`
+  and the type `std::process::Command` are banned with no `#[allow]` accepted, and a CI
+  step fails the build if `remove_dir_all` or `process::Command` appears anywhere under
+  `crates/` or `src-tauri/src/`. `std::fs::rename`, `std::fs::copy`,
+  `std::fs::remove_file` and `std::fs::remove_dir` are banned too, and allowed only inside
+  `linkstone_core::platform`, each use with an `#[allow]` and a reason (today: four in
+  `platform/unix.rs`; the Windows side calls Win32 directly), plus the test file
+  `crates/linkstone-core/tests/std_behaviour.rs`, which calls `rename` and `copy` only to
+  pin what the standard library does.
 - **Never recursive-delete.** The only things the program removes are a link it has just
   verified is a link (FAILURE-MODES I-7), and its own temp files and empty temp folders
   whose name and file ID the journal says it created (I-11). Old content is moved into a
   restore point, never deleted. The program never deletes a restore point on its own.
+- **Restore points never hold links.** A link found inside a settings folder is recorded,
+  taken out before the folder goes into the restore point, and re-created exactly when it
+  comes back (second engine review, N-1).
 - **Never merge two accounts' settings.** One side wins, the other is kept as a backup.
 - **Nothing changes while that version of the game is running.** No override.
 - **Quote every path.** Folders here and on users' PCs contain spaces and `#`. Build
-  output stays inside the repo (`target/`, `dist/`, `node_modules/`); scripts and configs
-  use relative paths only.
+  output stays inside the repo (`target/`, `dist/`, `node_modules/`, `.dev/`); scripts and
+  configs use relative paths only.
 - **Builder agents never commit.** The overseeing session reviews their work and commits
   it locally. **Never push, tag, release or change the repo's visibility without the
   owner's word.**
@@ -63,13 +92,14 @@ The owner's separate WoW Toolkit project holds the original research and install
 - **Changelog is for players:** plain English, the effect first, no file or function names,
   in the same commit as the change.
 - **Wording:** sentence case, plain words, verb-first buttons, "main" and "other accounts".
-  No "junction", "symlink", "SavedVariables" or "WTF" on any normal screen. All UI text
-  lives in `src/text/en.ts`. Never reword a short label the owner has approved without
-  asking.
-- **Blizzard's icon files are bundled unaltered** (`src/assets/version-icons/`). Test
-  versions get a corner flag ("PTR", "BETA", "ALPHA", "TEST") drawn by the app on top of
-  the icon and the same word as a chip beside the name; the file itself is never edited
-  (DESIGN "Version icons"). Never use a game icon as the app's own icon.
+  The verb is **link** ("Link now", "Linked", "Unlink"); never "share". No "junction",
+  "symlink", "SavedVariables" or "WTF" on any normal screen (a test enforces the banned
+  words). All UI text lives in `src/text/en.ts`. Never reword a short label the owner has
+  approved without asking; new wording he has not reviewed is marked so in `en.ts`.
+- **Blizzard's icon files are bundled unaltered** (`src/assets/version-icons/`). Nothing
+  is drawn on or around a version icon: no letters, flags, chips or badges. The name
+  beside it says which version it is (`docs/ux/DIRECTION.md`). Never use a game icon as
+  the app's own icon.
 - **No multiboxing features:** nothing that launches several clients at once, tiles
   windows or sends input.
 - Installing Build Tools, rustup or anything else system-wide needs the owner's
@@ -79,54 +109,64 @@ The owner's separate WoW Toolkit project holds the original research and install
 
 ## Build and test
 
-Needs Node 22 LTS for everything. For Rust and the app: Microsoft C++ Build Tools (MSVC
-x64/x86 tools and a Windows SDK) and rustup with the stable MSVC toolchain
-(`ARCHITECTURE.md` section 2). **These are not installed on the owner's PC yet; ask before
-installing.** The web UI builds and runs in a browser against the mock backend without
-them.
+Installed on the owner's PC (2026-12-09): Node 22, Rust stable with the MSVC toolchain,
+Visual Studio Build Tools with a Windows SDK, and the Linux and macOS Rust targets, which
+are there for type-checking only (nothing for those platforms is built or run locally).
 
-Web UI (Node only; script names as in `package.json`):
+Web UI (script names as in `package.json`):
 
 ```
 npm ci                 install, from the lockfile
-npm run dev            the UI in a browser against MockBackend (?scenario=firstRun, ...)
-npm run build          type-check (tsc -b) and build the web UI into dist/
+npm run dev            the UI in a browser against MockBackend (a dev-only scenario switcher)
+npm run typecheck
 npm run lint
 npm run test           Vitest against MockBackend scenarios
+npm run build          type-check and build the web UI into dist/ (the mock is left out)
+npm run shots          node scripts/screenshots.mjs: every screen, from the running dev server
 ```
 
-Rust and the app (needs the toolchain):
+Rust and the app:
 
 ```
-cargo fmt --check
+cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
-cargo test -p linkstone-core -p linkstone-testkit     fake install trees only
-npx tauri dev                                         the real app window
-npx tauri build --no-bundle                           portable exe in target/release/
+cargo test --workspace                                  fake install trees only
+LINKSTONE_EXHAUSTIVE=1 cargo test -p linkstone-engine   every crash point (slow)
+cargo test -p linkstone-app --features changes          end-to-end through the commands
+LINKSTONE_WRITE_BINDINGS=1 cargo test -p linkstone-app bindings   regenerate src/bindings
+npm run app:dev                                         the real app window (look-only)
+npm run app:build                                       portable exe in target/release/ (look-only)
 cargo deny check
 ```
 
-Release builds are made only in CI, as drafts; the owner publishes.
+Release builds are made only in CI, as drafts; the owner publishes. The release workflow
+is not written yet.
 
 ## Layout
 
 ```
 package.json  index.html  vite.config.ts  tsconfig*.json  eslint.config.js
 src/                      web UI (React)
-  api/                    Backend interface, TauriBackend, MockBackend
+  api/                    Backend interface, TauriBackend, MockBackend, CONTRACT.md
   bindings/               TypeScript types generated by ts-rs, committed
-  screens/ components/ state/ text/
-  assets/version-icons/   Blizzard's version icons, unaltered
-Cargo.toml                Cargo workspace (src-tauri, crates/*)
+  screens/ components/ state/ logic/ ui/ text/ dev/ (dev-only) test/
+  assets/                 Linkstone's mark; version-icons/ (Blizzard's, unaltered)
+scripts/screenshots.mjs   screen captures from the dev server
+Cargo.toml                Cargo workspace (src-tauri, crates/*), shared versions and lints
 rust-toolchain.toml  clippy.toml  deny.toml
-crates/linkstone-core/    pure Rust, no Tauri: detection, checks, planner, executor,
-                          journal, recovery, bring back, settings, report
-crates/linkstone-testkit/ fake installs, product.db writer, fault injection
-src-tauri/                thin app crate: commands, state, plugins, WebView2 check
-  capabilities/  tauri.conf.json  build.rs  icons/ (Linkstone's own mark)
-.github/workflows/        test.yml, release.yml
-docs/                     design, architecture, research, failure modes, Mac, decisions
+crates/linkstone-core/    platform layer (links, the Fs wrapper), classification of what
+                          is at a path, journal, restore points; pure Rust, no Tauri
+crates/linkstone-testkit/ fake installs, the temp-folder fence, crash and fault injection
+crates/linkstone-engine/  plan, run, recover, history
+crates/linkstone-scan/    installs, accounts, characters, link state, status, proposals,
+                          preferences, the report; examples/ scan_summary and rehearsal
+src-tauri/                the app (exe linkstone.exe): commands, state, the look-only
+                          guard, WebView2 check; capabilities/ tauri.conf.json icons/
+.github/workflows/        test.yml
+docs/                     design, ux/, architecture, research, characters, failure modes,
+                          engine reviews, Mac, decisions
 ```
 
-The app identifier is the placeholder `<app-id>` until the owner chooses it; it must be
-chosen once before the first build and never changed.
+The app identifier is `io.github.egsherlock.linkstone` (provisional: the owner has not
+confirmed it). Once a build has been given to anyone it must never change: it names the
+WebView2 data folder and the app data folder.

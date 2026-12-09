@@ -6,6 +6,16 @@ interface and tested in CI, but released later; Windows ships first. Mac builds 
 labelled "Mac: preview, not tested with the game" until a Mac owner has run the checklist
 in section 8 and a link has survived one game patch. A Mac release needs Developer ID
 signing and notarization, which the owner has not decided to pay for.
+**Build state (2026-12-09, later).** The Unix half of the platform layer is built
+(`crates/linkstone-core/src/platform/unix.rs`): relative symlinks built beside P and
+renamed into place, exclusive renames (`renamex_np` with `RENAME_EXCL` on macOS), identity
+by `(st_dev, st_ino)`, `statfs` for the file system. The workspace type-checks for macOS,
+and CI runs `cargo check` plus the core, test kit and detection tests on a macOS runner
+weekly, on tags and by hand (the engine tests are Windows-only). No Mac app has been built
+or run, nothing has run on a real Mac, and the game's behaviour through a symlink is still
+the deciding unknown. Notes marked **As built** below say where the code settles or departs
+from this file.
+
 Every claim is tagged **SOURCE** (URL given), **INFERENCE** (reasoned from sources) or
 **UNVERIFIED** (claimed somewhere, not confirmed). Code references were read at WowUp
 `master` (Dec 2026) and instawow (Nov 2026). Placeholders: `<user>`, `<account>`, `<main>`.
@@ -209,7 +219,10 @@ Every claim is tagged **SOURCE** (URL given), **INFERENCE** (reasoned from sourc
   https://pubs.opengroup.org/onlinepubs/9799919799/functions/unlink.html .
   So on macOS a directory symlink is removed with `remove_file`, not `remove_dir`
   (**INFERENCE** from both; the opposite of Windows, where a directory link needs
-  `RemoveDirectoryW`). Prove it in CI.
+  `RemoveDirectoryW`). Prove it in CI. **As built:** removal is `remove_file` after
+  `symlink_metadata` and `read_link` checks, in the platform layer only; the Unix platform
+  tests (`crates/linkstone-core/tests/unix_platform.rs`) run on Linux in CI on every push
+  and on macOS weekly.
 - Safe removal recipe: `symlink_metadata` → must be a symlink → `read_link` equals the
   journalled target → `remove_file`. Never `remove_dir_all` on a path that may be a link;
   although since Rust 1.58.1 it "will simply remove the symbolic link itself" (fix for
@@ -218,6 +231,9 @@ Every claim is tagged **SOURCE** (URL given), **INFERENCE** (reasoned from sourc
   https://blog.rust-lang.org/2022/01/20/cve-2022-21658/
 - `canonicalize` (realpath) follows links: use it only for the target, never to identify
   the link. **SOURCE** https://doc.rust-lang.org/std/fs/fn.canonicalize.html
+- **As built:** moves never replace: `renamex_np` with `RENAME_EXCL` on macOS (`renameat2`
+  with no-replace on Linux), so a name clash fails. Creating a link at T uses `symlink(2)`,
+  which fails if T exists (A-04).
 - `rename` across volumes fails with `EXDEV`; renaming a symlink renames the link.
   **SOURCE** https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man2/rename.2.html
 
@@ -375,17 +391,20 @@ practical route. Every update repeats it, and any privacy grant is asked for aga
 - WKWebView: devtools only in debug builds unless the `devtools` feature is on; avoid
   `alert`/`confirm`/`prompt` and use in-page dialogs or the Dialog plugin. **SOURCE**
   https://v2.tauri.app/develop/debug/ ; `prompt` behaviour **UNVERIFIED**. No
-  WebView2-only CSS. Fonts: the bundled Inter of `ARCHITECTURE.md` section 9, with the
-  system UI font (`-apple-system`) as fallback. **INFERENCE**.
+  WebView2-only CSS. Fonts (**corrected**, as built): the system UI font (`-apple-system`
+  on Mac), with Cinzel bundled for the wordmark only (`ARCHITECTURE.md` section 9); no
+  bundled Inter.
 - App data: `appDataDir`, `appLocalDataDir` and `appConfigDir` are all
   `~/Library/Application Support/<identifier>`; logs `~/Library/Logs/<identifier>`; cache
   `~/Library/Caches/<identifier>`. **SOURCE**
   https://v2.tauri.app/reference/javascript/api/namespacepath/ .
   App data holds preferences only; the journal, lock and restore points live in
   `<version folder>/Linkstone/` on both platforms (decided 2026-12-09, `DECISIONS.md`).
-  The identifier is still the placeholder `<app-id>`: pick it once (reverse-domain,
-  letters, digits, hyphens, periods); changing it later orphans preferences and privacy
-  grants. **INFERENCE**.
+  The identifier is now `io.github.egsherlock.linkstone` (provisional; the owner has not
+  confirmed it), so the folders are `~/Library/Application Support/io.github.egsherlock.linkstone`
+  and so on. Changing it later orphans preferences and privacy grants. **INFERENCE**.
+- **As built:** `tauri.conf.json` has no macOS bundle settings yet (no
+  `minimumSystemVersion`, no signing identity); the bundle is switched off.
 - A non-sandboxed app that lists processes and writes under `/Applications` needs no
   entitlements or Info.plist usage strings. **INFERENCE**. `macOSPrivateApi` is not needed
   (and is a no-op from Tauri 2.12.1). **SOURCE** https://v2.tauri.app/reference/config/
@@ -461,8 +480,8 @@ Give them a signed build (or ad-hoc plus the `xattr` line), and ask for screensh
 3. `ls -la "/Applications/World of Warcraft/.build.info" "/Applications/World of Warcraft/_retail_/.flavor.info"`.
 4. `ls -la "/Users/Shared/Battle.net/Agent/"` (is `product.db` there).
 5. Does Linkstone find the install and name the right versions? Screenshot.
-6. **The key test** (needs two WoW licences; otherwise use the manual check below): share
-   with one other account. Log into a character on that account, change any addon
+6. **The key test** (needs two WoW licences; otherwise use the manual check below): link
+   one other account. Log into a character on that account, change any addon
    setting, `/reload`, log out. Check the main account's
    `WTF/Account/<main>/SavedVariables/<Addon>.lua` changed time
    (`ls -la` before and after), and that `ls -la` on the other account shows
@@ -485,6 +504,9 @@ Give them a signed build (or ad-hoc plus the `xattr` line), and ask for screensh
   operation stops and rolls back; it is never retried as copy-then-delete
   (FAILURE-MODES MC-07, FS-05).
 - **Allowed filesystems:** read `statfs().f_fstypename`; allow only `apfs` and `hfs`.
+  **As built:** a refuse list instead: `msdos`, `exfat`, `vfat` and `fat32` are refused as
+  not supporting links, and any mount without `MNT_LOCAL` as remote; anything else is
+  allowed. Whether to switch to the allow list is an open question.
   exFAT/FAT (`exfat`, `msdos`) store symlinks as small Minshall-French placeholder files
   that other systems see as plain files; SMB (`smbfs`) is unreliable. **SOURCE**
   https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man2/statfs.2.html ,
@@ -500,12 +522,15 @@ Give them a signed build (or ad-hoc plus the `xattr` line), and ask for screensh
   `~/Desktop`, `~/Documents` or `~/Library/Mobile Documents`, and under any
   `~/Library/CloudStorage/` (Dropbox, OneDrive, Google Drive; Dropbox no longer follows
   symlinks on Mac, https://www.dropboxforum.com/discussions/101001014/how-can-i-keep-my-symlinks-in-the-dropbox-folder-on-my-mac-os/372339 ).
-  **INFERENCE**.
+  **INFERENCE**. **As built:** `~/Library/Mobile Documents`, `~/Library/CloudStorage`, a
+  Dropbox folder named in its `info.json` and Google Drive's default folders are treated
+  as cloud folders; `~/Desktop` and `~/Documents` (iCloud Desktop & Documents) are not
+  checked yet.
 - **Time Machine** stores the link, not what it points to (**INFERENCE**; a 2012 report,
   https://regex.info/blog/2012-11-20/2144 , no Apple doc). The main's real folder is backed
   up once, which is what we want. `/Applications` is backed up by default **UNVERIFIED**.
 - **Trash:** moving a symlink to the Trash moves only the link. **SOURCE** (community)
-  https://discussions.apple.com/thread/3454342 . A user who trashes a shared account's
+  https://discussions.apple.com/thread/3454342 . A user who trashes a linked account's
   `SavedVariables` in Finder loses only the link; the repair check restores it. Linkstone
   itself never uses the Trash for links; for user-deleted restore points, moving to the
   Trash is the gentle default. **INFERENCE**.
@@ -513,12 +538,18 @@ Give them a signed build (or ad-hoc plus the `xattr` line), and ask for screensh
   random and read-only. Store nothing beside the app. **INFERENCE**.
 - **Wording:** the Mac UI should say "Mac" and "folder", not "PC" and "drive"
   ("Couldn't find World of Warcraft on this Mac."). **INFERENCE**.
+- **The `Linkstone` folder moved mid-run:** on Windows the held lock file stops it being
+  renamed; on macOS a held `flock` does not (first engine review L-8). **As built:** the
+  engine checks the `Linkstone` folder's identity before every restore point move, on both
+  platforms.
 - **Multiple macOS users:** `/Users/Shared/Battle.net` is shared, but each macOS user
   plays as themselves; a folder created by another macOS user may be unwritable
   (`EACCES`). **INFERENCE**.
 
 ## Open
 
+- Allow-list (`apfs`, `hfs`) or the built refuse-list for Mac file systems; whether to
+  refuse iCloud Desktop & Documents folders.
 - The Mac client saving SavedVariables through a symlinked folder (checklist step 6).
 - Whether Mac patches or Scan and Repair remove the link.
 - Owner and mode of a Battle.net install, `.build.info`/`.flavor.info` on Mac.

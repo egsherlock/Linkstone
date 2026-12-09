@@ -17,13 +17,23 @@ P/Invoke only as a convenient harness for the raw Win32 calls; section 7 lists w
 be re-checked from Rust. Every amendment in section 5 was accepted; `DECISIONS.md` lists
 each one and where it was folded in.
 
+**Build note (2026-12-09, later).** The core, engine and app now exist (`ARCHITECTURE.md`)
+and were reviewed against this file twice (`REVIEW-ENGINE.md`, then `REVIEW-ENGINE-2.md`,
+which wins where they differ). This file stays the authority for the cases; notes marked
+**As built** say where the code departs from or settles what is written here. No build
+that changes files has been run against a real install. The messages quoted in section 3
+are the wording of the morning of 2026-12-09 and say "share"; the words on screen now use
+"link" throughout (`DESIGN.md` "Messages", `src/text/en.ts`), and those win.
+
 **Placeholders.** `<root>` the World of Warcraft install root, `<version>` a version folder
 such as `_retail_`, `<account>` a folder under `<version>\WTF\Account\`, **P** the settings
 folder being changed (`<version>\WTF\Account\<account>\SavedVariables`), **M** the main
 account's settings folder, **R** a restore point folder, **T** a temporary name beside P.
 "Link" in this file means an NTFS junction unless it says directory symbolic link. User
-messages never say link, junction, symlink, SavedVariables or WTF; accounts are named the
-way the Home screen names them (shown here as "WoW2").
+messages never say junction, symlink, SavedVariables or WTF (when this was written they
+did not say "link" either; since the interface direction of 2026-12-09, "link" is the one
+verb on screen); accounts are named the way the Home screen names them (shown here as
+"WoW2").
 
 ## Contents
 
@@ -45,7 +55,8 @@ way the Home screen names them (shown here as "WoW2").
 Every case below assumes these. A build that breaks one of them fails review.
 
 - **I-1 Identity by handle, never by string.** Two paths are "the same folder" only if
-  opening both (following links) gives the same volume serial and 64-bit file ID. String
+  opening both (following links) gives the same volume serial and file ID (as built: the
+  128-bit `FILE_ID_INFO`, so ReFS works too). String
   comparison fails on 8.3 names, case, trailing backslashes, volume-ID targets and `subst`
   drives (TESTED E5, E11, E14).
 - **I-2 Every component is real.** Before acting on P, walk `<version>`, `WTF`, `Account`,
@@ -137,6 +148,11 @@ Each case: **Situation**, **Detect**, **Do**, **Message** (what the user sees), 
 - Do: propose A (DESIGN already does). If the user insists on B, run the main change (MC-01).
 - Message: "Your accounts already share WoW1's addon settings. Keep WoW1 as your main?"
   Buttons: "Keep WoW1", "Use WoW3 instead".
+- **As built:** the pick list preselects A and shows a note under it when B is picked
+  ("Your accounts are already linked to WoW1. Picking WoW3 makes it the main instead.
+  ..."). With no journal naming a main, the engine also asks before a plan makes B the main
+  (second review N-2). The main of record, once a journal names one, comes from the
+  journal (first review H-1).
 - Recover: n/a. Auto-test: yes.
 
 **EX-04 Split setup: some accounts shared with A, some with B.**
@@ -490,7 +506,8 @@ matches (I-1).
 
 **LK-04 Battle.net is installing, updating or repairing that version.** Detection
 UNVERIFIED (DESIGN "Open"). Until it is reliable: do not block on it, and always run the
-post-change check, which catches an update that removed links mid-way.
+post-change check, which catches an update that removed links mid-way. **As built:** no
+detection; the app never waits on Battle.net (`battleNetBusy` is always false).
 
 **LK-05 Addon managers and companions (CurseForge, WowUp, Wago, WeakAuras Companion, TSM
 app, Raider.IO client), backup tools, search indexer, antivirus reading files.**
@@ -526,7 +543,7 @@ reads the flag on NTFS.
 
 **FS-02 ReFS (including Dev Drive).** Reports the reparse flag; whether junctions behave
 identically is UNVERIFIED. Allow only after a self-test: create a junction inside the
-per-install Linkstone folder, verify, remove it.
+per-install Linkstone folder, verify, remove it. **As built:** no self-test exists yet.
 
 **FS-03 Network drive or UNC path.** `GetDriveTypeW` = remote, or the final path starts
 `\\?\UNC\`. Refuse.
@@ -606,7 +623,8 @@ means its action never started. Ignore it and continue reconciling from the file
 
 **CR-03 Bad line that is not the last, or a bad checksum.** Read-only safe mode: show status,
 change nothing, offer Copy report and "Check my files", which reconciles from restore point
-manifests and the links on disk.
+manifests and the links on disk. **As built:** look-only with "Copy report"; "Check my
+files" is not built.
 Message: "Linkstone's history file is damaged. Your settings are fine. Nothing will change
 until this is sorted out." Button "Copy report".
 
@@ -630,13 +648,17 @@ version; newer apps read older formats; an older app finding a newer format goes
 
 **CR-08 Shutdown or log-off during a change.** Hold `ShutdownBlockReasonCreate` while an
 account's step is running (steps are short) and refuse new steps once a shutdown is
-announced.
+announced. **As built:** not done; a shutdown mid-step is left to start-up recovery.
 
 ### The copy step (CP)
 
 Per file: hash the main's file; if the target exists, copy it into the restore point and
 verify; write the new content to `<name>.linkstone-<opId>.tmp` beside the target, flush,
 re-read and verify the hash; rename over the target with replace and write-through.
+
+**As built** (first review departures 2 and 3): the old target is *moved* into the restore
+point and the verified temp is *moved* into place, so nothing is ever replaced (`replace_file`
+is not used by the engine); an account's copies roll back together unless all finished.
 
 **CP-01 Main's file missing.** Skip; keep the target. Message (finished screen, one line):
 "Your main has no saved macros yet, so other accounts' macros were left as they are."
@@ -649,7 +671,9 @@ acting: "WoW3's keybinds were changed more recently than your main's. They'll be
 and kept in the backup."
 
 **CP-04 Partial copy.** Impossible at the target by construction (temp then rename). A crash
-leaves only a temp file, cleaned by recovery (I-11).
+leaves only a temp file, cleaned by recovery (I-11). **As built:** a temp file whose content
+matches neither side (a power cut inside the write) is moved into the restore point as an
+"unfinished copy", never deleted (first review M-2).
 
 **CP-05 Verify.** Hash of temp equals the main's hash taken at the start, and the main's
 file is unchanged at the end (size, time, hash). Otherwise discard the temp and report.
@@ -750,7 +774,11 @@ listed in Copy report.
 
 **MA-05 "Last played" fooled by Linkstone's own copies.** Copied files carry the copy time.
 Last played comes from files only the game writes (`cache.md5`, character folders), never
-from files Linkstone wrote.
+from files Linkstone wrote. **Corrected 2026-12-09** (`CHARACTERS.md` section 2): last
+played is the newest of the files the game writes at every logout of that character
+(`layout-local.txt`, `cache.md5`, `config-cache.wtf` and a few others), never `AddOns.txt`
+(written for every character at once); 3 or more characters within 5 seconds are treated
+as copied or restored, not played.
 
 **MA-06 Two Windows users sharing one install.** The per-install lock and journal cover
 both; MA-01 keeps their accounts apart.
@@ -761,7 +789,8 @@ both; MA-01 keeps their accounts apart.
 installer that brings it (Tauri's NSIS `embedBootstrapper` or offline mode). A bare exe
 without it fails to open; behaviour UNVERIFIED. Resolution (2026-12-09): version 1 ships
 the portable exe, which checks for WebView2 before creating a window and explains in a
-native message box (`ARCHITECTURE.md` 3.2); the installer comes later. SOURCE
+native message box (`ARCHITECTURE.md` 3.2); the installer comes later. **As built:** the check and the
+message box exist; neither has been tried on a PC without WebView2. SOURCE
 https://v2.tauri.app/distribute/windows-installer/ and
 https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/distribution
 
@@ -770,7 +799,7 @@ there (A-05), so the app still works; message "Linkstone can't save its preferen
 this PC. Everything else still works."
 
 **AP-03 Run from inside a zip or a temp folder.** Detect the exe path under `%TEMP%` with a
-`Temp*_*.zip` segment. Message: "Unzip Linkstone first, then open it from there." Nothing
+`Temp*_*.zip` segment. (**As built:** any path segment ending `.zip`.) Message: "Unzip Linkstone first, then open it from there." Nothing
 of value lives beside the exe, so other locations (including synced folders) are fine.
 
 **AP-04 Antivirus quarantines the exe mid-run.** The process dies; start-up recovery handles
@@ -818,9 +847,15 @@ Another agent owns the details; these are the traps to carry over.
   `manifest.json` and `How to put this back.txt`. Beside `WTF`, not inside it, so a
   "rename WTF" reset does not carry it off. That Battle.net repair leaves unknown folders in
   the version folder alone is UNVERIFIED (players keep their own folders there).
-- App data (`%LOCALAPPDATA%\<app-id>\`): preferences and a list of known installs only.
+- App data (`%LOCALAPPDATA%\io.github.egsherlock.linkstone\`; the identifier is
+  provisional): preferences and logs only.
 - Restore points never contain links. Links being replaced are removed (I-7) and their
-  targets written into the manifest.
+  targets written into the manifest. **As built** (second review N-1): links found *inside*
+  a settings folder are recorded exactly in the restore point's `links.json` (kind, stored
+  target, print name), taken out before the folder is moved in, and re-created exactly when
+  it comes back. A folder holding a file symbolic link is left alone. (Between the first
+  and second reviews the code briefly kept inner links inside restore points; that was
+  reversed.)
 
 ### Record format
 
@@ -846,12 +881,19 @@ Rule of thumb: **before the link is in place, put back; once it is in place, fin
 For K0 (nothing to back up) S1-S2 are skipped. For K6 and K4 the "move" is a link removal,
 journalled with the old target; rolling back re-creates the old link from the journal.
 
+**As built** (first review departure 1): an old link is parked beside P under a temp name,
+the new link placed and verified, then the parked link removed, so a broken old link never
+has to be rebuilt for a roll-back. The main's folder is pinned by identity before each link
+is made and at each verify; if it changes, the run stops and the account is put back (first
+review H-2). Undo judges each step by its source and its own temp names, never by a
+destination it does not own (M-1).
+
 ### Copy one file
 
 | Last `done` | Next | Recovery |
 |---|---|---|
 | C0 planned (hashes of source and target) | C1 copy target into R | Partial copy in R: remove it (own file). Abandon. |
-| C1 backed up (verified) | C2 write temp | Temp present: remove (own file). Abandon. |
+| C1 backed up (verified) | C2 write temp | Temp present: remove (own file). Abandon. (As built: C1 is a move of the target into R, see the copy-step note in section 3.) |
 | C2 temp verified | C3 rename temp over target | Target hash = new: commit. = old: remove temp, abandon. Neither: put R's copy back via temp-and-rename, then abandon and report. |
 | C3 replaced | commit | Done. |
 
@@ -870,7 +912,9 @@ copy into T: a T left behind is moved into R2 as "Unfinished copy".
 ### Change main (MC-01)
 
 Units in order: remove B's link, move A's real folder to B, link A to B, re-point each
-other account. The operation-level rule: **if "move A to B" is not done, roll every unit
+other account. **As built:** a main change has no direct bring back; the user changes the
+main back, and bring back of an operation older than a main change is refused (first review
+departure 6, H-1). The operation-level rule: **if "move A to B" is not done, roll every unit
 back; once it is done, roll every unit forward.** Each unit's own table above applies.
 
 ### Start-up recovery
@@ -885,6 +929,12 @@ back; once it is done, roll every unit forward.** Each unit's own table above ap
 4. Report in plain words: "Linkstone was interrupted last time. WoW2 was put back as it
    was." or "... WoW2's sharing was finished."
 5. Anything that matches no row: safe mode, Copy report, change nothing.
+
+**As built:** recovery checks the game before each account and before the sweep of leftover
+temp names, and the sweep removes a temp-named link only when its stored target is the one
+the journal recorded (first review L-1, L-2). Anything that matches no row leaves the
+version look-only with an "attention" record: a plain headline, "Nothing was lost.", and a
+step a person can follow.
 
 ---
 
@@ -966,6 +1016,14 @@ Mandatory before code: A-01 to A-12. The rest before the matching feature.
 
 ## 6. Test list
 
+**As built:** the engine suite is in `crates/linkstone-engine/tests/` (`crash.rs` for items
+11, 12 and 15; `link.rs`, `safety.rs`, `props.rs`; `review.rs` and `review2.rs` for the
+reviews' scenarios), classification and platform tests in `crates/linkstone-core/tests/`,
+detection in `crates/linkstone-scan/tests/`, and end-to-end through the app's commands in
+`src-tauri/tests/changes.rs`. `REVIEW-ENGINE.md` section 4 lists the cases that had no
+engine test at commit `7ae1895`; this list has not been re-audited case by case since.
+Items 25-28 remain manual and have not been run.
+
 All against fake install trees built in a temp folder, with a fake process list and
 injectable failures (an error code or a crash after any named step). Each test asserts the
 final disk state, the journal, and the message key shown.
@@ -1029,7 +1087,12 @@ Real-machine checks (manual, owner's word required, never automated against a re
 
 ## 7. Results to re-check from Rust
 
-- Every TESTED row in section 8, through `windows-rs` or `windows-sys` raw calls, in CI.
+**As built:** `crates/linkstone-core/tests/std_behaviour.rs` pins the standard library's
+behaviour on Windows, and `windows_links.rs` and `windows_fs.rs` exercise the raw calls
+(through `windows-sys`) on real NTFS in CI. Whether every TESTED row of section 8 has a
+matching Rust test has not been audited.
+
+- Every TESTED row in section 8, through `windows-sys` raw calls, in CI.
 - `std::fs::rename` replaces an existing *file* at the destination (it uses
   `MOVEFILE_REPLACE_EXISTING` or the POSIX-semantics equivalent). SOURCE
   https://doc.rust-lang.org/std/fs/fn.rename.html . Never use it to move things into a
@@ -1041,8 +1104,12 @@ Real-machine checks (manual, owner's word required, never automated against a re
 - Whether `std::fs::symlink_metadata().file_type().is_symlink()` is true for junctions,
   whether `std::fs::read_link` returns the substitute or print name, and whether std adds
   `\\?\` automatically for long paths: UNVERIFIED; do not rely on any of them, use the raw
-  calls.
+  calls. **Pinned since** (`std_behaviour.rs`, on the Windows CI runner): `is_symlink()` is
+  true for a junction; `read_link` returns the substitute name without its `\??\` prefix;
+  std adds the long-path prefix itself for long absolute paths; without the prefix a
+  trailing dot is trimmed. The core still relies on none of them.
 - Whether `std::fs::metadata` on a broken link errors with 2 (expected, matches TESTED E4).
+  **Pinned since:** it fails with 2 or 3.
 
 ## 8. Experiment log
 

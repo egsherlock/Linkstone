@@ -7,6 +7,10 @@ cited page; "unverified" means neither. macOS facts are in `MAC.md`. Every failu
 and its test is in `FAILURE-MODES.md`, which is the authority for them; this file gives
 the facts and the normal procedures.
 
+Corrected 2026-12-09 (later) where the build or later research showed a statement wrong;
+each correction is marked **Corrected** and says what changed. Character facts (last
+played, realms, Forever's playstyles, licence names) are in `CHARACTERS.md`.
+
 ## Finding installs
 
 - **Primary: `%ProgramData%\Battle.net\Agent\product.db`** (protobuf). Field 1 is a
@@ -98,7 +102,13 @@ Battle.net login (MA-01).
 - **Between versions:** never share settings. Sharing `Interface\AddOns` between Retail
   and its test realm is established practice. (wiki)
 - **"Last played"** comes only from files the game alone writes (`cache.md5`, character
-  folders), never from files Linkstone copied (MA-05).
+  folders), never from files Linkstone copied (MA-05). **Corrected** (`CHARACTERS.md`
+  section 2): it is the newest of the files the game writes at every logout of that
+  character (`layout-local.txt`, `cache.md5`, `config-cache.wtf`, `chat-cache.txt`,
+  `click-bindings-cache.txt`, `tts-cache-character.txt`), never `AddOns.txt`, which the
+  game writes for every character on the list at once. A folder with only `AddOns.txt` was
+  never played on this PC. Forever's character folders sit under a server number, not a
+  realm name.
 
 ## Links on Windows
 
@@ -161,7 +171,7 @@ stop, never guess. What each kind leads to:
 | K1 | Move P into a restore point, then link (EX-07, EX-17 variants) |
 | K2 | Move the empty folder into a restore point, then link (EX-06) |
 | K3 | Nothing; adopt it with no restore point (EX-01) |
-| K4 | Remove the link (old target journalled), link to M (EX-04, EX-11) |
+| K4 | Remove the link (old target journalled), link to M (EX-04, EX-11). **Corrected** (as built, K4 and K6): the old link is parked beside P, the new link placed and verified, then the parked one removed |
 | K5 | Ask first; if yes, remove the link (target journalled), link to M (EX-16) |
 | K6 | Remove the link (target journalled), link to M (EX-05, EX-12) |
 | K7 | Move the file into a restore point, then link (EX-14) |
@@ -219,13 +229,16 @@ Per file (FAILURE-MODES CP-01 to CP-14):
 2. If the target exists: if it is a hard link to the main's file, it already matches,
    skip (CP-10); if it is read-only, ask before replacing (CP-08); if it is newer than the
    main's, say so before acting (CP-03). Copy it into the restore point and verify.
+   **Corrected** (as built): it is *moved* into the restore point, not copied.
 3. Write the new content fresh (create, write, flush; normal attributes, never a system
    copy, which would carry a read-only flag over; CP-09) to
    `<name>.linkstone-<opId>.tmp` beside the target. Re-read and verify the hash.
 4. Check the main's file is unchanged (size, time, hash); otherwise discard the temp.
 5. Rename the temp over the target with replace and write-through. Never write into an
    existing file in place: hard links make in-place writes land in the main's file
-   (TESTED E15; I-8).
+   (TESTED E15; I-8). **Corrected** (as built): the verified temp is *moved* into the
+   now-empty place with an exclusive rename; nothing is replaced, and an account's copies
+   roll back together unless all finished.
 
 `cache.md5` and every character folder are never touched (CP-06, CP-07). "Changed on
 main" is decided by hash only; the game rewrites files at logout with the same bytes
@@ -273,6 +286,9 @@ verified. So every undo is itself undoable and undos work in any order (FAILURE-
   at the next login if that licence logged out since (UN-07, unverified).
 - Accounts adopted from the old script have no Linkstone restore point: offer a copy of the
   shared settings, and list the old tool's backups (UN-08).
+- **Corrected** (as built): a change of main is not undone by bringing it back; the user
+  changes the main back, and bring back of an operation older than a main change is
+  refused.
 
 ### Where state lives, and the journal
 
@@ -286,7 +302,9 @@ verified. So every undo is itself undoable and undos work in any order (FAILURE-
   Repair" leaves such a folder alone (FAILURE-MODES test 26).
 - **App data** holds preferences and a list of known installs only.
 - Restore points never contain links. A link being replaced is removed and its target is
-  written into the manifest. Manifests store paths relative to the version folder plus the
+  written into the manifest. Links found *inside* a settings folder are recorded exactly
+  in `links.json`, taken out before the folder is moved in, and re-created exactly when it
+  comes back (added after the second engine review, N-1). Manifests store paths relative to the version folder plus the
   install's product code.
 - **Journal format** (FAILURE-MODES section 4): one JSON object per line,
   `{v, seq, op, unit, step, phase, ts, data, crc}`; `phase` is `intent` or `done`; `seq`
@@ -315,16 +333,17 @@ Why:
   and macOS.
 - **Safety by tooling:** lints ban recursive delete and launching programs in the core;
   the UI can only call narrow commands and has no file-system access at all.
-- **Still one small portable exe** on Windows (4-8 MB, estimate) with no installer and no
-  admin rights. It needs the WebView2 Runtime, which Windows 11 and Windows 10 (since 1803)
+  **Corrected:** the bans apply to every crate in the workspace (`ARCHITECTURE.md` 6.5).
+- **Still one small portable exe** on Windows (4-8 MB, estimate; **corrected:** 3.4 MB
+  measured for the look-only build on 2026-12-09) with no installer and no admin rights. It needs the WebView2 Runtime, which Windows 11 and Windows 10 (since 1803)
   include; the app checks for it before opening a window and explains in a native message
   box if it is missing (`ARCHITECTURE.md` 3.2; FAILURE-MODES AP-01). An installer that
   brings WebView2 can come later.
 - Ship 64-bit with an `asInvoker` manifest (FAILURE-MODES PM-09).
 
 Costs accepted: a larger exe than a native-framework app, a heavy one-time local toolchain
-(Microsoft C++ Build Tools with a Windows SDK, and rustup; not yet installed on the
-owner's PC, and installed only with the owner's permission), and antivirus false
+(Microsoft C++ Build Tools with a Windows SDK, and rustup; **corrected:** installed on the
+owner's PC since), and antivirus false
 positives on new unsigned binaries (mitigations in `ARCHITECTURE.md` 3.5).
 
 **Windows signing for a UK individual:** Azure Artifact Signing is US and Canada only for
@@ -347,7 +366,8 @@ unsigned or ad-hoc builds are not workable for non-technical users on macOS 15 a
   They do not mention software. The test-version flag the app draws on top of a version
   icon (DESIGN "Version icons") arguably alters the logo as shown; the files themselves
   are never edited. Review before any public release; the fallback is the chip beside the
-  name only.
+  name only. **Corrected:** no flag, chip or letter is drawn on or around an icon any more
+  (`docs/ux/DIRECTION.md`), so the icons are shown only resized.
 
 ## Version icons
 
@@ -356,7 +376,8 @@ Battle.net app shows the same art). `world-of-warcraft`, `world-of-warcraft-clas
 (Era), `world-of-warcraft-classic-tbc`, `world-of-warcraft-classic-mop`,
 `world-of-warcraft-forever-infinity`. No separate test-realm, beta or alpha icons exist.
 Bundled unaltered under `src/assets/version-icons/` (decided 2026-12-09); never fetched at
-run time.
+run time. As bundled: `retail.svg`, `classic-mists-of-pandaria.svg`, `classic-era.svg`,
+`burning-crusade-anniversary.svg`, `forever.svg`; Titan Reforged has none.
 
 ## Sources
 
