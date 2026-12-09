@@ -157,7 +157,7 @@ fn verbatim_units(path: &Path) -> Result<Vec<u16>, PlatformError> {
     Ok(out)
 }
 
-fn verbatim_z(op: &'static str, path: &Path) -> Result<Vec<u16>, PlatformError> {
+pub(crate) fn verbatim_z(op: &'static str, path: &Path) -> Result<Vec<u16>, PlatformError> {
     let mut v = verbatim_units(path).map_err(|mut e| {
         e.op = op;
         e
@@ -246,7 +246,7 @@ fn is_volume_root_target(stored: &[u16]) -> bool {
 // ---------------------------------------------------------------------------------------
 // Handles
 
-struct Handle(HANDLE);
+pub(crate) struct Handle(pub(crate) HANDLE);
 
 impl Drop for Handle {
     fn drop(&mut self) {
@@ -257,12 +257,12 @@ impl Drop for Handle {
     }
 }
 
-fn last_error() -> i32 {
+pub(crate) fn last_error() -> i32 {
     // SAFETY: GetLastError has no preconditions.
     unsafe { GetLastError() as i32 }
 }
 
-fn open_raw(wide_z: &[u16], access: u32, flags: u32) -> Result<Handle, i32> {
+pub(crate) fn open_raw(wide_z: &[u16], access: u32, flags: u32) -> Result<Handle, i32> {
     debug_assert_eq!(wide_z.last(), Some(&0));
     // SAFETY: `wide_z` is NUL-terminated; null security attributes and template are
     // allowed.
@@ -284,8 +284,8 @@ fn open_raw(wide_z: &[u16], access: u32, flags: u32) -> Result<Handle, i32> {
     }
 }
 
-const NO_FOLLOW: u32 = FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT;
-const FOLLOW: u32 = FILE_FLAG_BACKUP_SEMANTICS;
+pub(crate) const NO_FOLLOW: u32 = FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT;
+pub(crate) const FOLLOW: u32 = FILE_FLAG_BACKUP_SEMANTICS;
 
 fn handle_identity(h: &Handle) -> Result<FileIdentity, i32> {
     raw_identity(h.0)
@@ -492,7 +492,7 @@ fn filetime_to_timestamp(t: i64) -> Option<jiff::Timestamp> {
     jiff::Timestamp::from_nanosecond(ns).ok()
 }
 
-fn err(op: &'static str, path: &Path, code: i32) -> PlatformError {
+pub(crate) fn err(op: &'static str, path: &Path, code: i32) -> PlatformError {
     PlatformError::from_code(op, path, code)
 }
 
@@ -955,6 +955,33 @@ impl VolumeProbe for WindowsPlatform {
         }
         None
     }
+
+    fn case_sensitive_dir(&self, path: &Path) -> Result<bool, PlatformError> {
+        const OP: &str = "case_sensitive_dir";
+        const FILE_CASE_SENSITIVE_INFO_CLASS: i32 = 23;
+        const FILE_CS_FLAG_CASE_SENSITIVE_DIR: u32 = 0x1;
+        let wz = verbatim_z(OP, path)?;
+        let h = open_raw(&wz, FILE_READ_ATTRIBUTES, FOLLOW).map_err(|c| err(OP, path, c))?;
+        let mut flags = 0u32; // FILE_CASE_SENSITIVE_INFO is one ULONG
+        // SAFETY: a 4-byte buffer for FileCaseSensitiveInfo.
+        let ok = unsafe {
+            GetFileInformationByHandleEx(
+                h.0,
+                FILE_CASE_SENSITIVE_INFO_CLASS,
+                (&raw mut flags).cast::<c_void>(),
+                size_of::<u32>() as u32,
+            )
+        };
+        if ok == 0 {
+            return match last_error() {
+                // The volume or Windows build has no per-folder flag at all, so the
+                // folder cannot have it switched on.
+                1 | 50 | 87 => Ok(false),
+                c => Err(err(OP, path, c)),
+            };
+        }
+        Ok(flags & FILE_CS_FLAG_CASE_SENSITIVE_DIR != 0)
+    }
 }
 
 // ---------------------------------------------------------------------------------------
@@ -1187,6 +1214,19 @@ impl Fs for WindowsPlatform {
                 None,
             )),
             Err(std::fs::TryLockError::Error(e)) => Err(PlatformError::from_io(OP, path, &e)),
+        }
+    }
+
+    fn lock_held(&self, path: &Path) -> Result<bool, PlatformError> {
+        const OP: &str = "lock_held";
+        const GENERIC_READ: u32 = 0x8000_0000;
+        let wz = verbatim_z(OP, path)?;
+        // OPEN_EXISTING: an absent lock file is never created here.
+        match open_raw(&wz, GENERIC_READ, 0) {
+            Ok(_) => Ok(false),
+            Err(2 | 3) => Ok(false),
+            Err(32 | 33) => Ok(true),
+            Err(c) => Err(err(OP, path, c)),
         }
     }
 }

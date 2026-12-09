@@ -328,6 +328,25 @@ impl VolumeProbe for UnixPlatform {
         Ok((st.f_bavail as u64).saturating_mul(st.f_frsize as u64))
     }
 
+    fn case_sensitive_dir(&self, path: &Path) -> Result<bool, PlatformError> {
+        #[cfg(target_os = "macos")]
+        {
+            let c = cstr("case_sensitive_dir", path)?;
+            // SAFETY: `c` is NUL-terminated.
+            let r = unsafe { libc::pathconf(c.as_ptr(), libc::_PC_CASE_SENSITIVE) };
+            if r < 0 {
+                let e = std::io::Error::last_os_error();
+                return Err(io_err("case_sensitive_dir", path, &e));
+            }
+            Ok(r == 1)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            std::fs::metadata(path).map_err(|e| io_err("case_sensitive_dir", path, &e))?;
+            Ok(true)
+        }
+    }
+
     fn cloud_sync(&self, _path: &Path) -> Option<CloudProvider> {
         // macOS File Provider placeholders are not visible as attributes here; known sync
         // roots (iCloud Drive, Dropbox, OneDrive, Google Drive) are the scan crate's.
@@ -586,6 +605,26 @@ impl Fs for UnixPlatform {
                 PlatformErrorKind::Locked,
                 None,
             )),
+            Err(std::fs::TryLockError::Error(e)) => Err(io_err(OP, path, &e)),
+        }
+    }
+
+    fn lock_held(&self, path: &Path) -> Result<bool, PlatformError> {
+        const OP: &str = "lock_held";
+        // Read-only and without `create`: an absent lock file is never created here.
+        let f = match OpenOptions::new().read(true).open(path) {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(io_err(OP, path, &e)),
+        };
+        // flock cannot be queried: take a shared lock and let it go at once (see the
+        // trait's doc for the instant in which another taker is refused).
+        match f.try_lock_shared() {
+            Ok(()) => {
+                drop(f);
+                Ok(false)
+            }
+            Err(std::fs::TryLockError::WouldBlock) => Ok(true),
             Err(std::fs::TryLockError::Error(e)) => Err(io_err(OP, path, &e)),
         }
     }

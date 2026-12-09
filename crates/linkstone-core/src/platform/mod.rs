@@ -14,6 +14,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+pub mod session;
 #[cfg(unix)]
 pub mod unix;
 #[cfg(windows)]
@@ -286,6 +287,20 @@ pub trait VolumeProbe: Send + Sync {
     /// Cloud placeholder attributes on `path` or any of its ancestors. The real
     /// implementations look at attributes only; known sync roots are the scan crate's.
     fn cloud_sync(&self, path: &Path) -> Option<CloudProvider>;
+    /// Whether the folder `path` treats names case-sensitively (EX-25: then
+    /// `SavedVariables` and `savedvariables` can both exist). Windows: the per-folder
+    /// flag; a volume that has no such flag reports `false`. macOS: the volume's
+    /// setting. Linux: always `true`. The default, for implementations that cannot
+    /// tell, is an [`PlatformErrorKind::Unsupported`] error, which callers must treat
+    /// as "refuse".
+    fn case_sensitive_dir(&self, path: &Path) -> Result<bool, PlatformError> {
+        Err(PlatformError::new(
+            "case_sensitive_dir",
+            Some(path),
+            PlatformErrorKind::Unsupported,
+            None,
+        ))
+    }
 }
 
 /// Running processes. The real implementation belongs to the scan crate; the test kit
@@ -351,6 +366,24 @@ pub trait Fs: Send + Sync {
     /// (I-6). Fails with [`PlatformErrorKind::SharingViolation`] or
     /// [`PlatformErrorKind::Locked`] when another holder has it.
     fn try_lock(&self, path: &Path) -> Result<FileLock, PlatformError>;
+    /// Whether another holder has the lock at `path` (I-6), for look-only screens and
+    /// `--check` mode. Never creates the file: an absent file means "not held".
+    ///
+    /// Neither OS can be asked without touching the lock. Windows opens the file for
+    /// reading (the holder opened it with no sharing, so that fails with 32 while held);
+    /// Unix takes a shared lock. Either is dropped at once, but for that instant another
+    /// window's [`Fs::try_lock`] fails as if a second window were working; it then says
+    /// "already working in another window" and the user tries again. Nothing is changed
+    /// and the answer given here is always correct. The default, for implementations
+    /// that cannot tell, is an [`PlatformErrorKind::Unsupported`] error.
+    fn lock_held(&self, path: &Path) -> Result<bool, PlatformError> {
+        Err(PlatformError::new(
+            "lock_held",
+            Some(path),
+            PlatformErrorKind::Unsupported,
+            None,
+        ))
+    }
 }
 
 /// Where detection looks; filled by the scan crate.

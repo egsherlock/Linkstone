@@ -310,6 +310,14 @@ pub fn read(fs: &dyn Fs, path: &Path) -> Result<Contents, CoreError> {
     }
 }
 
+/// Whether another window holds this install's lock in `linkstone_dir`, without taking
+/// it (CR-05, look-only screens). Never creates the lock file. See [`Fs::lock_held`]
+/// for what "without taking it" means on Unix.
+pub fn lock_held(fs: &dyn Fs, linkstone_dir: &Path) -> Result<bool, CoreError> {
+    fs.lock_held(&linkstone_dir.join(LOCK_FILE))
+        .map_err(CoreError::from)
+}
+
 // ---------------------------------------------------------------------------------------
 // Writer
 

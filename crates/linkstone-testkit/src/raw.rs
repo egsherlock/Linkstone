@@ -228,3 +228,26 @@ pub fn last_error() -> u32 {
 pub fn units(s: &OsStr) -> Vec<u16> {
     s.encode_wide().collect()
 }
+
+/// Try to switch on per-folder case sensitivity for the empty folder `dir` (EX-25). Fails
+/// on Windows builds or volumes without the feature (it usually needs the Windows
+/// Subsystem for Linux component).
+pub fn set_case_sensitive(dir: &Path) -> std::io::Result<()> {
+    const FILE_CASE_SENSITIVE_INFO_CLASS: i32 = 23;
+    let h = open_no_follow(dir, FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES)?;
+    let flags: u32 = 1;
+    // SAFETY: FILE_CASE_SENSITIVE_INFO is one ULONG.
+    let ok = unsafe {
+        SetFileInformationByHandle(
+            h.0,
+            FILE_CASE_SENSITIVE_INFO_CLASS,
+            (&raw const flags).cast::<c_void>(),
+            size_of::<u32>() as u32,
+        )
+    };
+    if ok == 0 {
+        Err(std::io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}

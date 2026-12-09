@@ -48,6 +48,7 @@ pub mod ops {
     pub const CREATE_DIR_LINK: &str = "create_dir_link";
     pub const INSPECT: &str = "inspect";
     pub const REMOVE_DIR_LINK: &str = "remove_dir_link";
+    pub const LOCK_HELD: &str = "lock_held";
 
     /// Operations that change the disk. Crash enumeration usually needs only these.
     pub const MUTATING: &[&str] = &[
@@ -361,6 +362,9 @@ impl Fs for FaultyPlatform {
     }
     fn try_lock(&self, path: &Path) -> Result<FileLock, PlatformError> {
         self.run(ops::TRY_LOCK, path, || self.fs.try_lock(path))
+    }
+    fn lock_held(&self, path: &Path) -> Result<bool, PlatformError> {
+        self.run(ops::LOCK_HELD, path, || self.fs.lock_held(path))
     }
 }
 
