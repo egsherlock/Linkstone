@@ -8,6 +8,32 @@ fills in the detail. Everything here stands until the owner overturns it. Entrie
 From 2026-12-09 evening the newest sections are placed first, newest at the top; the
 sections after them run oldest first, as they were written.
 
+## 2026-12-09, late: versions can be hidden, and an old install is shown
+
+The owner's design, from his own words and a picture he said yes to
+(`.dev/screenshots/proposals/options-hidden-drawer.png`). It replaces the "1 old install
+hidden" note and the "Show hidden versions" switch, which he found confusing: he could not
+tell what was hidden.
+
+1. **An old install is shown, not hidden.** It sits in the version list after the others,
+   greyed, with "Old install" under its name. Its icon is desaturated on screen ("show it
+   and desaturate", his words). That is his exception to "nothing is drawn on or around a
+   version icon": the bundled file stays unaltered and nothing is added to it; only an old
+   install's icon, and a hidden version's in the drawer, is shown without colour.
+2. **Any version can be hidden**, not only an old install. Pointing at a row in the list
+   shows "Hide" on that row. The last version still shown cannot be hidden.
+3. **Hidden versions sit under one quiet line, "Hidden" with a count, at the bottom of the
+   versions**, just above History. The line is absent when nothing is hidden. Clicking it
+   opens a drawer upward that lists what is hidden, each with "Show"; clicking again
+   closes it.
+4. **What hiding means (the overseer's, until he says otherwise).** A hidden version is
+   left out of the list, of "Link all versions" and of "Back up now"; it is remembered per
+   version across restarts. It changes nothing on disk. History keeps its entries.
+   Start-up recovery, the game-running check and Undo ignore hiding entirely: safety never
+   depends on what is shown.
+5. Settings loses "Show hidden versions". A stored "show hidden versions: on" from an
+   older build needs no migration: old installs are now shown by default.
+
 ## 2026-12-09, night: full backups (the design)
 
 The owner said yes to a Backups page (`.dev/screenshots/proposals/backups-page.png`):
