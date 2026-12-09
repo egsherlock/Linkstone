@@ -5,6 +5,7 @@
 import type { Backend, BuildPlanRequest, OnProgress } from '../backend';
 import type {
   BackupResult,
+  QuestionKind,
   AccountId,
   AccountPlan,
   AccountView,
@@ -232,6 +233,7 @@ export class MockBackend implements Backend {
       isMain: a.id === v.mainId,
       include: a.include,
       isNew: a.isNew,
+      ...(a.unlinkedByChoice ? { unlinkedByChoice: true } : {}),
       conditions: [...a.conditions],
       reason: a.reason,
       ownThings: [...a.ownThings],
@@ -283,9 +285,10 @@ export class MockBackend implements Backend {
     if (unlinked.length) return { kind: 'patchUnlinked', count: unlinked.length, accountIds: unlinked.map((a) => a.id) };
     const small = brokenBy('oldCopy', 'linkedThroughAnother');
     if (small.length) return { kind: 'smallFix', count: small.length, accountIds: small.map((a) => a.id) };
-    const fresh = others.find((a) => a.isNew && a.conditions.includes('notLinked'));
+    // An account the user unlinked is never nudged to link again, whatever its preferences say.
+    const fresh = others.find((a) => a.isNew && a.conditions.includes('notLinked') && !a.unlinkedByChoice);
     if (fresh) return { kind: 'newAccount', accountId: fresh.id };
-    const notLinked = others.filter((a) => a.include && a.conditions.includes('notLinked'));
+    const notLinked = others.filter((a) => a.include && a.conditions.includes('notLinked') && !a.unlinkedByChoice);
     if (notLinked.length) return { kind: 'notLinked', count: notLinked.length };
     const changed = others.filter((a) => a.include && a.conditions.includes('changed'));
     if (changed.length) return { kind: 'mainChanged', things: v.changedThings, count: changed.length };
@@ -510,6 +513,24 @@ export class MockBackend implements Backend {
         if (n.kind === 'readOnly' && a.include) questions.push({ kind: 'replaceReadOnly', accountId: a.accountId, thing: n.thing });
       }
     }
+    // A first copy where the main has far fewer than an account (no "before" to compare with):
+    // one question per account that trips, naming it; unanswered, the thing is left out for those accounts only.
+    const first = this.w.firstCopyFewer;
+    if (first && req.kind === 'link' && req.link[first.thing] && !req.copyResetMain?.includes(first.thing)) {
+      for (const a of accounts) {
+        const theirs = first.accounts[a.accountId];
+        if (theirs === undefined || !a.include) continue;
+        if (req.copyResetMain === undefined) questions.push({ kind: 'mainLooksReset', thing: first.thing, before: theirs, now: first.main, comparedWith: a.accountId });
+        a.mainHasFarLess = [first.thing];
+        a.notes.push({ kind: 'heldBack', thing: first.thing, reason: 'mainHasFarLess' });
+        a.loses = a.loses.filter((x) => x !== first.thing);
+      }
+    }
+    // The others already use another main's addon settings (linked by another tool) and a different main was picked.
+    const shared = this.w.sharedMain;
+    if (shared && req.kind === 'link' && req.main && req.main !== shared && !req.replaceShared) {
+      questions.push({ kind: 'othersUseAnotherMain', accountId: shared, count: accounts.filter((a) => a.alreadyLinked).length });
+    }
     // A main whose file looks reset asks before it is copied; `copyResetMain` present means answered.
     const reset = this.w.mainLooksReset;
     if (reset && req.link[reset.thing] && req.copyResetMain === undefined && ['link', 'update', 'repair'].includes(req.kind)) {
@@ -554,6 +575,9 @@ export class MockBackend implements Backend {
     const entry = this.plans.get(planId);
     if (!entry) throw { code: 'unknown', detail: 'plan expired' } satisfies UiError;
     const { plan, req } = entry;
+    // Never reached by the interface (it asks first): a blocking question unanswered is a typed refusal.
+    if (plan.questions.some((q) => q.kind === 'othersUseAnotherMain') && !req.replaceShared)
+      throw { code: 'questionsUnanswered', unanswered: ['othersUseAnotherMain'] } satisfies UiError;
     const v = this.version(plan.versionId);
     const ids = plan.accounts.filter((a) => a.include).map((a) => a.accountId);
     if (this.w.refuseOnce) {
@@ -703,6 +727,7 @@ export class MockBackend implements Backend {
         a.conditions = [];
         a.include = false;
         a.reason = 'turnedOff';
+        a.unlinkedByChoice = true;
         a.ownThings = [...new Set([...a.ownThings, 'addonSettings' as const])];
         break;
     }
@@ -729,7 +754,9 @@ export class MockBackend implements Backend {
 
   async history({ versionId }: { versionId?: string }): Promise<HistoryResult> {
     await this.delay(80);
-    const entries = this.historyList
+    // Merged across versions by time, newest first, like the core.
+    const entries = [...this.historyList]
+      .sort((x, y) => (x.when < y.when ? 1 : x.when > y.when ? -1 : 0))
       .filter((h) => !versionId || h.versionId === versionId)
       .map((h) => {
         const { snapshot: _snap, mainThenSeed: _then, ...rest } = h;
@@ -785,8 +812,17 @@ export class MockBackend implements Backend {
     const v = this.version(h.versionId);
     const newer = this.historyList.filter((x) => x.versionId === h.versionId && x.when > h.when && x.kind !== 'backup' && x.accountIds.some((id) => h.accountIds.includes(id)));
     const only = accounts?.length ? h.accountIds.filter((id) => accounts.includes(id)) : h.accountIds;
+    // An account whose links changed since (damaged record, or a link that would lead into the game): asked first.
+    const questions: UndoPreview['questions'] = (this.w.changedLinks ?? [])
+      .filter((c) => only.includes(c.accountId))
+      .map((c) => ({ kind: 'changedLinks' as const, accountId: c.accountId, reason: c.reason }));
+    // A partly missing backup is a real question now, never answered silently.
+    if (h.backup.kind === 'partial') questions.push({ kind: 'backupPartial', have: h.backup.have, total: h.backup.total });
+    const notBroughtBack = (this.w.notBroughtBack ?? []).filter((n) => only.includes(n.accountId));
     return {
-      comesBack: [...only],
+      questions,
+      ...(notBroughtBack.length ? { notBroughtBack: clone(notBroughtBack) } : {}),
+      comesBack: only.filter((id) => !notBroughtBack.some((n) => n.accountId === id)),
       alsoUndoesNewer: newer.length > 0 && !accounts?.length,
       perAccountNow: only.map((id) => {
         const a = v.accounts.find((x) => x.id === id);
@@ -796,9 +832,23 @@ export class MockBackend implements Backend {
     };
   }
 
-  async undo({ historyId, accounts }: { historyId: string; acceptPartial: boolean; accounts?: AccountId[] }, onProgress: OnProgress): Promise<ApplyResult> {
+  async undo(
+    { historyId, accounts, acceptChangedLinks, acceptPartial }: { historyId: string; acceptPartial: boolean; accounts?: AccountId[]; acceptChangedLinks?: boolean },
+    onProgress: OnProgress,
+  ): Promise<ApplyResult> {
     const h = this.historyList.find((x) => x.id === historyId);
     if (!h || !h.snapshot) throw { code: 'unknown' } satisfies UiError;
+    // Like the core: a blocking question left unanswered is a typed refusal naming it.
+    const unanswered: QuestionKind[] = [];
+    if (h.backup.kind === 'partial' && !acceptPartial) unanswered.push('backupPartial');
+    const going = accounts?.length ? accounts : h.accountIds;
+    if (!acceptChangedLinks && (this.w.changedLinks ?? []).some((c) => going.includes(c.accountId))) unanswered.push('changedLinks');
+    // Dev and tests: a refusal the interface did not expect, to see the dialog re-open.
+    if (this.w.undoRefuseOnce) {
+      unanswered.push(...this.w.undoRefuseOnce.filter((k) => !unanswered.includes(k)));
+      this.w.undoRefuseOnce = undefined;
+    }
+    if (unanswered.length) throw { code: 'questionsUnanswered', unanswered } satisfies UiError;
     if (this.mainChangedSince(h))
       return { historyId: null, done: 0, failed: [], refused: { code: 'mainChangedSince', detail: 'Change the main back first' }, notes: [], nextVersion: null };
     const v = this.version(h.versionId);
@@ -979,6 +1029,8 @@ export class MockBackend implements Backend {
 
   async openRestorePoint() {}
   async revealVersionFolder() {}
+
+  async revealAttention() {}
   async openSystemSettings() {}
 
   async copyReport() {

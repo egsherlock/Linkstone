@@ -1,7 +1,7 @@
 // Parts of the interface that wait for the core. Each stays in the code, switched off here,
 // so it comes back with one change when the core gains it.
 
-/** "Back up everything now": `backup_everything` answers `notBuiltYet` in every build. */
+/** "Back up everything now": built in the core, and available in both builds (it never writes under a game folder). */
 export const BACKUP_BUILT = true;
 
 /**

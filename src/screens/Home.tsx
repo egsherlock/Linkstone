@@ -138,11 +138,13 @@ function Rail({
   const items = railItems(versions);
   const pill = <motion.span layoutId="rail-selection" transition={tr.move} className="absolute inset-0 -z-10 rounded-control bg-raised" />;
   const item = (active: boolean) =>
-    `press relative isolate flex w-full items-center gap-3 rounded-control px-2.5 text-left ${active ? 'text-ink' : 'text-ink-2 hover:bg-hover hover:text-ink'}`;
+    `press relative isolate flex w-full items-center gap-3 rounded-control px-2.5 text-left ${NARROW_ITEM} ${active ? 'text-ink' : 'text-ink-2 hover:bg-hover hover:text-ink'}`;
   return (
-    <nav aria-label={t.versions} className="flex w-[260px] shrink-0 flex-col border-r border-line bg-rail max-[940px]:w-[236px]">
-      <div className="flex h-14 shrink-0 items-center px-5">
-        <AppMark />
+    // Below 700 px of content width (a small window with larger text) the rail folds to its icons;
+    // each name moves to the tooltip and stays the button's accessible name (POLISH 2.13).
+    <nav aria-label={t.versions} className="flex w-[260px] shrink-0 flex-col border-r border-line bg-rail max-[940px]:w-[236px] max-[700px]:w-[64px]">
+      <div className="flex h-14 shrink-0 items-center px-5 max-[700px]:justify-center max-[700px]:px-0">
+        <AppMark nameClass="max-[700px]:hidden" />
       </div>
       <ul className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-2.5 pt-3">
         {items.map(({ version: v, child }) => {
@@ -150,19 +152,19 @@ function Rail({
           const card = summaryCard(v);
           const dot = versionDot(v, card.tone);
           return (
-            <li key={v.id} className={child ? 'pl-4' : ''}>
+            <li key={v.id} className={child ? 'pl-4 max-[700px]:pl-0' : ''}>
               <button
                 type="button"
                 aria-current={active ? 'page' : undefined}
                 onClick={() => onSelect(v.id)}
                 className={`${item(active)} group min-h-[44px] py-[7px]`}
-                title={dot ? t.railNeeds(labelOf(v), card.sentence) : undefined}
+                title={dot ? t.railNeeds(labelOf(v), card.sentence) : labelOf(v)}
               >
                 {active && pill}
                 <VersionIcon code={v.code} size={child ? 20 : 24} />
                 {/* Long names wrap to a second line under themselves, never under the icon (FLOW 3.1). */}
-                <span className={`min-w-0 flex-1 leading-[18px] font-medium ${child ? 'text-small' : 'text-body'}`}>{labelOf(v)}</span>
-                <span className="flex w-2 shrink-0 justify-center">
+                <span className={`min-w-0 flex-1 leading-[18px] font-medium max-[700px]:sr-only ${child ? 'text-small' : 'text-body'}`}>{labelOf(v)}</span>
+                <span className="flex w-2 shrink-0 justify-center max-[700px]:absolute max-[700px]:top-1.5 max-[700px]:right-1.5">
                   <StatusDot dot={dot} />
                 </span>
                 {dot && <span className="sr-only">{card.sentence}</span>}
@@ -173,14 +175,14 @@ function Rail({
       </ul>
       <div className="flex shrink-0 flex-col gap-0.5 border-t border-line px-2.5 py-2.5">
         {(['history', 'settings'] as const).map((s) => (
-          <button key={s} type="button" aria-current={section === s ? 'page' : undefined} onClick={() => onSection(s)} className={`${item(section === s)} min-h-9 py-1.5`}>
+          <button key={s} type="button" aria-current={section === s ? 'page' : undefined} onClick={() => onSection(s)} title={s === 'history' ? t.history : t.settings} className={`${item(section === s)} min-h-9 py-1.5`}>
             {section === s && pill}
             {s === 'history' ? <HistoryIcon size={16} strokeWidth={1.75} aria-hidden="true" /> : <SettingsIcon size={16} strokeWidth={1.75} aria-hidden="true" />}
-            <span className="text-body">{s === 'history' ? t.history : t.settings}</span>
+            <span className="text-body max-[700px]:sr-only">{s === 'history' ? t.history : t.settings}</span>
           </button>
         ))}
         {hidden > 0 && (
-          <button type="button" onClick={() => onSection('settings')} className="press link-button mt-1 self-start rounded-sm px-2.5 py-1 text-caption text-ink-3 hover:text-ink-2">
+          <button type="button" onClick={() => onSection('settings')} className="press link-button mt-1 self-start rounded-sm px-2.5 py-1 text-caption text-ink-3 hover:text-ink-2 max-[700px]:hidden">
             {t.oldInstallsHidden(hidden)}
           </button>
         )}
@@ -188,6 +190,9 @@ function Rail({
     </nav>
   );
 }
+
+/** A rail item when the rail is folded to icons. */
+const NARROW_ITEM = 'max-[700px]:justify-center max-[700px]:px-0';
 
 const toneIcon: Record<Tone, ReactNode> = {
   linked: <Check size={18} strokeWidth={2.25} className="text-ink-2" />,
@@ -345,11 +350,11 @@ export function VersionPage({
   // Three parts (FLOW 7.2), in licence order, never re-sorted by status (DIRECTION ruling 3).
   const main = detail.accounts.filter((a) => a.isMain);
   // What is on disk decides the part, never the Link switch alone (IMPROVEMENTS 1.1).
-  const isLinkedPart = (a: AccountView) => !a.isMain && detail.main !== null && (linkedOnDisk(a) || (a.include && !a.conditions.includes('notLinked')));
+  const isLinkedPart = (a: AccountView) => !a.isMain && detail.main !== null && (linkedOnDisk(a) || (a.include && !a.unlinkedByChoice && !a.conditions.includes('notLinked')));
   const lookOnlyVersion = detail.card.kind === 'lookOnly';
   const linked = detail.accounts.filter(isLinkedPart);
   const notLinked = detail.accounts.filter((a) => !a.isMain && !isLinkedPart(a));
-  const needsUser = notLinked.some((a) => a.isNew || (detail.card.kind === 'accountQuestion' && detail.card.accountId === a.id) || (a.include && detail.main !== null));
+  const needsUser = notLinked.some((a) => !a.unlinkedByChoice && (a.isNew || (detail.card.kind === 'accountQuestion' && detail.card.accountId === a.id) || (a.include && detail.main !== null)));
   const row = (a: AccountView) => (
     <AccountRow
       account={a}
@@ -481,7 +486,7 @@ export function VersionPage({
             )}
           </section>
         )}
-        {attention.length > 0 && <AttentionNotice items={attention} nameOf={(id) => names.get(id) ?? ''} onDismiss={onDismissAttention} />}
+        {attention.length > 0 && <AttentionNotice items={attention} versionId={versionId} nameOf={(id) => names.get(id) ?? ''} onDismiss={onDismissAttention} />}
         {readError && <ReadFailed quiet what={t.readWhat.version} error={readError} onRetry={load} />}
         {infoCard}
       </div>

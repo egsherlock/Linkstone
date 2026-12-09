@@ -50,8 +50,8 @@ Conventions:
 | `apply_plan` | `{ planId, onProgress }` | `ApplyResult` | Streams `ProgressEvent`s. If the game is open it waits (`blockedByGame`, then `unblocked`) and carries on by itself; a plan with only the `gameRunning` blocker may be applied. If something on disk changed since the plan was built, nothing changes and it resolves with `refused: { code: 'planChanged' }`; the same `planId` then holds the rebuilt plan, but the interface should call `build_plan` again and show the review. Afterwards the main and the Link switches are saved. |
 | `cancel_waiting` | `{ planId }` | none | Only while `apply_plan` is waiting for the game or Battle.net and no account has started. `apply_plan` then resolves with `cancelled: true`. |
 | `history` | `{ versionId? }` | `HistoryResult` | Newest first. Only finished entries; start-up tidying is not listed. `undoable` is false in the look-only build and once an entry was undone. |
-| `preview_undo` | `{ historyId }` | `UndoPreview` | Changes nothing. |
-| `undo` | `{ historyId, acceptPartial, onProgress }` | `ApplyResult` | Backs up the current state first; writes a `bringBack` entry and sets `undoneBy` on the undone one. |
+| `preview_undo` | `{ historyId, accounts?, acceptPartial?, acceptChangedLinks? }` | `UndoPreview` | Changes nothing. Its `questions` must be answered before `undo` (see the additions below). |
+| `undo` | `{ historyId, acceptPartial, acceptChangedLinks?, accounts?, onProgress }` | `ApplyResult` | Backs up the current state first; writes a `bringBack` entry and sets `undoneBy` on the undone one. |
 | `backup_everything` | `{ versionId, onProgress }` | `BackupResult` | The core opens the folder picker itself; a cancelled picker returns no `path`. Progress as `backupProgress` events. See "Additions: copy switches, reset question, backup" below. |
 | `cancel_backup` | none | `void` | Stops a backup in progress between files; its result then has `cancelled` and `unfinished`. |
 | `get_settings` | none | `Settings` | |
@@ -60,6 +60,7 @@ Conventions:
 | `pick_folder` | none | `PickFolderResult` | "Find it myself" and "Add a folder by hand". |
 | `open_restore_point` | `{ historyId }` | none | "Show in File Explorer" on a History line (Finder on macOS). |
 | `reveal_version_folder` | `{ versionId }` | none | "Show the Retail folder" and "Show" for another tool's backups. |
+| `reveal_attention` | `{ versionId, attentionId }` | none | "Show in File Explorer" under one place in the attention notice. |
 | `open_system_settings` | `{ page: 'ransomwareProtection' }` | none | "Open Windows Security". Windows only. |
 | `copy_report` | none | `string` | Plain text for whoever helps the user. No passwords, no Battle.net numbers beyond the folder names. |
 | `set_update_notice` | `{ on: boolean }` | none | "Tell me if a game update breaks a link". Also sets `updateNoticeOffered`. |
@@ -220,7 +221,7 @@ Priority when several apply: `neverPlayed`, `lookOnly`, `onlyOneAccount`, `setti
 | `kind` | `PlanKind` | `link`, `repair`, `update`, `changeMain`, `unlinkAll`. |
 | `accounts` | `AccountPlan[]` | `link`: every account except the main. Others: the accounts the run changes. |
 | `linkCount` | number | Accounts with `include` true. |
-| `questions` | `PlanQuestion[]` | `{kind:'whichSettingsWin', newMain}`, `{kind:'replaceReadOnly', accountId, thing}`. |
+| `questions` | `PlanQuestion[]` | `{kind:'whichSettingsWin', newMain}`, `{kind:'replaceReadOnly', accountId, thing}`, `{kind:'mainLooksReset', thing, before, now, comparedWith?}` (see the additions below). |
 | `blockers` | `Blocker[]` | `gameRunning`, `battleNetUpdating`, `unsupportedDrive`, `cloudFolder`, `movedByAnotherTool`, `restorePointsMoved`, `otherWindowsUser`, `otherWindow`, `{kind:'notEnoughSpace', drive, neededBytes, freeBytes}`. |
 | `newMain` | `AccountId?` | `changeMain`. |
 
@@ -257,12 +258,12 @@ there is no need to slow anything down.
 | `failed` | `{ accountId, error: UiError }[]` | Each failed account was put back as it was. |
 | `refused` | `UiError?` | Refused before any account changed. |
 | `cancelled` | boolean? | `cancel_waiting` was called; nothing changed. |
-| `notes` | `FinishNote[]` | `mainHasNoMacros`, `{kind:'mainFileEmpty', thing}`, `{kind:'characterKeybinds', count}`, `{kind:'keybindsBroughtBack', accountId}`. |
+| `notes` | `FinishNote[]` | `mainHasNoMacros`, `{kind:'mainFileEmpty', thing}`, `{kind:'characterKeybinds', count}`, `{kind:'keybindsBroughtBack', accountId}`, `{kind:'linkNotRecreated', accountId}`. |
 | `nextVersion` | `VersionId` or null | `link` runs: the next version by the first-run rule (not a test version, two or more played accounts, newest played) that is not linked and not put off. For "Next: Forever". |
 | `attention` | `Attention[]?` | States the run met that matched nothing; the version is look-only until a person has looked. Omitted when none. |
 | `mainFolderChanged` | `true?` | The main's addon settings folder changed during the run: the account being changed was put back and the run stopped (the rest were not started). Omitted otherwise. |
 
-`Attention`: `kind` (`{kind:'settingsInTwoPlaces'}`, `{kind:'copiedFile', file}`,
+`Attention`: `id` (for `reveal_attention`), `kind` (`{kind:'settingsInTwoPlaces'}`, `{kind:'copiedFile', file}`,
 `{kind:'unexpectedTempItem'}`, `{kind:'oldLinkGone'}`, `{kind:'changed'}`, `{kind:'other',
 name}`), `accountId?`, `path` and `other?` (relative to the version folder), `nothingLost`,
 `help` (a plain step a person can take). Nothing in these states was deleted.
@@ -270,11 +271,13 @@ name}`), `accountId?`, `path` and `other?` (relative to the version folder), `no
 `UiError`: `code` (`fileInUse`, `accessDenied`, `programFilesNoPermission`,
 `ransomwareProtection`, `notEnoughSpace`, `gameRunning`, `otherWindow`, `busy`, `unknown`,
 `notAvailableYet`: the look-only build cannot do this yet, `notBuiltYet`: not built in any
-build yet (`backup_everything`), `planChanged`: something on disk, or the main the install
+build yet (no command answers it today), `destinationInsideGame`, `destinationNotUsable`,
+`nothingToBackUp` (backup refusals, see the additions below), `planChanged`: something on disk, or the main the install
 records, changed since the plan was built; nothing was changed, review again,
 `mainChangedSince`: bring back of something done before a later change of main is refused,
 detail "Change the main back first"; `preview_undo` rejects with it and `undo`
-resolves with it in `refused`). A refused move is diagnosed: a program with files open is
+resolves with it in `refused`; the bring-back, backup and blocking-question codes are in the
+additions below). A refused move is diagnosed: a program with files open is
 `fileInUse` with `program` (names joined with ", "), the folder itself held or an unnamed
 holder is `fileInUse` without `program`, no permission is `accessDenied`.
 `program?` (fileInUse, when known), `drive?`, `neededBytes?`, `freeBytes?` (notEnoughSpace),
@@ -330,7 +333,7 @@ the bindings.
 | `HistoryEntry` | `mainThen?: AccountId` | Only with `mainChangedSince`: the main when this entry was made. Once the main is changed back to it, the undo is accepted. |
 | `history` | called without `versionId` | The interface always asks for every version at once, newest first; each entry carries its `versionId`. |
 | `HistoryResult` | `storedByVersion?: VersionBytes[]` where `VersionBytes = { versionId: VersionId, bytes: number }` | Bytes held by the restore points on disk, per version (versions with none are left out). `storedBytes` stays the total. |
-| `Character` | `classId?: number` | See Character above. Not shown yet. |
+| `Character` | `classId?: number` | See Character above. Shown as the class colour of the character's name (POLISH 3.6), and as a tooltip in Details. |
 
 ### Events
 
@@ -347,7 +350,7 @@ As the bindings have them.
 | `LinkThing` | `"addonSettings" \| "keybinds" \| "macros" \| "hudLayout" \| "camera" \| "nameplates" \| "chatOptions" \| "gameplayOptions"` | `docs/COPY-OPTIONS.md` section 6. The first four are whole files (addon settings is linking itself and has no switch); the four groups are merged into the account's own game options file and take effect at its next login. Rows and the main-changed card name the actual groups that need updating. |
 | `PlanQuestion` | `{ kind: "mainLooksReset", thing: LinkThing, before: number, now: number }` | The main's file looks wiped (`before` entries then, `now` now). Every such question names a thing the plan is currently leaving out. The interface asks before any plan runs (the review's Link now, and the one-press Update and Fix on Home): "Your main's macros look reset (53 before, none now). Copy them to your other accounts anyway?", with "Skip macros this time" first and default, and "Copy anyway". The answer goes on a rebuilt request as `copyResetMain`. |
 | `AccountPlan` | `settingChanges?: SettingChange[]` where `SettingChange = { group: LinkThing, changed: number, added: number, removed: number }` | Per chosen settings group, how many named settings change, are added or removed. The review shows at most a count in the row's "loses" line ("7 settings change"); no settings browser. |
-| `PlanNote` | `{ kind: "settingsFileRefused", on_main: boolean, reason: string }` | That account's (or with `on_main`, the main's) game options file could not be read as a settings file (`reason`: `tooLarge` or `notAPlainFile`), so its game options were left alone. A quiet line in the row. |
+| `PlanNote` | `{ kind: "settingsFileRefused", onMain: boolean, reason: string }` | That account's (or with `onMain`, the main's) game options file could not be read as a settings file (`reason`: `tooLarge` or `notAPlainFile`), so its game options were left alone. A quiet line in the row. |
 | `AccountView` | `beforeLinking` | Now filled in the full build; absent in the look-only build, where undo is not available. |
 | `VersionCard` | `{ kind: "notLinked", count: number }` | The main is set and no other account is linked. The interface uses the rows' wording ("No accounts are linked to WoW1", Link accounts), so card and list agree. |
 | `BackupResult` | `{ path?, bytes, files?, filesNotCopied?, linksRecorded?, unfinished?, cancelled? }` | `path` absent: the picker was cancelled (the interface says nothing). `unfinished`: stopped before the end; the folder keeps its "(unfinished)" name and is listed in History. |
@@ -363,6 +366,57 @@ review as a link ("Back up everything first"). Mock scenarios: `backupNotCopied`
 
 Closing while a run only waits for the game to close cancels the wait and closes at once;
 `linkstone://close-held` (and its notice) comes only once an account has started.
+
+### First-copy question, unlinked by choice, links not recreated, attention ids (2026-12-09)
+
+As the bindings have them.
+
+| Where | Addition | Meaning |
+|---|---|---|
+| `PlanQuestion` `mainLooksReset` | `comparedWith?: AccountId` | A first copy, with no "before": `before` is that account's own count, `now` the main's (for a settings group, the number of settings). The interface never says "reset" or "before" then: "Your main has 2 keybinds; WoW3 has 200. Copy your main's keybinds to it anyway?" (none on the main: "no keybinds", for a group "no saved camera settings"), the same two buttons, skip first and default. One question per thing (naming the account with the most), since the answer, `copyResetMain`, is per thing. Unanswered, the thing is left out only for the accounts that trip. |
+| `AccountPlan` | `mainHasFarLess?: LinkThing[]` | The things left out for this account for that reason. The review row says it quietly: "Keybinds not copied: your main has far fewer". |
+| `FinishNote` | `{ kind: "linkNotRecreated", accountId }` (and the `PlanNote` kind of the same name) | An old link inside a settings folder could not be put back because it had no destination. One quiet line in the finished screen's notes: "An old link in WoW3's settings folder led nowhere, so it wasn't put back." |
+| `AccountView` | `unlinkedByChoice?: boolean` | Its latest change in this install's history was an unlink. Never counted as "New, not linked yet", never in "link the rest" or a linking nudge, whoever's preferences are loaded. |
+| `Attention` | `id: string` | For `reveal_attention`. |
+| `reveal_attention` | `{ versionId, attentionId }` | "Show in File Explorer" under each place in the attention notice (start-up recovery and after a run). |
+| `HistoryResult.entries` | order | Merged across versions by time, newest first (the mock does the same). |
+
+Mock scenarios: `firstCopyFewer`, `unlinkedByChoice`, `linkNotRecreated`; `mainLooksReset` now has
+the card and the question about the same thing (macros). `linkstone://close-held` comes only
+while files are changing, so its notice never shows during a wait for the game.
+
+### Blocking questions and undo notes (2026-12-09)
+
+As the bindings have them.
+
+| Where | Addition | Meaning |
+|---|---|---|
+| `PlanQuestion` | `{ kind: "othersUseAnotherMain", accountId, count }` | The others are already linked (by another tool, no Linkstone history) to `accountId`, and a different main was picked. Asked on the review before Link now is available: "Your accounts already use WoW1's addon settings. Making WoW2 the main replaces what they all use; WoW1's are kept as a backup.", with "Keep WoW1 as the main" (back to the pick with WoW1 chosen) and "Make WoW2 the main". Until answered the footer's main button is unavailable and its note ("Choose which account is the main first.") takes the person to the question. |
+| `BuildPlanRequest` | `replaceShared?: boolean` | The answer "Make WoW2 the main". |
+| `PlanQuestion` | `{ kind: "changedLinks", accountId, reason: ChangedLinksReason }`, `ChangedLinksReason = "recordDamaged" \| "leadsIntoGame"` | In Undo and "put back what it had". Asked in the undo dialog: the main, default answer is "Leave WoW3 as it is" (undo the others, or nothing), the other "Undo anyway". |
+| `PlanQuestion` | `{ kind: "backupPartial", have, total }` | A bring back whose backup is partly missing: a real question in the undo preview, never answered silently. Asked in the undo dialog: "481 of 493 files are still in the backup. Bring back what's there?", with "Don't bring it back" the main, default answer and "Bring back what's there" (`acceptPartial: true`) the other. |
+| `preview_undo` | `{ historyId, accounts?, acceptPartial?, acceptChangedLinks? }` | `UndoPreview.questions: PlanQuestion[]` are the questions still to answer given those answers; `notBroughtBack?: { accountId, notes: PlanNote[] }[]` the accounts that will not come back, and why. The interface previews without answers and asks. |
+| `undo` | `acceptChangedLinks?: boolean` | The answer "Undo anyway". `changedLinks` arises only in Undo (and "put back what it had", which is an undo), never in a plan. |
+| `UiError` | code `questionsUnanswered` with `unanswered: QuestionKind[]`, `QuestionKind = "whichSettingsWin" \| "replaceReadOnly" \| "mainLooksReset" \| "othersUseAnotherMain" \| "changedLinks" \| "backupPartial"` | A plan or undo applied with a blocking question unanswered. The interface asks first; if it ever gets this it is never a failure: a plan goes back to the review, an undo re-opens its dialog in History at the first question in `unanswered`, keeping the answers already given. |
+| `ErrorCode` | `mainNotUsable`, `newMainNeedsFixing`, `backupMissing`, `notUndoable`, `lookOnly` | Refusals, each in plain words (`src/logic/errors.ts`): "Your main's settings can't be used right now. Check its page, or pick another main." / "WoW3 needs fixing before it can be the main." / the backup-missing line / "This can't be undone from here." / "Linkstone can only look at Retail right now. Its page says why." |
+| `PlanNote` | `{ kind: "backupHoldsLinks", accountId }`, `{ kind: "backupDamaged", accountId }`, `backupMissing`, `backupPartial` | Why an account is left out of a bring back; one line each in the undo dialog: "WoW3 was left as it is: its backup holds links to other folders, which Linkstone doesn't put back on its own." / "WoW3 was left as it is: its backup is damaged." |
+| `PlanNote` | `{ kind: "heldBack", thing, reason: HeldBackReason }`, `HeldBackReason = "mainLooksReset" \| "mainHasFarLess"` | The per-account marker for a thing either guard left out (with `AccountPlan.mainHasFarLess`, still sent). A quiet review-row line: "Keybinds not copied: your main has far fewer" / "Macros not copied: your main's look reset". |
+| `PlanNote` | `{ kind: "linkTargetNotAFolder", target }` | A quiet row line: "An old link in WoW2's settings folder leads to D:/Addons/Shared.lua, which isn't a folder, so it's left as it is." |
+| `PlanNote` | `sameFolderAsAnother` | A quiet row line: "WoW3 uses the same settings folder as another account, so it's left out." |
+| `PlanNote` | renamed fields | `sharedWithAccount.accountId` (was `account_id`), `broken.osError` (was `os_error`). `settingsFileRefused` now sends `onMain` (was `on_main`); the interface reads either. |
+| `AttentionKind` | `unexpectedTempItem` | One of Linkstone's own working folders was not empty, so it was left in place. A quiet line with the folder and "Show in File Explorer", never the amber card; not a failure. |
+
+When one undo raises several questions, the dialog asks them one after another in a fixed
+order: `backupPartial` first, then each `changedLinks` in the entry's account order ("Question 1
+of 3"). Each keeps its safe answer as the main button; "Back" returns to the one before; the
+answers are carried forward and the undo runs only after the last. The safe answer to
+`backupPartial` ends it there, with nothing run. The answers become one request: `acceptPartial`,
+`acceptChangedLinks` when any account was "Undo anyway", and `accounts` without those left as
+they are.
+
+Mock scenarios: `sharedByAnotherTool`, `changedLinksUndo`, `changedLinksPutBack`, `undoTwoQuestions`,
+`undoThreeQuestions`, `undoRefused` (a refusal the interface did not expect), `backupNotes`,
+`tempItemLeft`, `moreRowNotes`; `backupMissing` asks `backupPartial`.
 
 ## Status rules (for reference; the interface applies them)
 

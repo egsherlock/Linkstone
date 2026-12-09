@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { App } from './App';
 import { MockBackend, type MockFailure } from './api/mock/mockBackend';
 import { scenarioNames, type ScenarioName } from './api/mock/scenarios';
+import { t } from './text/en';
 
 afterEach(cleanup);
 
@@ -564,6 +565,226 @@ describe('copy switches and a main that looks reset (COPY-OPTIONS 6)', () => {
     await user.click(await screen.findByRole('button', { name: "What's copied" }));
     await user.click(screen.getByRole('switch', { name: /^Camera/ }));
     expect((await screen.findAllByText(/settings? changes?/)).length).toBeGreaterThan(0);
+  });
+});
+
+describe('last batch: order, first copy, unlinked by choice', () => {
+  it('lists the combined History newest first across versions', async () => {
+    const backend = new MockBackend('linked', { speed: 0 });
+    const r = await backend.history({});
+    const times = r.entries.map((e) => e.when);
+    expect([...times].sort().reverse()).toEqual(times);
+    expect(new Set(r.entries.map((e) => e.versionId)).size).toBeGreaterThan(1);
+  });
+
+  it('names the same thing on the card and in the reset question', async () => {
+    const user = userEvent.setup();
+    await start('mainLooksReset');
+    await screen.findByText("Your main's macros changed");
+    await user.click(screen.getByRole('button', { name: /^Update/ }));
+    await within(await screen.findByRole('dialog')).findByText(/Your main's macros look reset/);
+  });
+
+  it('asks plainly on a first copy when the main has far fewer, without "reset" or "before"', async () => {
+    const user = userEvent.setup();
+    await start('firstCopyFewer');
+    await user.click(await screen.findByRole('button', { name: 'Continue' }));
+    // Unanswered, the review row says it quietly.
+    await screen.findByText('Keybinds not copied: your main has far fewer');
+    await user.click(screen.getByRole('button', { name: 'Link now' }));
+    const dialog = await screen.findByRole('dialog');
+    const text = within(dialog).getByText(/^Your main has 2 keybinds; WoW3 has 200\. Copy your main's keybinds to it anyway\?$/);
+    expect(text.textContent).not.toMatch(/reset|before/);
+    expect(within(dialog).getAllByRole('button').map((b) => b.textContent)).toEqual(['Copy anyway', 'Skip keybinds this time']);
+    await user.click(within(dialog).getByRole('button', { name: 'Skip keybinds this time' }));
+    await screen.findByText(/^Linked\./, undefined, { timeout: 10000 });
+  });
+
+  it('says a main with none has no saved settings for a settings group', () => {
+    expect(t.firstCopy('camera', 0, 'WoW3', 14)).toBe("Your main has no saved camera settings; WoW3 has 14. Copy your main's camera to it anyway?");
+    expect(t.firstCopy('nameplates', 1, 'WoW3', 18)).toBe("Your main has 1 nameplate setting; WoW3 has 18. Copy your main's nameplates to it anyway?");
+  });
+
+  it('never nudges to link an account the user unlinked, whatever its preferences say', async () => {
+    await start('unlinkedByChoice');
+    await screen.findByText(/linked to WoW1/);
+    expect(screen.queryByText(/New, not linked yet/)).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Link (it|1 account)/ })).toBeNull();
+  });
+
+  it('says quietly in the finished notes when an old link inside a settings folder was not put back', async () => {
+    const user = userEvent.setup();
+    await start('linkNotRecreated');
+    await user.click(await screen.findByRole('button', { name: /^Link/ }));
+    await user.click(await screen.findByRole('button', { name: 'Link now' }));
+    await user.click(await screen.findByRole('button', { name: /left alone|left as/i }, { timeout: 10000 }));
+    await screen.findByText("An old link in WoW3's settings folder led nowhere, so it wasn't put back.");
+  });
+
+  it("takes the footer note to the unanswered question and its first answer", async () => {
+    const user = userEvent.setup();
+    await start('reviewNotes');
+    await user.click(await screen.findByRole('button', { name: 'Continue' }));
+    const note = await screen.findByRole('button', { name: /Answer the question on/ });
+    await user.click(note);
+    expect(document.activeElement?.textContent).toBe('Skip');
+  });
+});
+
+describe('an undo with several questions asks them one after another', () => {
+  const buttons = (d: HTMLElement) => within(d).getAllByRole('button').map((b) => b.textContent);
+  async function openUndo(name: ScenarioName) {
+    const user = userEvent.setup();
+    const { backend } = await start(name);
+    const undo = vi.spyOn(backend, 'undo');
+    await user.click(await screen.findByRole('button', { name: 'History' }));
+    await user.click((await screen.findAllByRole('button', { name: 'Undo' }))[0]);
+    return { user, undo, dialog: await screen.findByRole('dialog') };
+  }
+
+  it('two questions: each account in turn, Back to the first, answers carried, then runs', async () => {
+    const { user, undo, dialog } = await openUndo('undoTwoQuestions');
+    await within(dialog).findByText('Question 1 of 2');
+    within(dialog).getByText(/WoW2's settings folder is missing or damaged/);
+    expect(buttons(dialog)).toEqual(['Cancel', 'Undo anyway', 'Leave WoW2 as it is']);
+    await user.click(within(dialog).getByRole('button', { name: 'Undo anyway' }));
+    await within(dialog).findByText('Question 2 of 2');
+    within(dialog).getByText(/would now lead into the game folder/);
+    expect(buttons(dialog)).toEqual(['Back', 'Undo anyway', 'Leave WoW4 as it is']);
+    await user.click(within(dialog).getByRole('button', { name: 'Back' }));
+    await within(dialog).findByText('Question 1 of 2');
+    await user.click(within(dialog).getByRole('button', { name: 'Undo anyway' }));
+    // The safe answer for WoW4: it is left out, WoW2's "Undo anyway" is carried.
+    await user.click(await within(dialog).findByRole('button', { name: 'Leave WoW4 as it is' }));
+    await waitFor(() => expect(undo).toHaveBeenCalled());
+    expect(undo.mock.calls[0][0]).toMatchObject({ accounts: ['314159265#2', '314159265#3', '314159265#5'], acceptChangedLinks: true, acceptPartial: false });
+  });
+
+  it('three questions: the partly missing backup first, then each account', async () => {
+    const { user, undo, dialog } = await openUndo('undoThreeQuestions');
+    await within(dialog).findByText('Question 1 of 3');
+    within(dialog).getByText("3 of 5 files are still in the backup. Bring back what's there?");
+    await user.click(within(dialog).getByRole('button', { name: "Bring back what's there" }));
+    await within(dialog).findByText('Question 2 of 3');
+    await user.click(within(dialog).getByRole('button', { name: 'Leave WoW2 as it is' }));
+    await within(dialog).findByText('Question 3 of 3');
+    await user.click(within(dialog).getByRole('button', { name: 'Leave WoW4 as it is' }));
+    await waitFor(() => expect(undo).toHaveBeenCalled());
+    expect(undo.mock.calls[0][0]).toMatchObject({ accounts: ['314159265#3', '314159265#5'], acceptPartial: true });
+    expect(undo.mock.calls[0][0].acceptChangedLinks).toBeUndefined();
+  });
+
+  it("stops at once on the safe answer to a partly missing backup", async () => {
+    const { user, undo, dialog } = await openUndo('undoThreeQuestions');
+    await user.click(await within(dialog).findByRole('button', { name: "Don't bring it back" }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(undo).not.toHaveBeenCalled();
+  });
+
+  it('re-opens the dialog at the first unanswered question when the backend refuses', async () => {
+    const { user, undo, dialog } = await openUndo('undoRefused');
+    await user.click(await within(dialog).findByRole('button', { name: 'Undo anyway' }));
+    await waitFor(() => expect(undo).toHaveBeenCalledTimes(1));
+    // Never a failure: History again, with the question open.
+    const again = await screen.findByRole('dialog', {}, { timeout: 5000 });
+    await within(again).findByText(/WoW2's settings folder is missing or damaged/);
+    expect(screen.queryByText(/Linkstone stopped/)).toBeNull();
+  });
+});
+
+describe('blocking questions are asked, never failed', () => {
+  it('asks about a partly missing backup with the counts, not bringing it back by default', async () => {
+    const user = userEvent.setup();
+    await start('backupMissing');
+    await user.click(await screen.findByRole('button', { name: 'History' }));
+    const line = (await screen.findByText(/^Fixed 1 link/)).closest('li')!;
+    await user.click(within(line as HTMLElement).getByRole('button', { name: 'Undo' }));
+    const dialog = await screen.findByRole('dialog');
+    await within(dialog).findByText("481 of 493 files are still in the backup. Bring back what's there?");
+    expect(within(dialog).getAllByRole('button').map((b) => b.textContent)).toEqual(['Cancel', "Bring back what's there", "Don't bring it back"]);
+  });
+
+  it('says quietly on the review what a guard held back, and the other new row notes', async () => {
+    const user = userEvent.setup();
+    await start('moreRowNotes');
+    await user.click(await screen.findByRole('button', { name: 'Continue' }));
+    await screen.findByText("Macros not copied: your main's look reset");
+    screen.getByText("An old link in WoW2's settings folder leads to D:/Addons/Shared.lua, which isn't a folder, so it's left as it is.");
+    screen.getByText("WoW3 uses the same settings folder as another account, so it's left out.");
+  });
+
+  it('asks on the review when the others already use another main, with the safe choice first', async () => {
+    const user = userEvent.setup();
+    await start('sharedByAnotherTool');
+    await screen.findByRole('heading', { name: 'Which account is your main?' });
+    await user.click(screen.getByRole('radio', { name: 'WoW2' }));
+    await user.click(screen.getByRole('button', { name: 'Continue' }));
+    await screen.findByText("Your accounts already use WoW1's addon settings");
+    screen.getByText("Making WoW2 the main replaces what they all use; WoW1's are kept as a backup.");
+    // Link now is not available until it is answered, and the footer says what is needed.
+    expect(screen.getByRole('button', { name: 'Link now' }).getAttribute('aria-disabled')).toBe('true');
+    screen.getByRole('button', { name: 'Choose which account is the main first.' });
+    await user.click(screen.getByRole('button', { name: 'Keep WoW1 as the main' }));
+    await screen.findByRole('heading', { name: 'Which account is your main?' });
+    expect(screen.getByRole('radio', { name: 'WoW1' }).getAttribute('aria-checked')).toBe('true');
+  });
+
+  it('runs once "Make WoW2 the main" is chosen', async () => {
+    const user = userEvent.setup();
+    await start('sharedByAnotherTool');
+    await user.click(await screen.findByRole('radio', { name: 'WoW2' }));
+    await user.click(screen.getByRole('button', { name: 'Continue' }));
+    await user.click(await screen.findByRole('button', { name: 'Make WoW2 the main' }));
+    await screen.findByText(/WoW2 will be the main\. WoW1's addon settings are kept as a backup\./);
+    await user.click(screen.getByRole('button', { name: 'Link now' }));
+    await screen.findByText(/^Linked\./, undefined, { timeout: 10000 });
+  });
+
+  it('asks in the undo dialog when links changed, leaving the account as it is by default', async () => {
+    const user = userEvent.setup();
+    await start('changedLinksUndo');
+    await user.click(await screen.findByRole('button', { name: 'History' }));
+    await user.click((await screen.findAllByRole('button', { name: 'Undo' }))[0]);
+    const dialog = await screen.findByRole('dialog');
+    await within(dialog).findByText(/The list of links that were inside WoW2's settings folder is missing or damaged/);
+    const buttons = within(dialog).getAllByRole('button').map((b) => b.textContent);
+    expect(buttons).toEqual(['Cancel', 'Undo anyway', 'Leave WoW2 as it is']);
+  });
+
+  it('turns a refusal for an unanswered question back into the question', async () => {
+    const backend = new MockBackend('sharedByAnotherTool', { speed: 0 });
+    const plan = await backend.buildPlan({ versionId: 'wow', kind: 'link', include: ['314159265#3'], link: { addonSettings: true, keybinds: true, macros: true, hudLayout: true, camera: false, nameplates: false, chatOptions: false, gameplayOptions: false }, main: '314159265#2' });
+    expect(plan.questions.map((q) => q.kind)).toContain('othersUseAnotherMain');
+    await expect(backend.applyPlan({ planId: plan.planId }, () => {})).rejects.toMatchObject({ code: 'questionsUnanswered' });
+  });
+
+  it('shows a working folder left in place as a quiet line, not the amber card', async () => {
+    const user = userEvent.setup();
+    await start('tempItemLeft');
+    await user.click(await screen.findByRole('button', { name: 'Continue' }));
+    await user.click(await screen.findByRole('button', { name: 'Link now' }));
+    await screen.findByText(/One of Linkstone's working folders wasn't empty, so it was left in place/, undefined, { timeout: 10000 });
+    expect(screen.queryByText('Nothing was lost.')).toBeNull();
+  });
+
+  it('says in one line why an account will not come back in an undo', async () => {
+    const user = userEvent.setup();
+    await start('backupNotes');
+    await user.click(await screen.findByRole('button', { name: 'History' }));
+    const undos = await screen.findAllByRole('button', { name: 'Undo' });
+    await user.click(undos[undos.length - 1]);
+    await within(await screen.findByRole('dialog')).findByText('WoW3 was left as it is: its backup is damaged.');
+  });
+
+  it('asks before putting back what an account had when its links changed', async () => {
+    const user = userEvent.setup();
+    await start('changedLinksPutBack');
+    await openUnlink(user, 'WoW2');
+    await user.click(await screen.findByRole('radio', { name: /^Put back what it had before linking/ }));
+    await user.click(screen.getByRole('button', { name: 'Unlink' }));
+    const dialog = (await screen.findAllByRole('dialog')).at(-1)!;
+    await within(dialog).findByText(/would now lead into the game folder/);
+    expect(within(dialog).getAllByRole('button').map((b) => b.textContent)).toEqual(['Cancel', 'Undo anyway', 'Leave WoW2 as it is']);
   });
 });
 

@@ -19,6 +19,12 @@ const CODES: ErrorCode[] = [
   'destinationInsideGame',
   'destinationNotUsable',
   'nothingToBackUp',
+  'questionsUnanswered',
+  'mainNotUsable',
+  'newMainNeedsFixing',
+  'backupMissing',
+  'notUndoable',
+  'lookOnly',
 ];
 
 /** Whatever was thrown, as a UiError. Anything that is not one keeps its message for the report. */

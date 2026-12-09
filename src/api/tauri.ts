@@ -49,6 +49,7 @@ export class TauriBackend implements Backend {
   pickFolder: Backend['pickFolder'] = () => call('pick_folder');
   openRestorePoint: Backend['openRestorePoint'] = (req) => call('open_restore_point', req);
   revealVersionFolder: Backend['revealVersionFolder'] = (req) => call('reveal_version_folder', req);
+  revealAttention: Backend['revealAttention'] = (req) => call('reveal_attention', req);
   openSystemSettings: Backend['openSystemSettings'] = (req) => call('open_system_settings', req);
   copyReport: Backend['copyReport'] = () => call('copy_report');
   setUpdateNotice: Backend['setUpdateNotice'] = (req) => call('set_update_notice', req);

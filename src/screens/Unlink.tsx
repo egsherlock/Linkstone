@@ -12,7 +12,7 @@ import { labelOf } from '../logic/versions';
 import { t } from '../text/en';
 import { AccountCard } from '../components/Account';
 import { linkedOnDisk } from '../logic/status';
-import { UndoConfirmBody } from './UndoConfirm';
+import { UndoDialog } from './UndoConfirm';
 import type { Job } from './jobs';
 
 type Outcome = 'copy' | 'before';
@@ -101,36 +101,29 @@ function UnlinkOne({
   if (confirmBefore && account && before) {
     // The same review as any undo: what comes back, what each account has now.
     return (
-      <Modal
+      <UndoDialog
         title={t.unlinkTitle(name)}
+        historyId={before.historyId}
+        versionId={versionId}
+        entryAccounts={[account.id]}
+        accounts={[account.id]}
+        at={before.when}
+        mainLabel={t.unlinkAction}
         onClose={onClose}
-        footer={(close) => (
-          <>
-            <Button onClick={close}>{t.cancel}</Button>
-            <Button
-              variant="primary"
-              main
-              autoFocus
-              onClick={() => {
-                close();
-                onStart({
-                  versionId,
-                  kind: 'undo',
-                  historyId: before.historyId,
-                  accountIds: [account.id],
-                  accounts: [account.id],
-                  acceptPartial: false,
-                  putBack: { when: before.when },
-                });
-              }}
-            >
-              {t.unlinkAction}
-            </Button>
-          </>
-        )}
-      >
-        <UndoConfirmBody historyId={before.historyId} versionId={versionId} accounts={[account.id]} at={before.when} />
-      </Modal>
+        onRun={(run) => {
+          onClose();
+          onStart({
+            versionId,
+            kind: 'undo',
+            historyId: before.historyId,
+            accountIds: [account.id],
+            accounts: [account.id],
+            acceptPartial: run.acceptPartial,
+            putBack: { when: before.when },
+            ...(run.acceptChangedLinks ? { acceptChangedLinks: true } : {}),
+          });
+        }}
+      />
     );
   }
 

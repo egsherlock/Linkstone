@@ -48,6 +48,7 @@ describe('TauriBackend', () => {
     await b.pickFolder();
     await b.openRestorePoint({ historyId: 'h' });
     await b.revealVersionFolder({ versionId: 'v' });
+    await b.revealAttention({ versionId: 'v', attentionId: 'a' });
     await b.openSystemSettings({ page: 'ransomwareProtection' });
     await b.copyReport();
     await b.setUpdateNotice({ on: true });

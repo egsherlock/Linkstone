@@ -1,6 +1,7 @@
 // Named scenarios for the mock backend. Character names, login names and
 // folder numbers are invented; none of them belong to anyone.
 import type {
+  QuestionKind,
   AccountCondition,
   Attention,
   AccountNote,
@@ -47,6 +48,8 @@ export interface MockAccount {
   addonDataSize: 'none' | 'little' | 'normal';
   /** Lines the review screen shows for this account. */
   planNotes?: PlanNote[];
+  /** `AccountView.unlinkedByChoice`: its latest change in this install's history was an unlink. */
+  unlinkedByChoice?: boolean;
 }
 
 export interface MockVersion {
@@ -122,6 +125,16 @@ export interface ScenarioData {
   mainFolderChangesAt?: string;
   /** What a run met that matched nothing (`ApplyResult.attention`). */
   runAttention?: Attention[];
+  /** The others are already linked by another tool to this account (no Linkstone history). */
+  sharedMain?: string;
+  /** `UndoPreview.notBroughtBack`: accounts of an entry that will not come back, and why. */
+  notBroughtBack?: { accountId: string; notes: PlanNote[] }[];
+  /** Undo or put back meets changed links on this account (`changedLinks`). */
+  changedLinks?: { accountId: string; reason: 'recordDamaged' | 'leadsIntoGame' }[];
+  /** The next undo is refused once with `questionsUnanswered` for these kinds, answered or not. */
+  undoRefuseOnce?: QuestionKind[];
+  /** A first copy where the main has far fewer: the main's count, and each account's own (by id). */
+  firstCopyFewer?: { thing: LinkThing; main: number; accounts: Record<string, number> };
   /** The main's file looks reset (`PlanQuestion` mainLooksReset): how many entries it had before. */
   mainLooksReset?: { thing: LinkThing; before: number };
   /** `HistoryResult.storedBytes`. */
@@ -533,7 +546,66 @@ export const scenarios = {
   backupPickerCancelled: () => base({ versions: [retail(retail5()), forever()], backup: { pickerCancelled: true } }),
   backupInsideGame: () => base({ versions: [retail(retail5()), forever()], backup: { refuse: { code: 'destinationInsideGame' } } }),
   backupNothing: () => base({ versions: [retail(retail5()), forever()], backup: { refuse: { code: 'nothingToBackUp', detail: 'noSettingsFolder' } } }),
-  mainLooksReset: (): ScenarioData => ({ ...scenarios.mainChanged(), mainLooksReset: { thing: 'macros', before: 53 } }),
+  // The card names what changed (macros); the question is about the same thing, which looks reset.
+  mainLooksReset: (): ScenarioData => {
+    const d = scenarios.mainChanged();
+    for (const v of d.versions) if (v.changedThings) v.changedThings = ['macros'];
+    return { ...d, mainLooksReset: { thing: 'macros', before: 53 } };
+  },
+  // WoW3 was unlinked on purpose; its saved preference says include (another copy's preferences), and it is new here.
+  unlinkedByChoice: () => {
+    const d = base({ versions: [retail([main(R1), linked(R2), off(R3, 'turnedOff'), linked(R4), linked(R5)]), forever()] });
+    const a = d.versions[0].accounts.find((x) => x.id === id(R3))!;
+    Object.assign(a, { unlinkedByChoice: true, include: true, isNew: true, reason: null });
+    return d;
+  },
+  // Another tool linked WoW2 to WoW5 to WoW1; the user may pick WoW2 as the main.
+  sharedByAnotherTool: () =>
+    base({
+      history: [],
+      sharedMain: id(R1),
+      versions: [retailNew([fresh(R1), linked(R2), linked(R3), linked(R4), linked(R5)])],
+    }),
+  changedLinksUndo: (): ScenarioData => ({ ...scenarios.unlinkAdopted(), changedLinks: [{ accountId: id(R2), reason: 'recordDamaged' }] }),
+  changedLinksPutBack: (): ScenarioData => ({ ...scenarios.linked(), changedLinks: [{ accountId: id(R2), reason: 'leadsIntoGame' }] }),
+  // One undo, two questions: changed links on WoW2 and on WoW4.
+  undoTwoQuestions: (): ScenarioData => ({
+    ...scenarios.unlinkAdopted(),
+    changedLinks: [
+      { accountId: id(R2), reason: 'recordDamaged' },
+      { accountId: id(R4), reason: 'leadsIntoGame' },
+    ],
+  }),
+  // One undo, three questions: a partly missing backup, then changed links on WoW2 and WoW4.
+  undoThreeQuestions: (): ScenarioData => {
+    const d = scenarios.undoTwoQuestions();
+    d.history = [{ ...d.history[0], backup: { kind: 'partial', have: 3, total: 5 } }];
+    return d;
+  },
+  // The backend refuses the first undo for changed links even though it was answered: the dialog re-opens there.
+  undoRefused: (): ScenarioData => ({ ...scenarios.changedLinksUndo(), undoRefuseOnce: ['changedLinks'] }),
+  // Undo of the first link: WoW3's backup is damaged, so it would not come back (`notBroughtBack`).
+  backupNotes: (): ScenarioData => ({ ...scenarios.linked(), notBroughtBack: [{ accountId: id(R3), notes: [{ kind: 'backupDamaged', accountId: id(R3) }] }] }),
+  moreRowNotes: () =>
+    base({
+      history: [],
+      versions: [
+        retailNew([
+          fresh(R1),
+          fresh(R2, { planNotes: [{ kind: 'linkTargetNotAFolder', target: 'D:/Addons/Shared.lua' }] }),
+          fresh(R3, { planNotes: [{ kind: 'sameFolderAsAnother' }] }),
+          fresh(R4, { planNotes: [{ kind: 'heldBack', thing: 'macros', reason: 'mainLooksReset' }] }),
+        ]),
+      ],
+    }),
+  tempItemLeft: () =>
+    base({
+      history: [],
+      versions: firstRunVersions(),
+      runAttention: [{ id: 'att-t', kind: { kind: 'unexpectedTempItem' }, path: '_retail_/Linkstone/working/3', nothingLost: true, help: '' }],
+    }),
+  firstCopyFewer: () => base({ versions: firstRunVersions(), history: [], firstCopyFewer: { thing: 'keybinds', main: 2, accounts: { [id(R3)]: 200 } } }),
+  linkNotRecreated: () => base({ versions: [retail([main(R1), fresh(R2), fresh(R3), fresh(R5)]), forever()], finishNotes: [{ kind: 'linkNotRecreated', accountId: id(R3) }] }),
   newAccount: () =>
     base({
       versions: [retail([main(R1), linked(R2), linked(R3), linked(R5), fresh(R4, { isNew: true }), off(R6, 'notPlayedForAYear')]), forever()],
@@ -705,6 +777,7 @@ export const scenarios = {
       versions: firstRunVersions(),
       runAttention: [
         {
+          id: 'att-1',
           kind: { kind: 'copiedFile', file: 'bindings-cache.wtf' },
           accountId: id(R3),
           path: '_retail_/WTF/Account/314159265#3/bindings-cache.wtf',
@@ -720,6 +793,7 @@ export const scenarios = {
       recovery: {
         attention: [
           {
+            id: 'att-2',
             kind: { kind: 'settingsInTwoPlaces' },
             accountId: id(R2),
             path: '_retail_/WTF/Account/314159265#2/SavedVariables',

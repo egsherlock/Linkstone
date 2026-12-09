@@ -10,7 +10,18 @@ import { Modal } from './Dialog';
  * One small dialog per thing, before any plan runs; the safe choice first and default. The
  * answer is the list to copy anyway, sent back on the request as `copyResetMain`.
  */
-export function ResetQuestion({ questions, onDone, onCancel }: { questions: Reset[]; onDone: (copyAnyway: LinkThing[]) => void; onCancel: () => void }) {
+export function ResetQuestion({
+  questions,
+  onDone,
+  onCancel,
+  nameOf,
+}: {
+  questions: Reset[];
+  onDone: (copyAnyway: LinkThing[]) => void;
+  onCancel: () => void;
+  /** Names the account a first copy is compared with. */
+  nameOf: (id: string) => string;
+}) {
   const [i, setI] = useState(0);
   const [copy, setCopy] = useState<LinkThing[]>([]);
   const q = questions[i];
@@ -24,7 +35,8 @@ export function ResetQuestion({ questions, onDone, onCancel }: { questions: Rese
   return (
     <Modal
       key={q.thing}
-      title={t.mainLooksResetTitle(thingName[q.thing])}
+      // A first copy (`comparedWith`) has no "before": it says plainly that the main has far fewer.
+      title={q.comparedWith ? t.firstCopyTitle(thingName[q.thing]) : t.mainLooksResetTitle(thingName[q.thing])}
       onClose={onCancel}
       footer={() => (
         <>
@@ -35,7 +47,9 @@ export function ResetQuestion({ questions, onDone, onCancel }: { questions: Rese
         </>
       )}
     >
-      <p className="font-medium text-ink">{t.mainLooksReset(thingName[q.thing], q.before, q.now)}</p>
+      <p className="font-medium text-ink">
+        {q.comparedWith ? t.firstCopy(q.thing, q.now, nameOf(q.comparedWith), q.before) : t.mainLooksReset(thingName[q.thing], q.before, q.now)}
+      </p>
     </Modal>
   );
 }

@@ -9,11 +9,11 @@ import { dur, ease } from '../ui/motion';
  * Shown from the file itself wherever it stands still; the finished state
  * draws the same geometry inline so its two parts can close together.
  */
-export function AppMark({ withName = true }: { withName?: boolean }) {
+export function AppMark({ withName = true, nameClass = '' }: { withName?: boolean; nameClass?: string }) {
   return (
     <span className="inline-flex items-center gap-2">
       <img src={markUrl} width={24} height={24} alt="" aria-hidden="true" draggable={false} className="block select-none" />
-      {withName && <Wordmark className="text-[15px] tracking-[0.08em]" />}
+      {withName && <Wordmark className={`text-[15px] tracking-[0.08em] ${nameClass}`} />}
     </span>
   );
 }

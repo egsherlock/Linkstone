@@ -23,7 +23,7 @@ export const linkedOnDisk = (a: Pick<AccountView, 'uses' | 'conditions'>) => (a.
 
 /** One status per account, from what the core found on disk. */
 export function accountStatus(
-  a: Pick<AccountView, 'isMain' | 'include' | 'conditions' | 'isNew'> & Partial<Pick<AccountView, 'uses'>>,
+  a: Pick<AccountView, 'isMain' | 'include' | 'conditions' | 'isNew'> & Partial<Pick<AccountView, 'uses' | 'unlinkedByChoice'>>,
   v: VersionState,
 ): AccountStatus {
   // The main's row always says Main, in every state (CLARITY fix 1); the others are not checked when Linkstone can only look.
@@ -32,8 +32,10 @@ export function accountStatus(
   if (!v.hasMain) return 'notLinked';
   if (a.conditions.includes('broken')) return 'needsFixing';
   // Switched off but still linked on disk: it is still linked, whatever the preference says.
-  if (!a.include && !linkedOnDisk({ uses: a.uses ?? [], conditions: a.conditions })) return a.isNew ? 'newNotLinked' : 'notLinked';
-  if (a.conditions.includes('notLinked')) return a.isNew ? 'newNotLinked' : 'notLinked';
+  // An account the user unlinked is never "New, not linked yet", whatever preferences are loaded.
+  const isNew = a.isNew && !a.unlinkedByChoice;
+  if (!a.include && !linkedOnDisk({ uses: a.uses ?? [], conditions: a.conditions })) return isNew ? 'newNotLinked' : 'notLinked';
+  if (a.conditions.includes('notLinked')) return isNew ? 'newNotLinked' : 'notLinked';
   if (a.conditions.includes('changed')) return 'needsUpdate';
   return 'linked';
 }

@@ -28,7 +28,31 @@ export type Job =
       accounts?: string[];
       /** "Put back what it had before linking": the finished screen says "WoW3 has what it had before 7 Dec." */
       putBack?: { when: string };
+      /** Answers `changedLinks` with "Undo anyway". */
+      acceptChangedLinks?: boolean;
     };
 
 export const jobAccounts = (job: Job): string[] =>
   job.kind === 'undo' ? job.accountIds : job.plan.accounts.filter((a) => a.include).map((a) => a.accountId);
+
+/** An undo the backend refused with `questionsUnanswered`: History re-opens its dialog there. */
+export type UndoReopen = {
+  historyId: string;
+  accounts?: string[];
+  putBack?: { when: string };
+  answers: { partial?: boolean; changed: Record<string, boolean> };
+  unanswered: import('../api/types').QuestionKind[];
+};
+
+/** The answers an undo job carried, and what it was refused for, as a re-opened dialog. */
+export function reopenFrom(job: Extract<Job, { kind: 'undo' }>, unanswered: import('../api/types').QuestionKind[]): UndoReopen {
+  const changed: Record<string, boolean> = {};
+  for (const id of job.accountIds) changed[id] = !!job.acceptChangedLinks;
+  return {
+    historyId: job.historyId,
+    accounts: job.putBack ? job.accounts : undefined,
+    putBack: job.putBack,
+    answers: { partial: job.acceptPartial || undefined, changed },
+    unanswered,
+  };
+}

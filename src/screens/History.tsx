@@ -8,14 +8,14 @@ import { useBackup } from '../logic/useBackup';
 import { toUiError } from '../logic/failure';
 import { useApp } from '../state/app';
 import { Button, TextButton } from '../components/Button';
-import { Modal } from '../components/Dialog';
 import { VersionIcon } from '../components/VersionIcon';
 import { displayNames } from '../logic/accounts';
 import { thingsText } from '../logic/loses';
 import { dayAndTime, dayHeading, formatBytes, timeOfDay } from '../logic/time';
 import { labelOf } from '../logic/versions';
 import { joinList, t } from '../text/en';
-import { UndoConfirmBody } from './UndoConfirm';
+import { UndoDialog } from './UndoConfirm';
+import type { UndoReopen } from './jobs';
 import type { Job } from './jobs';
 
 /**
@@ -29,6 +29,7 @@ export function HistoryPage({
   onUndo,
   onChangeMain,
   autoConfirm,
+  reopen,
 }: {
   /** Opened from a version's page ("History for Retail"): that version's filter chosen. */
   initialFilter?: string;
@@ -37,6 +38,8 @@ export function HistoryPage({
   onChangeMain: (versionId: string) => void;
   /** Dev only: open the first undo confirmation. */
   autoConfirm?: boolean;
+  /** An undo refused with `questionsUnanswered`: its dialog opens again at the first unanswered question. */
+  reopen?: UndoReopen;
 }) {
   const { backend, now, info, scan } = useApp();
   const lookOnly = !!info.lookOnly;
@@ -44,7 +47,8 @@ export function HistoryPage({
   // Each version's own accounts, for its own names and nicknames (WoW2 on Retail and on Forever may differ).
   const [details, setDetails] = useState<Record<string, VersionDetail>>({});
   const [filter, setFilter] = useState<string | null>(initialFilter ?? null);
-  const [confirming, setConfirming] = useState<HistoryEntry | null>(null);
+  const [confirming, setConfirmingRaw] = useState<HistoryEntry | null>(null);
+  const setConfirming = setConfirmingRaw;
   const [fresh, setFresh] = useState<Set<string>>(new Set());
   const [readError, setReadError] = useState<UiError | null>(null);
   const [actionError, setActionError] = useState<UiError | null>(null);
@@ -82,8 +86,11 @@ export function HistoryPage({
     void Promise.resolve()
       .then(loadOrSay)
       .then((r) => {
-      if (r && autoConfirm) setConfirming(r.entries.find((e) => e.undoable && e.backup.kind === 'ok') ?? null);
+      if (r && reopen) setConfirming(r.entries.find((e) => e.id === reopen.historyId) ?? null);
+      else if (r && autoConfirm) setConfirming(r.entries.find((e) => e.undoable && e.backup.kind === 'ok') ?? null);
     });
+    // `reopen` is read once, on arrival.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loadOrSay, autoConfirm]);
   // The version a backup copies: the one chosen in the filter, else the one History was opened from.
   const backupId = (filter && scan.versions.some((v) => v.id === filter) ? filter : initialFilter && scan.versions.some((v) => v.id === initialFilter) ? initialFilter : scan.versions[0]?.id) ?? '';
@@ -256,37 +263,36 @@ export function HistoryPage({
       )}
 
       {confirming && (
-        <Modal
+        <UndoDialog
+          key={confirming.id}
           title={t.undoTitle}
+          historyId={confirming.id}
+          versionId={confirming.versionId}
+          entryAccounts={confirming.accountIds}
+          accounts={reopen?.historyId === confirming.id ? reopen.accounts : undefined}
+          backup={confirming.backup}
+          entry={confirming}
+          mainLabel={t.undo}
+          reopen={reopen?.historyId === confirming.id ? reopen : undefined}
           onClose={() => setConfirming(null)}
-          footer={(close) => (
-            <>
-              <Button onClick={close}>{t.cancel}</Button>
-              <Button
-                variant="primary"
-                main
-                autoFocus
-                onClick={() =>
-                  onUndo({ versionId: confirming.versionId, kind: 'undo', historyId: confirming.id, accountIds: confirming.accountIds, acceptPartial: confirming.backup.kind === 'partial' })
-                }
-              >
-                {confirming.backup.kind === 'partial' ? t.undoWhatsLeft : t.undo}
-              </Button>
-            </>
-          )}
-        >
-          <UndoConfirmBody
-            historyId={confirming.id}
-            versionId={confirming.versionId}
-            backup={confirming.backup}
-            entry={confirming}
-            onMainChangedSince={() => {
-              // Not an error: the line itself says what to do.
-              setAfterMainChange((s) => new Set(s).add(confirming.id));
-              setConfirming(null);
-            }}
-          />
-        </Modal>
+          onRun={(run) =>
+            onUndo({
+              versionId: confirming.versionId,
+              kind: 'undo',
+              historyId: confirming.id,
+              accountIds: run.accounts ?? confirming.accountIds,
+              ...(run.accounts ? { accounts: run.accounts } : {}),
+              acceptPartial: run.acceptPartial,
+              ...(run.acceptChangedLinks ? { acceptChangedLinks: true } : {}),
+              ...(reopen?.historyId === confirming.id && reopen.putBack ? { putBack: reopen.putBack } : {}),
+            })
+          }
+          onMainChangedSince={() => {
+            // Not an error: the line itself says what to do.
+            setAfterMainChange((s) => new Set(s).add(confirming.id));
+            setConfirming(null);
+          }}
+        />
       )}
     </div>
   );

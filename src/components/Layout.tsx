@@ -137,9 +137,16 @@ export function FooterNote({ tone, children, onClick }: { tone: keyof typeof not
       <span className="min-w-0 max-w-[360px]">{children}</span>
     </span>
   );
+  // With onClick it is a real button (it takes the person to what the note is about).
   return (
-    <span role="status" aria-live="polite" className="fade-in min-w-0" onClick={onClick}>
-      {body}
+    <span role="status" aria-live="polite" className="fade-in min-w-0">
+      {onClick ? (
+        <button type="button" onClick={onClick} className="rounded-sm text-left underline decoration-current/40 underline-offset-[3px] hover:decoration-current">
+          {body}
+        </button>
+      ) : (
+        body
+      )}
     </span>
   );
 }

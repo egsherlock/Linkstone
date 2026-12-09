@@ -57,6 +57,7 @@ export type { PlanQuestion } from '../bindings/PlanQuestion';
 export type { Blocker } from '../bindings/Blocker';
 export type { ErrorCode } from '../bindings/ErrorCode';
 export type { UiError } from '../bindings/UiError';
+export type { QuestionKind } from '../bindings/QuestionKind';
 export type { AccountStep } from '../bindings/AccountStep';
 export type { ProgressEvent } from '../bindings/ProgressEvent';
 export type { FinishNote } from '../bindings/FinishNote';

@@ -13,6 +13,7 @@ import { InlineNote } from './components/Notice';
 import { Spinner } from './components/Spinner';
 import { AccountRowText } from './components/Account';
 import { VersionCodeContext } from './ui/versionContext';
+import type { UndoReopen } from './screens/jobs';
 import { ResetQuestion } from './components/ResetQuestion';
 import { resetQuestions } from './logic/resetQuestions';
 import type { LinkThing } from './api/types';
@@ -61,6 +62,8 @@ type View =
       section: Section;
       openAccount?: string;
       autoConfirm?: boolean;
+      /** An undo refused with `questionsUnanswered`: its dialog opens again in History. */
+      undoReopen?: UndoReopen;
       autoOpen?: 'safe';
       /** History opened from a version's page: that version's filter chosen. */
       historyFilter?: string;
@@ -91,7 +94,7 @@ export function App({ backend, now = () => new Date() }: { backend: Backend; now
   const [scan, setScan] = useState<ScanResult | null>(null);
   const [view, setView] = useState<View>(() => (devParams().screen === 'icons' ? { name: 'icons' } : { name: 'loading' }));
   // "Your main's macros look reset": asked before a one-press Update or Fix runs.
-  const [resetAsk, setResetAsk] = useState<{ questions: ReturnType<typeof resetQuestions>; go: (copyResetMain: LinkThing[]) => Promise<void> } | null>(null);
+  const [resetAsk, setResetAsk] = useState<{ questions: ReturnType<typeof resetQuestions>; nameOf: (id: string) => string; go: (copyResetMain: LinkThing[]) => Promise<void> } | null>(null);
   const [banners, setBanners] = useState<Banner[]>([]);
   // What start-up recovery found that matched nothing: shown on Home until dismissed.
   const [attention, setAttention] = useState<Attention[]>([]);
@@ -163,7 +166,8 @@ export function App({ backend, now = () => new Date() }: { backend: Backend; now
       // The one-press Update and Fix ask about a main that looks reset too, before anything runs.
       const resets = resetQuestions(plan, req as { copyResetMain?: LinkThing[] });
       if (resets.length > 0) {
-        setResetAsk({ questions: resets, go: async (copyResetMain) => {
+        const names = displayNames(d.accounts);
+        setResetAsk({ questions: resets, nameOf: (id) => names.get(id) ?? id, go: async (copyResetMain) => {
           const r = { ...req, copyResetMain };
           start({ versionId, kind, plan: await backend.buildPlan(r), req: r }, here);
         } });
@@ -183,7 +187,8 @@ export function App({ backend, now = () => new Date() }: { backend: Backend; now
         if (d.card.kind === 'newAccount') setView({ name: 'firstRun', versionId, step: 'review', scope: [d.card.accountId], back: here });
         return;
       case 'linkRest': {
-        const ids = d.accounts.filter((a: AccountView) => !a.isMain && a.include && a.conditions.includes('notLinked')).map((a) => a.id);
+        // Never an account the user unlinked, whoever's preferences are loaded.
+        const ids = d.accounts.filter((a: AccountView) => !a.isMain && a.include && !a.unlinkedByChoice && a.conditions.includes('notLinked')).map((a) => a.id);
         setView({ name: 'firstRun', versionId, step: 'review', scope: ids, back: here });
         return;
       }
@@ -423,6 +428,7 @@ export function App({ backend, now = () => new Date() }: { backend: Backend; now
           {resetAsk && (
             <ResetQuestion
               questions={resetAsk.questions}
+              nameOf={resetAsk.nameOf}
               onCancel={() => setResetAsk(null)}
               onDone={(copy) => {
                 const ask = resetAsk;
@@ -509,6 +515,7 @@ export function App({ backend, now = () => new Date() }: { backend: Backend; now
                 );
             }}
             onHistory={() => setView({ name: 'shell', versionId: view.job.versionId, section: 'history' })}
+            onUndoQuestions={(reopen) => setView({ name: 'shell', versionId: view.job.versionId, section: 'history', undoReopen: reopen })}
             onDone={async () => {
               const r = await refreshScan();
               goHome(r, view.job.versionId);
@@ -566,6 +573,7 @@ export function App({ backend, now = () => new Date() }: { backend: Backend; now
                   onUndo={(job) => start(job, { name: 'shell', versionId: job.versionId, section: 'history' })}
                   onChangeMain={(versionId: string) => setView({ name: 'changeMain', versionId })}
                   autoConfirm={view.autoConfirm}
+                  reopen={view.undoReopen}
                 />
               )}
               {view.section === 'settings' && (

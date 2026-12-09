@@ -97,7 +97,7 @@ export function SettingsPage({
 
       {/* This version: a card of its own, headed by the version itself, so it reads apart from the app-wide settings below. */}
       <section aria-labelledby="settings-version" className="mt-6 overflow-hidden rounded-card border border-line bg-surface">
-        <div className="flex items-center gap-3.5 border-b border-line px-4 py-3.5">
+        <div className="flex items-center gap-3.5 px-4 py-3.5">
           <VersionIcon code={version.code} size={24} />
           <div className="min-w-0 flex-1">
             <h2 id="settings-version" className="text-title font-semibold text-ink">
@@ -108,9 +108,6 @@ export function SettingsPage({
           <Button size="sm" disabled={!canChange} onClick={onChangeMain}>
             {t.changeMain}
           </Button>
-        </div>
-        <div className="px-4 py-3.5">
-          <p className="text-small leading-5 text-ink-2">{t.alwaysLinked}</p>
         </div>
       </section>
 

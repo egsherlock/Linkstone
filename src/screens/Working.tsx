@@ -24,7 +24,7 @@ import { joinList, reasonText, t, thingName } from '../text/en';
 import { dayMonth } from '../logic/time';
 import { Modal } from '../components/Dialog';
 import { UndoConfirmBody } from './UndoConfirm';
-import { jobAccounts, type Job } from './jobs';
+import { jobAccounts, reopenFrom, type Job, type UndoReopen } from './jobs';
 import { ease } from '../ui/motion';
 
 const clock = () => performance.now();
@@ -39,6 +39,9 @@ function noteText(note: FinishNote, nameOf: (id: string) => string): string {
       return t.characterKeybinds(note.count);
     case 'keybindsBroughtBack':
       return t.keybindsBroughtBack(nameOf(note.accountId));
+    case 'linkNotRecreated':
+      // An old link inside a settings folder had no destination: one quiet line.
+      return t.linkNotRecreated(nameOf(note.accountId));
   }
 }
 
@@ -72,6 +75,7 @@ export function Working({
   onPreviewOnly,
   onPlanChanged,
   onHistory,
+  onUndoQuestions,
   onCheckAgain,
 }: {
   /** After a run that stopped because the main's folder changed: look again and show where things stand. */
@@ -81,6 +85,8 @@ export function Working({
   /** The look-only build cannot run this: back to the button's screen, with a quiet note. */
   onPreviewOnly: () => void;
   onHistory: () => void;
+  /** An undo refused with `questionsUnanswered`: re-open its dialog in History. */
+  onUndoQuestions: (reopen: UndoReopen) => void;
   job: Job;
   onDone: () => void;
   onUndo: (job: Job) => void;
@@ -133,7 +139,12 @@ export function Working({
       try {
         if (job.kind === 'undo') {
           res = await backend.undo(
-            job.accounts?.length ? { historyId: job.historyId, acceptPartial: job.acceptPartial, accounts: job.accounts } : { historyId: job.historyId, acceptPartial: job.acceptPartial },
+            {
+              historyId: job.historyId,
+              acceptPartial: job.acceptPartial,
+              ...(job.accounts?.length ? { accounts: job.accounts } : {}),
+              ...(job.acceptChangedLinks ? { acceptChangedLinks: true } : {}),
+            },
             onProgress,
           );
         } else {
@@ -148,6 +159,12 @@ export function Working({
         const error = toUiError(e);
         if (actionOutcome(error) === 'preview') onPreviewOnly();
         else if (error.code === 'planChanged') onPlanChanged();
+        // A blocking question was left unanswered: never a failure; back to where it is asked.
+        else if (error.code === 'questionsUnanswered') {
+          // An undo goes back to its dialog, at the first question still to answer.
+          if (job.kind === 'undo') onUndoQuestions(reopenFrom(job, error.unanswered ?? []));
+          else onPlanChanged();
+        }
         else {
           setRefusedBefore(false);
           setRefused(error);
@@ -161,6 +178,11 @@ export function Working({
       if (res.refused) {
         if (res.refused.code === 'notAvailableYet') onPreviewOnly();
         else if (res.refused.code === 'planChanged') onPlanChanged();
+        else if (res.refused.code === 'questionsUnanswered') {
+          // An undo goes back to its dialog, at the first question still to answer.
+          if (job.kind === 'undo') onUndoQuestions(reopenFrom(job, res.refused.unanswered ?? []));
+          else onPlanChanged();
+        }
         else {
           setRefusedBefore(true);
           setRefused(res.refused);
@@ -172,7 +194,7 @@ export function Working({
       if (res.notes.length) setNotes((n) => [...n, ...res.notes]);
       backend.versionDetail({ versionId: job.versionId }).then(setAfter, () => undefined);
     },
-    [backend, job, onProgress, onCancelled, onPreviewOnly, onPlanChanged],
+    [backend, job, onProgress, onCancelled, onPreviewOnly, onPlanChanged, onUndoQuestions],
   );
 
   useEffect(() => {
@@ -477,7 +499,7 @@ export function Working({
               <p className="rise-in mt-2 max-w-[62ch] text-lead text-ink-2">{t.mainFolderChangedBody(mainName || t.yourMain, putBackName)}</p>
             )}
 
-            {closeHeld && <InfoCard className="mt-4">{t.closingHeld}</InfoCard>}
+            {closeHeld && !waiting && <InfoCard className="mt-4">{t.closingHeld}</InfoCard>}
             {/* The game is open: one amber line, no box, no breathing dot (POLISH 2.7, 7). */}
             {(waiting || resumed !== null) && !finished && (
               <InlineNote tone={waiting ? 'warn' : 'info'} className="rise-in mt-4 text-body">
@@ -594,7 +616,7 @@ export function Working({
 
             {/* What the run found: below the list, the follow-up after the result (POLISH 5.4.3). */}
             {finished && result?.attention && result.attention.length > 0 && (
-              <AttentionNotice afterRun className="mt-5" items={result.attention} nameOf={(id) => names.get(id) ?? ''} />
+              <AttentionNotice afterRun versionId={job.versionId} className="mt-5" items={result.attention} nameOf={(id) => names.get(id) ?? ''} />
             )}
             {finished && !anyFailed && !stoppedEarly && tips.length > 0 && (
               <ul className="mt-5 flex flex-col gap-1.5 text-small leading-5 text-ink-2">
@@ -610,7 +632,7 @@ export function Working({
             )}
             {finished && notes.length > 0 && (
               <Expander className="rise-in mt-3" label={t.leftAlone(notes.length)} labelClass="text-small text-ink-2">
-                <ul className="flex flex-col gap-1.5 pt-1 pl-6 text-small leading-snug text-ink-2">
+                <ul className="flex flex-col gap-1.5 pt-1 pl-6 text-small text-ink-2">
                   {notes.map((n, i) => (
                     <li key={i}>{noteText(n, nameOf)}</li>
                   ))}

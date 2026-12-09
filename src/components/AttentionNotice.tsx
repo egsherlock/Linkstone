@@ -3,7 +3,8 @@ import type { Attention } from '../api/types';
 import { t } from '../text/en';
 import { fileWhat } from '../logic/attention';
 
-import { Button } from './Button';
+import { Button, TextButton } from './Button';
+import { useBackend } from '../state/app';
 import { CopyReportButton } from './CopyReport';
 
 /** The places, for "Copy report" only: they carry folder names the screen never shows. */
@@ -20,8 +21,11 @@ export function AttentionNotice({
   nameOf,
   onDismiss,
   afterRun,
+  versionId,
   className = '',
 }: {
+  /** With it, each place gets "Show in File Explorer" (`reveal_attention`). */
+  versionId?: string;
   /** From a run: the version is look-only until a person has looked (CONTRACT), so say so. */
   afterRun?: boolean;
   items: Attention[];
@@ -30,11 +34,33 @@ export function AttentionNotice({
   onDismiss?: () => void;
   className?: string;
 }) {
+  const backend = useBackend();
   if (!items.length) return null;
+  // One of Linkstone's own working folders was not empty and was left in place: not a failure,
+  // so a quiet line with the folder and "Show in File Explorer", never the amber card.
+  const quiet = items.filter((a) => a.kind.kind === 'unexpectedTempItem');
+  const loud = items.filter((a) => a.kind.kind !== 'unexpectedTempItem');
+  const reveal = (a: Attention) =>
+    versionId && (
+      <TextButton className="text-small" onClick={() => void backend.revealAttention({ versionId, attentionId: a.id }).catch(() => undefined)}>
+        {t.showInFileManager()}
+      </TextButton>
+    );
+  const quietLines = quiet.length > 0 && (
+    <ul className={`flex flex-col gap-1 text-small text-ink-2 ${loud.length ? 'mt-3' : className}`}>
+      {quiet.map((a) => (
+        <li key={a.id}>
+          {t.tempItemLeft(a.path)} {reveal(a)}
+        </li>
+      ))}
+    </ul>
+  );
+  if (!loud.length) return <div role="status">{quietLines}</div>;
   return (
+    <>
     <section role="status" className={`rise-in rounded-card border border-warn/35 bg-surface px-5 py-4 ${className}`}>
       <ul className="flex flex-col gap-3">
-        {items.map((a, i) => (
+        {loud.map((a, i) => (
           <li key={i} className="flex items-start gap-3">
             <CircleAlert size={18} strokeWidth={1.75} className="mt-[2px] shrink-0 text-warn" aria-hidden="true" />
             <div className="min-w-0 flex-1 text-body leading-[21px]">
@@ -43,13 +69,14 @@ export function AttentionNotice({
                 {a.nothingLost && <span className="text-ink">{t.nothingLost} </span>}
                 {a.help}
               </p>
+              {versionId && <p className="mt-1">{reveal(a)}</p>}
             </div>
           </li>
         ))}
       </ul>
       {afterRun && <p className="mt-2.5 pl-7 text-small text-ink-3">{t.attentionIntro}</p>}
       <div className="mt-4 flex justify-end gap-2">
-        <CopyReportButton extra={report(items)} />
+        <CopyReportButton extra={report(loud)} />
         {onDismiss && (
           <Button size="sm" variant="quiet" onClick={onDismiss}>
             {t.gotIt}
@@ -57,5 +84,7 @@ export function AttentionNotice({
         )}
       </div>
     </section>
+    {quietLines}
+    </>
   );
 }

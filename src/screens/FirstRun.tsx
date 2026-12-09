@@ -24,7 +24,7 @@ import { accountIsOld, compareAccountsByPlay, displayNames } from '../logic/acco
 import { losesLine, summaryLine, thingOrder } from '../logic/loses';
 import { groupByLogin } from '../logic/groups';
 import { labelOf } from '../logic/versions';
-import { reasonText, t, thingName } from '../text/en';
+import { joinList, reasonText, t, thingName } from '../text/en';
 import { tr } from '../ui/motion';
 import type { Job } from './jobs';
 
@@ -152,6 +152,10 @@ export function FirstRun({
           onStart={onStart}
           previewOnly={!!previewOnly}
           planChanged={!!planChanged}
+          onKeepMain={(id) => {
+            setMainId(id);
+            go('pick');
+          }}
         />
       )}
     </FocusedLayout>
@@ -324,7 +328,10 @@ function Review({
   onStart,
   previewOnly,
   planChanged,
+  onKeepMain,
 }: {
+  /** "Keep WoW1 as the main": back to the pick with that account chosen. */
+  onKeepMain?: (id: string) => void;
   previewOnly: boolean;
   planChanged: boolean;
   detail: VersionDetail;
@@ -351,6 +358,8 @@ function Review({
   const [blockers, setBlockers] = useState<Blocker[]>([]);
   const [resetAsk, setResetAsk] = useState<{ req: BuildPlanRequest; questions: ReturnType<typeof resetQuestions> } | null>(null);
   const backup = useBackup(detail.version.id);
+  const [replaceShared, setReplaceShared] = useState(false);
+  const sharedRef = useRef<HTMLDivElement>(null);
   const [busy, setBusy] = useState(false);
   const [planError, setPlanError] = useState<UiError | null>(null);
   const [planAttempt, setPlanAttempt] = useState(0);
@@ -429,8 +438,12 @@ function Review({
   const nothingOn = !thingOrder.some((x) => link[x]);
   const hard = blockers.filter((b) => b.kind !== 'gameRunning' && b.kind !== 'battleNetUpdating');
   const soft = blockers.filter((b) => b.kind === 'gameRunning' || b.kind === 'battleNetUpdating');
+  // The others are already linked to another main (by another tool), and a different one was picked.
+  const shared = plan?.questions.find((q): q is Extract<typeof q, { kind: 'othersUseAnotherMain' }> => q.kind === 'othersUseAnotherMain');
   const disabledWhy = hard.length
     ? t.cantLinkHere
+    : shared && !replaceShared
+      ? t.sharedFirst
     : unanswered
       ? t.answerFirst(nameOf(unanswered.id))
       : on.length === 0
@@ -439,9 +452,15 @@ function Review({
           ? t.nothingToLink
           : null;
 
+  const goToQuestion = () => {
+    const el = shared && !replaceShared ? sharedRef.current : unanswered ? questionRefs.current[unanswered.id] : null;
+    if (!el) return;
+    el.scrollIntoView?.({ block: 'center', behavior: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+    el.querySelector<HTMLButtonElement>('button')?.focus({ preventScroll: true });
+  };
   const start = async () => {
     if (disabledWhy) {
-      if (unanswered) questionRefs.current[unanswered.id]?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      goToQuestion();
       return;
     }
     if (lookOnly) {
@@ -466,6 +485,7 @@ function Review({
             .map(([k]) => k)
         : undefined,
       takeOver,
+      ...(replaceShared ? { replaceShared: true } : {}),
     };
     await go(req);
   };
@@ -497,6 +517,7 @@ function Review({
   const resetDialog = resetAsk && (
     <ResetQuestion
       questions={resetAsk.questions}
+      nameOf={nameOf}
       onCancel={() => setResetAsk(null)}
       onDone={(copyResetMain) => {
         const req = { ...resetAsk.req, copyResetMain };
@@ -530,7 +551,10 @@ function Review({
           onEscape={onBack}
           left={
             disabledWhy ? (
-              <FooterNote tone="answer">{disabledWhy}</FooterNote>
+              // The note takes you to the question it refers to, and to its first answer (POLISH 2.12).
+              <FooterNote tone="answer" onClick={goToQuestion}>
+                {disabledWhy}
+              </FooterNote>
             ) : lookOnly ? (
               <FooterNote tone="hint">{t.previewFooter}</FooterNote>
             ) : (
@@ -556,17 +580,20 @@ function Review({
         <span className="text-ink">{summaryLine(on.length, nameOf(mainId), link, lookOnly)}</span>
       </p>
       {/* What's copied, as words above and as the same switches as Settings here (POLISH 8.4). */}
-      <Expander className="mt-3" label={t.whatsCopied} labelClass="text-small text-ink-2" defaultOpen={openChange}>
-        <div className="pt-3">
-          <CopySwitches link={link} onChange={(thing, v) => setLink((s) => ({ ...s, [thing]: v }))} />
-        </div>
-      </Expander>
-      {/* The extra copy of everything, offered once and quietly, for people who want one before they start. */}
-      {BACKUP_BUILT && !backup.result && !backup.error && !backup.running && (
-        <p className="mt-2 text-small">
-          <BackupLink b={backup} />
-        </p>
-      )}
+      {/* What's copied (the same switches as Settings, POLISH 8.4), and on the same line, once and quietly,
+          the extra copy of everything for people who want one before they start. */}
+      <div className="relative mt-3">
+        <Expander label={t.whatsCopied} labelClass="text-small text-ink-2" defaultOpen={openChange}>
+          <div className="pt-3">
+            <CopySwitches link={link} onChange={(thing, v) => setLink((s) => ({ ...s, [thing]: v }))} />
+          </div>
+        </Expander>
+        {BACKUP_BUILT && !backup.result && !backup.error && !backup.running && (
+          <span className="absolute top-0.5 right-0 text-small">
+            <BackupLink b={backup} />
+          </span>
+        )}
+      </div>
       <BackupStatus b={backup} version={version} className="mt-3" />
 
       {[...hard, ...soft].map((b) => {
@@ -579,6 +606,35 @@ function Review({
       })}
 
       {planChanged && <InlineNote className="rise-in mt-4">{t.planChangedReview}</InlineNote>}
+      {/* Asked before Link now can be pressed, as carefully as "which settings win": the safe choice first. */}
+      {shared && (
+        <div ref={sharedRef} className="rise-in mt-5 rounded-card border border-warn/35 bg-surface px-5 py-4">
+          <div className="flex items-start gap-3">
+            <CircleAlert size={18} strokeWidth={1.75} className="mt-[2px] shrink-0 text-warn" aria-hidden="true" />
+            <div className="min-w-0 flex-1">
+              <p className="text-body font-semibold text-ink">{t.othersUseAnotherMainTitle(nameOf(shared.accountId))}</p>
+              {replaceShared ? (
+                <p className="mt-1 text-body text-ink-2">
+                  {t.madeMainAnswer(nameOf(mainId), nameOf(shared.accountId))}{' '}
+                  <TextButton onClick={() => setReplaceShared(false)}>{t.change}</TextButton>
+                </p>
+              ) : (
+                <p className="mt-1 text-body text-ink-2">{t.othersUseAnotherMain(nameOf(shared.accountId), nameOf(mainId))}</p>
+              )}
+            </div>
+          </div>
+          {!replaceShared && (
+            <div className="mt-4 flex flex-wrap justify-end gap-2">
+              <Button size="sm" onClick={() => onKeepMain?.(shared.accountId)}>
+                {t.keepAsMain(nameOf(shared.accountId))}
+              </Button>
+              <Button size="sm" onClick={() => setReplaceShared(true)}>
+                {t.makeMain(nameOf(mainId))}
+              </Button>
+            </div>
+          )}
+        </div>
+      )}
       {actionError && (
         <ActionNotice key={noticeKey} className="mt-4" error={actionError} version={version} onDismiss={() => setActionError(null)} />
       )}
@@ -640,6 +696,21 @@ function ReviewRow({
     if (plan?.alreadyLinked) lines.push(<p key="al" className="text-ink-2">{t.alreadyLinked}</p>);
     const loses = plan ? losesLine(plan.loses, link, plan.settingChanges) : t.losesNothing;
     if (!(plan?.alreadyLinked && loses === t.losesNothing)) lines.push(<p key="lo" className="text-ink-2">{loses}</p>);
+    // The main has far fewer than this account (a first copy, unanswered): said quietly, per thing.
+    {
+      // Things a guard held back for this account: `heldBack` notes (and `mainHasFarLess`), said quietly.
+      const held = (reason: 'mainHasFarLess' | 'mainLooksReset') => [
+        ...new Set([
+          ...(reason === 'mainHasFarLess' ? (plan?.mainHasFarLess ?? []) : []),
+          ...notes.flatMap((n) => (n.kind === 'heldBack' && n.reason === reason ? [n.thing] : [])),
+        ]),
+      ];
+      const cap = (x: string) => x.replace(/^./, (c) => c.toUpperCase());
+      const fewer = held('mainHasFarLess');
+      const reset = held('mainLooksReset');
+      if (fewer.length) lines.push(<p key="lof" className="text-ink-3">{t.leftOutFewer(cap(joinList(fewer.map((x) => thingName[x]))))}</p>);
+      if (reset.length) lines.push(<p key="lor" className="text-ink-3">{t.heldBackReset(cap(joinList(reset.map((x) => thingName[x]))))}</p>);
+    }
     for (const n of notes) {
       if (n.kind === 'unexpectedFile') lines.push(<Warn key="uf">{t.unexpectedFile(name)}</Warn>);
       if (n.kind === 'changedMoreRecently') lines.push(<Warn key={`cm${n.thing}`}>{t.changedMoreRecently(name, thingName[n.thing])}</Warn>);
@@ -649,8 +720,12 @@ function ReviewRow({
       if (n.kind === 'usedByOthers') lines.push(<Warn key="ubo">{t.usedByOthers(n.count, name)}</Warn>);
       if (n.kind === 'resetByGameUpdate') lines.push(<p key="rgu" className="text-ink-2">{t.resetByGameUpdate}</p>);
       if (n.kind === 'linksInsideKept') lines.push(<p key="lik" className="text-ink-3">{t.linksInsideKept(n.count)}</p>);
+      if (n.kind === 'linkTargetNotAFolder') lines.push(<p key="ltn" className="text-ink-3">{t.linkTargetNotAFolder(name, n.target)}</p>);
+      if (n.kind === 'sameFolderAsAnother') lines.push(<p key="sfa" className="text-ink-3">{t.sameFolderAsAnother(name)}</p>);
+      if (n.kind === 'backupHoldsLinks') lines.push(<p key="bhl" className="text-ink-3">{t.backupHoldsLinks(name)}</p>);
+      if (n.kind === 'backupDamaged') lines.push(<p key="bd" className="text-ink-3">{t.backupDamaged(name)}</p>);
       // Quiet: that game options file could not be read as settings, so its game options were left alone.
-      if (n.kind === 'settingsFileRefused') lines.push(<p key="sfr" className="text-ink-3">{n.on_main ? t.settingsFileRefusedMain : t.settingsFileRefused}</p>);
+      if (n.kind === 'settingsFileRefused') lines.push(<p key="sfr" className="text-ink-3">{/* Either spelling of the main flag (the backend is renaming on_main to onMain). */ ((n as { onMain?: boolean; on_main?: boolean }).onMain ?? (n as { on_main?: boolean }).on_main) ? t.settingsFileRefusedMain : t.settingsFileRefused}</p>);
       // Other engine notes, and kinds a newer engine adds (`other`), are not shown: never a raw name.
     }
   } else {

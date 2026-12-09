@@ -46,7 +46,7 @@ export interface Backend {
   history(req: { versionId?: VersionId }): Promise<HistoryResult>;
   /** `accounts`: bring back only these accounts from that entry; absent means all. */
   previewUndo(req: { historyId: HistoryId; accounts?: AccountId[] }): Promise<UndoPreview>;
-  undo(req: { historyId: HistoryId; acceptPartial: boolean; accounts?: AccountId[] }, onProgress: OnProgress): Promise<ApplyResult>;
+  undo(req: { historyId: HistoryId; acceptPartial: boolean; accounts?: AccountId[]; acceptChangedLinks?: boolean }, onProgress: OnProgress): Promise<ApplyResult>;
   /** Opens the folder picker itself; a cancelled picker returns no `path`. Progress as `backupProgress`. */
   backupEverything(req: { versionId: VersionId }, onProgress: OnProgress): Promise<BackupResult>;
   /** Stops a backup in progress between files; the result then says `cancelled` and `unfinished`. */
@@ -59,6 +59,8 @@ export interface Backend {
   openRestorePoint(req: { historyId: HistoryId }): Promise<void>;
   /** "Show the Retail folder", and the older backups another tool made. */
   revealVersionFolder(req: { versionId: VersionId }): Promise<void>;
+  /** "Show in File Explorer" for one place that needs a person to look (`Attention.id`). */
+  revealAttention(req: { versionId: VersionId; attentionId: string }): Promise<void>;
   /** "Open Windows Security" from the ransomware refusal. */
   openSystemSettings(req: { page: 'ransomwareProtection' }): Promise<void>;
   copyReport(): Promise<string>;

@@ -74,6 +74,18 @@ export const thingHint: Partial<Record<LinkThing, string>> = {
   gameplayOptions: 'Combat, targeting, interface and accessibility choices',
 };
 
+/** How a count of each thing is said: [one, many, a settings group?]. New wording, owner has not reviewed. */
+const countUnit: Record<LinkThing, [string, string, boolean?]> = {
+  addonSettings: ['addon setting', 'addon settings'],
+  keybinds: ['keybind', 'keybinds'],
+  macros: ['macro', 'macros'],
+  hudLayout: ['HUD layout', 'HUD layouts'],
+  camera: ['camera setting', 'camera settings', true],
+  nameplates: ['nameplate setting', 'nameplate settings', true],
+  chatOptions: ['chat setting', 'chat settings', true],
+  gameplayOptions: ['gameplay setting', 'gameplay settings', true],
+};
+
 /** FLOW 3.1. Classic takes its expansion's name when known (DIRECTION ruling 12). */
 export const versionName: Record<VersionCode, string> = {
   wow: 'Retail',
@@ -442,6 +454,45 @@ export const t = {
   mainLooksResetTitle: (thing: string) => `Copy ${thing} anyway?`, // new wording, owner has not reviewed
   mainLooksReset: (thing: string, before: number, now: number) =>
     `Your main's ${thing} look reset (${before} before, ${now === 0 ? 'none' : now} now). Copy them to your other accounts anyway?`, // coordinator's wording; owner has not reviewed
+  // The first-copy question (no "before"): new wording, owner has not reviewed.
+  firstCopyTitle: (thing: string) => `Copy your main's ${thing}?`,
+  firstCopy: (thing: LinkThing, mainCount: number, name: string, theirs: number) => {
+    const unit = countUnit[thing];
+    const n = (k: number) => `${k.toLocaleString('en-GB')} ${k === 1 ? unit[0] : unit[1]}`;
+    const main = mainCount === 0 ? (unit[2] ? `no saved ${unit[1]}` : `no ${unit[1]}`) : n(mainCount);
+    return `Your main has ${main}; ${name} has ${theirs.toLocaleString('en-GB')}. Copy your main's ${thingName[thing]} to it anyway?`;
+  },
+  linkNotRecreated: (account: string) => `An old link in ${account}'s settings folder led nowhere, so it wasn't put back.`, // new wording, owner has not reviewed
+  // All new wording, owner has not reviewed.
+  backupHoldsLinks: (name: string) => `${name} was left as it is: its backup holds links to other folders, which Linkstone doesn't put back on its own.`,
+  // backupPartial as a question: coordinator's wording, owner has not reviewed.
+  backupPartialQ: (have: number, total: number) => `${have.toLocaleString('en-GB')} of ${total.toLocaleString('en-GB')} files are still in the backup. Bring back what's there?`,
+  questionOf: (at: number, of: number) => `Question ${at} of ${of}`, // new wording, owner has not reviewed
+  bringBackWhatsThere: "Bring back what's there",
+  dontBringBack: "Don't bring it back",
+  heldBackReset: (labels: string) => `${labels} not copied: your main's look reset`, // new wording, owner has not reviewed
+  linkTargetNotAFolder: (name: string, target: string) => `An old link in ${name}'s settings folder leads to ${target}, which isn't a folder, so it's left as it is.`, // new wording, owner has not reviewed
+  sameFolderAsAnother: (name: string) => `${name} uses the same settings folder as another account, so it's left out.`, // new wording, owner has not reviewed
+  mainNotUsable: "Your main's settings can't be used right now. Check its page, or pick another main.",
+  newMainNeedsFixing: (name: string) => `${name || 'That account'} needs fixing before it can be the main.`,
+  notUndoable: "This can't be undone from here.",
+  versionLookOnly: (version: string) => `Linkstone can only look at ${version} right now. Its page says why.`,
+  notBroughtBack: (name: string) => `${name} won't come back: its backup can't be used.`,
+  backupDamaged: (name: string) => `${name} was left as it is: its backup is damaged.`,
+  changedLinksDamaged: (name: string) =>
+    `The list of links that were inside ${name}'s settings folder is missing or damaged. Linkstone would use its own record instead, which may not match what ${name} had.`,
+  changedLinksIntoGame: (name: string) => `An old link in ${name}'s settings folder would now lead into the game folder if it came back.`,
+  leaveAsItIs: (name: string) => `Leave ${name} as it is`,
+  undoAnyway: 'Undo anyway',
+  othersUseAnotherMainTitle: (shared: string) => `Your accounts already use ${shared}'s addon settings`,
+  othersUseAnotherMain: (shared: string, picked: string) =>
+    `Making ${picked} the main replaces what they all use; ${shared}'s are kept as a backup.`,
+  keepAsMain: (name: string) => `Keep ${name} as the main`,
+  makeMain: (name: string) => `Make ${name} the main`,
+  madeMainAnswer: (picked: string, shared: string) => `${picked} will be the main. ${shared}'s addon settings are kept as a backup.`,
+  sharedFirst: 'Choose which account is the main first.',
+  tempItemLeft: (path: string) => `One of Linkstone's working folders wasn't empty, so it was left in place: ${path}.`,
+  leftOutFewer: (labels: string) => `${labels} not copied: your main has far fewer`,
   skipThisTime: (thing: string) => `Skip ${thing} this time`, // coordinator's wording; owner has not reviewed
   copyAnyway: 'Copy anyway', // coordinator's wording; owner has not reviewed
   settingChangesLine: (changed: number) => `${changed} ${changed === 1 ? 'setting changes' : 'settings change'}`, // new wording, owner has not reviewed // new wording, owner has not reviewed
@@ -810,7 +861,6 @@ export const t = {
 
   // ---------------------------------------------------------------- settings (FLOW 7.5)
   alsoUse: "Also use your main's",
-  alwaysLinked: "Linked accounts use your main's addon settings. Keybinds, macros and HUD layout are copied when you link or update.", // new wording, owner has not reviewed
   copiesHeading: 'What Linkstone copies', // new wording, owner has not reviewed
   copiesHint: 'For every game version, alongside addon settings. Used the next time you link or update.', // new wording, owner has not reviewed
   groupHelp: 'Help', // new wording, owner has not reviewed

@@ -27,6 +27,16 @@ export function errorText(error: UiError, name: string, verb: 'link' | 'update' 
       return t.notBuiltYet;
     case 'mainChangedSince':
       return t.mainChangedSince;
+    case 'mainNotUsable':
+      return t.mainNotUsable;
+    case 'newMainNeedsFixing':
+      return t.newMainNeedsFixing(name);
+    case 'backupMissing':
+      return t.backupMissing;
+    case 'notUndoable':
+      return t.notUndoable;
+    case 'lookOnly':
+      return t.versionLookOnly(version);
     case 'destinationInsideGame':
       return t.backupInsideGame;
     case 'destinationNotUsable':
