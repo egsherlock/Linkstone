@@ -75,7 +75,8 @@ pub const U4: &str = "U4";
 pub const U_COPY: &str = "Ucopy";
 /// Done: a link being brought back exists at T (bring back of an old link).
 pub const U_LINK: &str = "Ulink";
-/// Done: a copied file came back out of a restore point.
+/// Done: a copied file came back out of a restore point. Data `{thing, file}`: the copies
+/// of that file made by the operation brought back, and any after it, no longer hold.
 pub const U_FILE: &str = "Ufile";
 /// Done (main change): the new main's own folder is in the restore point, or its link is
 /// parked (MC-01 step 1, MC-02).
@@ -86,6 +87,15 @@ pub const M2: &str = "M2";
 /// restore point was removed through its own handle, after being recorded exactly; the
 /// restore point holds no link. Put back by re-creating it.
 pub const TAKE_OUT_LINK: &str = "takeOutLink";
+/// Done, no disk change (Finding A of the rehearsal): a copied thing was included for this
+/// account and its file was already identical to the main's (or the main has none:
+/// `sha256` null), so nothing was written. Data `{thing, file, sha256, same: true}`.
+/// Detection treats it like a copy when asking "has the main changed since".
+pub const COPY_SAME: &str = "Csame";
+/// Done: a bring back set a copied file aside (it was absent before the operation being
+/// brought back). Data `{thing, file}`. With [`U_FILE`], ends that operation's copies of
+/// the file (Finding B).
+pub const U_FILE_ASIDE: &str = "UfileAside";
 /// Done (start-up tidy, EX-18): a leftover temp item is in a restore point.
 pub const SWEEP: &str = "sweep";
 
@@ -173,6 +183,7 @@ pub(crate) fn name_steps(
                 .or_else(|| default_account.cloned());
             let undo_like = matches!(family, Family::BringBack | Family::Unlink);
             let (name, extra) = match s {
+                Step::Mark { data } if data.get("same").is_some() => (COPY_SAME, data.clone()),
                 Step::Mark { data } => (C0, data.clone()),
                 Step::Adopt { .. } => (ADOPTED, Value::Null),
                 Step::MakeRestorePoint { .. } if undo_like => (U1, Value::Null),
@@ -192,6 +203,10 @@ pub(crate) fn name_steps(
                         _ if undo_like => (U2, Value::Null),
                         _ => (S2, Value::Null),
                     },
+                    // A copied file set aside by a bring back: it no longer holds the copy.
+                    MoveRole::Aside if family == Family::BringBack => {
+                        (U_FILE_ASIDE, file_extra(from))
+                    }
                     MoveRole::Aside | MoveRole::Park if undo_like => (U2, Value::Null),
                     MoveRole::Aside | MoveRole::Park => (C1, Value::Null),
                     MoveRole::Relocate => (M2, Value::Null),
@@ -215,7 +230,7 @@ pub(crate) fn name_steps(
                         (C3, extra)
                     }
                     MoveRole::Restore if is_settings(to) => (U3, Value::Null),
-                    MoveRole::Restore => (U_FILE, Value::Null),
+                    MoveRole::Restore => (U_FILE, file_extra(to)),
                 },
                 Step::WriteTemp { .. } => (C2, Value::Null),
                 Step::CopyTree { .. } => (U_COPY, Value::Null),
@@ -244,4 +259,133 @@ fn relocates_to(steps: &[Step], p: &EncodedPath) -> bool {
     steps
         .iter()
         .any(|s| matches!(s, Step::Move { to, role: MoveRole::Relocate, .. } if to == p))
+}
+
+/// `{thing, file}` for a copied file's path, when it is one.
+fn file_extra(p: &EncodedPath) -> Value {
+    match copy_file(p) {
+        Some(f) => json!({
+            "thing": thing(f),
+            "file": p.as_path().file_name().map(|n| n.to_string_lossy().into_owned()),
+        }),
+        None => Value::Null,
+    }
+}
+
+/// What the journal says was last copied (or confirmed the same) into an account, per
+/// file: the one reading of copy records that the engine and detection share.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CopyRecord {
+    pub seq: u64,
+    pub op: linkstone_core::model::OpId,
+    /// The account written to, by folder name.
+    pub account: EncodedPath,
+    /// The `LinkThing` key, such as `keybinds`.
+    pub thing: String,
+    pub file: String,
+    /// The main's file hash at the time (none: the main had no such file).
+    pub source_sha: Option<String>,
+    /// The account's file hash before (none: it did not exist). Copies only.
+    pub target_before: Option<String>,
+    /// What was written; none for a confirmation ([`COPY_SAME`]).
+    pub written_sha: Option<String>,
+    /// A confirmation that the account's file already matched: nothing written.
+    pub same: bool,
+}
+
+/// Copy facts from a journal, oldest first. Only committed operations, never units that
+/// were put back. A committed bring back ends the copies (and confirmations) of each
+/// file it moved, made by the operation it brought back and any later one: the account
+/// then reads against the copy before (Finding B).
+pub fn copy_history(c: &linkstone_core::journal::Contents) -> Vec<CopyRecord> {
+    use linkstone_core::journal::{Phase, steps as core_steps};
+    use linkstone_core::model::OpId;
+    use std::collections::{HashMap, HashSet};
+    let committed: HashSet<OpId> = c
+        .records
+        .iter()
+        .filter(|r| r.phase == Phase::Done && r.step == core_steps::COMMIT)
+        .map(|r| r.op)
+        .collect();
+    let unit_of = |r: &linkstone_core::journal::Record| r.data.get("u").and_then(Value::as_u64);
+    let abandoned: HashSet<(OpId, u64)> = c
+        .records
+        .iter()
+        .filter(|r| r.phase == Phase::Done && r.step == UNIT_ABANDON)
+        .filter_map(|r| unit_of(r).map(|u| (r.op, u)))
+        .collect();
+    let mut first_seq: HashMap<OpId, u64> = HashMap::new();
+    let mut from_of: HashMap<OpId, OpId> = HashMap::new();
+    for r in &c.records {
+        first_seq.entry(r.op).or_insert(r.seq);
+        if r.step == core_steps::BEGIN
+            && let Some(from) = r
+                .data
+                .get("from")
+                .and_then(Value::as_str)
+                .and_then(OpId::parse)
+        {
+            from_of.insert(r.op, from);
+        }
+    }
+    let text = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).map(str::to_string);
+    let mut planned: HashMap<(OpId, Option<u64>, EncodedPath, String), CopyRecord> = HashMap::new();
+    let mut out: Vec<CopyRecord> = Vec::new();
+    for r in &c.records {
+        if r.phase != Phase::Done || !committed.contains(&r.op) {
+            continue;
+        }
+        let u = unit_of(r);
+        if u.is_some_and(|u| abandoned.contains(&(r.op, u))) {
+            continue;
+        }
+        let (Some(account), Some(file)) = (r.unit.clone(), text(&r.data, "file")) else {
+            continue;
+        };
+        let thing_key = text(&r.data, "thing").unwrap_or_default();
+        match r.step.as_str() {
+            C0 => {
+                planned.insert(
+                    (r.op, u, account.clone(), file.clone()),
+                    CopyRecord {
+                        seq: r.seq,
+                        op: r.op,
+                        account,
+                        thing: thing_key,
+                        file,
+                        source_sha: text(&r.data, "sourceSha256"),
+                        target_before: text(&r.data, "targetSha256"),
+                        written_sha: None,
+                        same: false,
+                    },
+                );
+            }
+            C3 => {
+                if let Some(mut f) = planned.remove(&(r.op, u, account, file)) {
+                    f.seq = r.seq;
+                    f.written_sha = text(&r.data, "sha256");
+                    out.push(f);
+                }
+            }
+            COPY_SAME => out.push(CopyRecord {
+                seq: r.seq,
+                op: r.op,
+                account,
+                thing: thing_key,
+                file,
+                source_sha: text(&r.data, "sha256"),
+                target_before: text(&r.data, "sha256"),
+                written_sha: None,
+                same: true,
+            }),
+            U_FILE | U_FILE_ASIDE => {
+                if let Some(cut) = from_of.get(&r.op).and_then(|f| first_seq.get(f)) {
+                    out.retain(|x| !(x.account == account && x.file == file && x.seq >= *cut));
+                }
+            }
+            _ => {}
+        }
+    }
+    out.sort_by_key(|x| x.seq);
+    out
 }

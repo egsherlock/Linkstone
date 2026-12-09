@@ -780,6 +780,8 @@ struct Builder<'a> {
     inside: HashMap<EncodedPath, Vec<crate::content::Inside>>,
     /// Hash content (a run under the lock); a plan only counts (L-4).
     hash: bool,
+    /// The last copy fact per (account folder, file) the journal holds (Finding A).
+    last_copy: BTreeMap<(OsString, String), Option<String>>,
 }
 
 /// One unit under construction.
@@ -1074,7 +1076,14 @@ pub(crate) fn build(
         described: HashMap::new(),
         inside: HashMap::new(),
         hash,
+        last_copy: BTreeMap::new(),
     };
+    if let Some(c) = &b.s.contents {
+        for f in crate::records::copy_history(c) {
+            b.last_copy
+                .insert((f.account.into_os_string(), f.file), f.source_sha);
+        }
+    }
     for a in &request.accounts {
         if version.account(a).is_none() {
             return Err(EngineError::BadRequest(format!("unknown account {}", a.0)));
@@ -1644,7 +1653,9 @@ impl Builder<'_> {
         );
         let p = self.plan_mut(j);
         p.change = change;
-        if let Some(u) = &unit {
+        if let Some(u) = &unit
+            && !record_only(u)
+        {
             if p.change == Change::Nothing {
                 p.change = Change::Copy;
             }
@@ -1687,16 +1698,19 @@ impl Builder<'_> {
                 Ok(i) if !i.is_dir && !i.is_link => i,
                 Ok(_) => {
                     notes.push(Note::MainFileMissing { file });
+                    self.confirm_same(d, &folder, file, None);
                     continue;
                 }
                 Err(e) if e.is_not_found() => {
                     notes.push(Note::MainFileMissing { file });
+                    self.confirm_same(d, &folder, file, None);
                     continue;
                 }
                 Err(e) => return Err(e.into()),
             };
             if src_info.len == 0 {
                 notes.push(Note::MainFileEmpty { file });
+                self.confirm_same(d, &folder, file, None);
                 continue;
             }
             let sha = fs.hash_file(&src)?.sha256;
@@ -1711,6 +1725,7 @@ impl Builder<'_> {
                 } => {
                     // CP-10: a hard link to the main's file already matches.
                     if identity == src_info.identity {
+                        self.confirm_same(d, &folder, file, Some(sha.clone()));
                         continue;
                     }
                     let item = crate::content::describe(
@@ -1728,6 +1743,7 @@ impl Builder<'_> {
                         .map(|e| e.sha256.clone())
                         .unwrap_or_default();
                     if tsha == sha {
+                        self.confirm_same(d, &folder, file, Some(sha.clone()));
                         continue;
                     }
                     if attributes.read_only
@@ -1851,12 +1867,17 @@ impl Builder<'_> {
                 Some(c.kind),
                 Family::Link,
             ) {
-                actions.insert(0, Action::SaveBackup);
+                let only_records = record_only(&u);
                 self.units.push(u);
                 let p = self.plan_mut(j);
-                p.change = Change::Copy;
-                p.actions = actions;
-                p.loses = loses;
+                if only_records {
+                    p.change = Change::AlreadyLinked;
+                } else {
+                    actions.insert(0, Action::SaveBackup);
+                    p.change = Change::Copy;
+                    p.actions = actions;
+                    p.loses = loses;
+                }
             } else {
                 self.plan_mut(j).change = Change::AlreadyLinked;
             }
@@ -2467,12 +2488,24 @@ pub(crate) fn undoable_units(o: &OpView) -> Vec<(OsString, UnitSpec)> {
 }
 
 /// H-1: a committed main change after `from`.
+/// H-1 and rehearsal Finding C: an operation can be brought back only while the main of
+/// record is the account that was the main when it was committed. A main change after it
+/// that was later changed back to that same account does not refuse it: the shared
+/// settings are again in that account's folder, every account's link points there, and
+/// each unit is re-checked against the disk as usual, so nothing it saved can land where
+/// the accounts now reach their shared settings. A main of record that differs (or an
+/// operation with no recorded main, older than a main change) is refused.
 pub(crate) fn main_changed_since(ops: &[OpView], from: &OpView) -> bool {
-    ops.iter().any(|o| {
+    let changed_after = ops.iter().any(|o| {
         o.first_seq > from.first_seq
             && o.end == Some(End::Committed)
             && header_of(o).is_some_and(|h| h.kind == OpKind::ChangeMain)
-    })
+    });
+    if !changed_after {
+        return false;
+    }
+    let then = header_of(from).and_then(|h| h.main_path);
+    then.is_none() || then != journal_main(ops)
 }
 
 impl Builder<'_> {
@@ -3061,4 +3094,40 @@ fn past_item(past: &Past) -> EncodedPath {
         .first()
         .map(|l| l.item.clone())
         .unwrap_or_else(|| EncodedPath::new(""))
+}
+
+impl Builder<'_> {
+    /// Finding A: a copied thing included for this account whose file already matches the
+    /// main's (or which the main does not have) is recorded as confirmed, so detection can
+    /// tell when the main changes later. Not recorded again while the journal's last fact
+    /// for that file says the same.
+    fn confirm_same(
+        &mut self,
+        d: &mut UnitDraft,
+        folder: &OsStr,
+        file: CopyFile,
+        sha: Option<String>,
+    ) {
+        let key = (folder.to_os_string(), file.file_name().to_string());
+        if self.last_copy.get(&key) == Some(&sha) {
+            return;
+        }
+        self.last_copy.insert(key, sha.clone());
+        self.s
+            .basis
+            .push(format!("same {folder:?} {} {sha:?}", file.file_name()));
+        d.steps.push(Step::Mark {
+            data: serde_json::json!({
+                "thing": thing(file),
+                "file": file.file_name(),
+                "sha256": sha,
+                "same": true,
+            }),
+        });
+    }
+}
+
+/// A unit that only writes records (confirmations), changing nothing on disk.
+pub(crate) fn record_only(u: &UnitSpec) -> bool {
+    u.steps.iter().all(|s| matches!(s, Step::Mark { .. }))
 }

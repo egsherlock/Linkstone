@@ -4,9 +4,14 @@
 //! settings folder (500 files, 120 MB); the eight others are already linked to it by an
 //! old tool (one with the old tool's backup folder beside the link). Two of them have
 //! character folders and their own keybind and macro files; one belongs to a second
-//! Battle.net number; one more has an old-style name. Classic Era, two unlinked accounts
-//! with their own addon settings (1 MB and 50 MB). Names carry `#`, spaces, apostrophes,
-//! accented and non-Latin letters.
+//! Battle.net number; one more has an old-style name. The shape that exposed the
+//! rehearsal's Finding A: the old tool had copied the main's keybinds file to the six
+//! plain linked accounts, so it is byte-identical to the main's before Linkstone ever
+//! runs, while their macros and HUD layout files differ slightly; each also has `*.old`
+//! files beside them. The main has over 3,000 small files under its character folders,
+//! so listing costs are realistic. Classic Era, two unlinked accounts with their own
+//! addon settings (1 MB and 50 MB). Names carry `#`, spaces, apostrophes, accented and
+//! non-Latin letters.
 
 use linkstone_testkit::tree::{junction, mkdir, write};
 use linkstone_testkit::{Account, FakeInstall, Version};
@@ -52,12 +57,30 @@ fn fill_settings(account: &Account, seed: u64, files: usize, total: usize, big: 
     }
 }
 
-/// A linked account the way the old tool left it: only the files the game writes for
-/// any account, and a junction to the main's settings.
+/// The main's keybinds, macros and HUD layout, as a game writes them.
+const MAIN_BINDS: &[u8] =
+    b"BINDINGMODE 0\r\nbind W MOVEFORWARD\r\nbind S MOVEBACKWARD\r\nbind 1 ACTIONBUTTON1\r\n";
+const MAIN_MACROS: &[u8] =
+    b"MACRO 16777217 \"Charge\" INV_Misc_QuestionMark\r\n/cast Charge\r\nEND\r\n";
+const MAIN_LAYOUT: &[u8] = b"{\"layouts\":[{\"name\":\"Main\",\"systems\":[1,2,3]}]}\r\n";
+
+/// A linked account the way the old tool left it: the files the game writes for any
+/// account, the main's keybinds copied byte for byte, macros and a HUD layout that differ
+/// slightly, the old tool's `*.old` copies beside them, and a junction to the main's
+/// settings.
 fn plain_linked(v: &Version, name: &str, main: &Account) -> Account {
     let a = v.add_empty_account(name);
     a.write("cache.md5", format!("{name} cache\n").as_bytes());
     a.write("config-cache.wtf", b"SET lastCharacterIndex \"0\"\n");
+    a.write("bindings-cache.wtf", MAIN_BINDS);
+    let mut macros = MAIN_MACROS.to_vec();
+    macros.extend_from_slice(b"MACRO 2 \"Alt\" Spell_Nature_Bloodlust\r\nEND\r\n");
+    a.write("macros-cache.txt", &macros);
+    let mut layout = MAIN_LAYOUT.to_vec();
+    layout.extend_from_slice(b" ");
+    a.write("edit-mode-cache-account.txt", &layout);
+    a.write("bindings-cache.wtf.old", b"BINDINGMODE 0\r\n");
+    a.write("macros-cache.txt.old", b"MACRO 1 \"Old\"\r\nEND\r\n");
     junction(v.guard(), &a.settings(), &main.settings());
     a
 }
@@ -83,10 +106,28 @@ pub fn build() -> FakeInstall {
     let main = v.add_account_without_settings("OLDMAIN");
     mkdir(&g, &main.settings());
     fill_settings(&main, 1, 500, 120 * MIB, 5);
+    main.write("bindings-cache.wtf", MAIN_BINDS);
+    main.write("macros-cache.txt", MAIN_MACROS);
+    main.write("edit-mode-cache-account.txt", MAIN_LAYOUT);
     let c = main.add_character("Argent Dawn", "Zoë");
     write(&g, &c.join("notes #1 'draft'.txt"), b"keep me\n");
-    main.add_character("Kel'Thuzad", "Brann");
-    main.add_character("Гордунни", "Алёна");
+    let mut characters = vec![c];
+    characters.push(main.add_character("Kel'Thuzad", "Brann"));
+    characters.push(main.add_character("Гордунни", "Алёна"));
+    for name in ["Eira", "Tomas", "Kaito"] {
+        characters.push(main.add_character("Silvermoon", name));
+    }
+    // Over 3,000 small per-character addon files, as a long-played main has.
+    for (ci, ch) in characters.iter().enumerate() {
+        let sv = ch.join("SavedVariables");
+        for i in 0..520 {
+            write(
+                &g,
+                &sv.join(format!("Addon{i:03}.lua")),
+                &bytes(10_000 + (ci * 1000 + i) as u64, 64 + (i % 7) * 16),
+            );
+        }
+    }
 
     let two = v.old_tool_shared_account("111111111#2", &main, "20240101_120000");
     two.add_character("Argent Dawn", "Ælfric");

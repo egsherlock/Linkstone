@@ -32,7 +32,7 @@ pub use error::{EngineError, InUseCause};
 pub use exec::{AccountFailure, ExecOptions, ExecReport, exec};
 pub use game::{GameCheck, NotRunning, ProcessGameCheck};
 pub use history::{
-    BackupState, EntryState, History, HistoryEntry, MovedBack, OlderBackup, history,
+    BackupState, EntryState, History, HistoryEntry, MovedBack, NotUndoable, OlderBackup, history,
 };
 pub use input::{
     AccountInput, Answers, CopyFile, Loss, Request, RequestKind, VersionInput, Winner,

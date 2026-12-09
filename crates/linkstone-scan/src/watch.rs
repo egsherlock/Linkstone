@@ -148,8 +148,12 @@ pub fn evaluate(fs: &dyn Fs, version: &Version, main: &Account, history: &Histor
             }
             let last = copies[copies.len() - 1];
             let main_now = main_hash(file);
-            if let (Some(now), Some(source)) = (&main_now, &last.source_sha)
-                && now != source
+            // The main has the file now and it is not what was last copied or confirmed
+            // (a confirmation of "the main has none" counts: the main gained it since).
+            // Only the main's side decides: the account's own file changing afterwards
+            // (the game rewrites it at logout) is never "needs update" (CP-14).
+            if let Some(now) = &main_now
+                && last.source_sha.as_ref() != Some(now)
                 && !w.needs_update.contains(&thing)
             {
                 w.needs_update.push(thing);

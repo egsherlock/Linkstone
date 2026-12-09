@@ -19,7 +19,7 @@ use crate::game::GameCheck;
 use crate::input::VersionInput;
 use crate::plan::{Blocker, Built, Plan, build};
 use crate::progress::{AccountStep, ProgressEvent, ProgressSink};
-use crate::runner::{Runner, StepHook, UnitResult, UnitSpec};
+use crate::runner::{NoHook, Runner, StepHook, UnitResult, UnitSpec};
 use crate::steps::{Ctx, MoveRole, Step, Target};
 
 /// Knobs for a run.
@@ -282,7 +282,11 @@ pub fn exec(
         main_folder_changed: false,
     };
     sink.event(ProgressEvent::Started {
-        total_accounts: built.units.len() as u32,
+        total_accounts: built
+            .units
+            .iter()
+            .filter(|u| !crate::plan::record_only(u))
+            .count() as u32,
     });
     if built.units.is_empty() {
         sink.event(ProgressEvent::Finished {
@@ -299,7 +303,7 @@ pub fn exec(
         linkstone_core::journal::Phase::Intent,
         serde_json::to_value(&built.header).unwrap_or(json!({})),
     )?;
-    for spec in &built.units {
+    for spec in built.units.iter().filter(|u| !crate::plan::record_only(u)) {
         if let Some(a) = unit_account(version, spec) {
             sink.event(ProgressEvent::Account {
                 account: a,
@@ -322,7 +326,11 @@ pub fn exec(
     let mut stopped = false;
     let mut any_committed = false;
     for (u, spec) in built.units.iter().enumerate() {
-        let accounts = unit_accounts(version, spec);
+        let accounts = if crate::plan::record_only(spec) {
+            Vec::new()
+        } else {
+            unit_accounts(version, spec)
+        };
         if stopped {
             report.not_started.extend(accounts);
             continue;
@@ -366,6 +374,13 @@ pub fn exec(
             account: unit_account(version, spec),
             last: None,
         };
+        // Confirmations only (Finding A): journalled, not reported as accounts changed.
+        if crate::plan::record_only(spec) {
+            if let UnitResult::Committed { .. } = runner.run_live(u, spec, None, &mut NoHook) {
+                any_committed = true;
+            }
+            continue;
+        }
         let result = runner.run_live(u, spec, Some(game), &mut hook);
         let event_step = match &result {
             UnitResult::Committed { notes } => {

@@ -62,6 +62,24 @@ pub struct HistoryEntry {
     /// cannot undo an adoption; "Unlink all" gives such an account its own copy.
     #[serde(default)]
     pub adopted: Vec<AccountId>,
+    /// Why bring back would refuse this entry; `None` exactly when `undoable`.
+    #[serde(default)]
+    pub not_undoable: Option<NotUndoable>,
+}
+
+/// Why an entry cannot be brought back (rehearsal Finding C).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum NotUndoable {
+    /// The operation did not finish (recovery first).
+    NotFinished,
+    /// It changed nothing that can come back (a main change, a tidy, adoptions only).
+    NothingToBringBack,
+    /// The main of record is not the account that was the main when it was done; change
+    /// the main back to that account first.
+    MainChangedSince,
+    /// Its backup is missing (EX-19).
+    BackupMissing,
 }
 
 /// Files of an entry's backup that a later bring back moved back into place.
@@ -178,6 +196,7 @@ pub fn history(platform: &Platform, version: &VersionInput) -> Result<History, E
         let mut rps = Vec::new();
         let mut hidden_bytes = 0u64;
         let mut adopted = Vec::new();
+        let mut any_change = false;
         for uv in o.units.values() {
             for s in &uv.spec.steps {
                 if let Step::MakeRestorePoint { manifest, .. } = s {
@@ -193,13 +212,18 @@ pub fn history(platform: &Platform, version: &VersionInput) -> Result<History, E
                     adopted.extend(unit_accounts(version, &uv.spec));
                 }
             }
+            // Confirmations only (records, nothing changed on disk) are not History.
+            if crate::plan::record_only(&uv.spec) {
+                continue;
+            }
             match uv.end {
                 Some(End::Committed) => accounts.extend(unit_accounts(version, &uv.spec)),
                 Some(End::Abandoned) => put_back.extend(unit_accounts(version, &uv.spec)),
                 None => {}
             }
+            any_change = true;
         }
-        if kind == Some(OpKind::Sweep) && accounts.is_empty() {
+        if (kind == Some(OpKind::Sweep) && accounts.is_empty()) || !any_change {
             continue;
         }
         let state = match o.end {
@@ -265,8 +289,20 @@ pub fn history(platform: &Platform, version: &VersionInput) -> Result<History, E
                 BackupState::Ok
             };
         }
-        let undoable =
-            o.end.is_some() && !undoable_units(o).is_empty() && backup != BackupState::Missing;
+        // Rehearsal Finding C: undoable means exactly what bring back will accept; when it
+        // will refuse, the reason says why (the restore points stay listed and openable).
+        let not_undoable = if o.end.is_none() {
+            Some(NotUndoable::NotFinished)
+        } else if undoable_units(o).is_empty() {
+            Some(NotUndoable::NothingToBringBack)
+        } else if crate::plan::main_changed_since(&ops, o) {
+            Some(NotUndoable::MainChangedSince)
+        } else if backup == BackupState::Missing {
+            Some(NotUndoable::BackupMissing)
+        } else {
+            None
+        };
+        let undoable = not_undoable.is_none();
         entries.push(HistoryEntry {
             op: o.op,
             kind,
@@ -280,6 +316,7 @@ pub fn history(platform: &Platform, version: &VersionInput) -> Result<History, E
             restore_points: rps,
             moved_back: moved_back.into_values().collect(),
             adopted,
+            not_undoable,
         });
     }
     entries.sort_by_key(|e| {

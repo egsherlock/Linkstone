@@ -14,8 +14,10 @@
 //!   to the main) and `adopted` mean linked; `U2`, `U3`, `U4` (saved, brought back,
 //!   verified as its own) and `M1` (the new main's own folder set aside) mean not linked.
 //! - `begin.main` is the main after the operation.
-//! - Copies: `C0 {thing, file, sourceSha256, targetSha256}` and `C3 {thing, file,
-//!   sha256}` of the same unit and file make one [`CopyFact`].
+//! - Copies come from the engine's own reading, [`records::copy_history`]: `C0` and `C3`
+//!   of the same unit and file make one [`CopyFact`]; `Csame` (a file confirmed already
+//!   the same as the main's, or absent on the main) counts as one too; a committed bring
+//!   back ends the copies of each file it moved back (`Ufile`, `UfileAside`).
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ffi::OsString;
@@ -67,8 +69,11 @@ pub struct CopyFact {
     pub source_sha: Option<String>,
     /// The account's file hash before the copy (none: it did not exist).
     pub target_before: Option<String>,
-    /// The hash of what was written.
+    /// The hash of what was written (none for a confirmation).
     pub written_sha: Option<String>,
+    /// A confirmation that the account's file already matched the main's: nothing was
+    /// written (`Csame`).
+    pub same: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -185,7 +190,6 @@ pub fn from_contents(c: &Contents) -> History {
         .map(|r| (r.op, unit_key(r)))
         .collect();
 
-    let mut planned: BTreeMap<(OpId, UnitKey, OsString, String), CopyFact> = BTreeMap::new();
     for r in &c.records {
         if r.step == steps::TORN_TAIL {
             continue;
@@ -219,52 +223,21 @@ pub fn from_contents(c: &Contents) -> History {
                 h.units.entry(u.clone()).or_default().linked = false;
             }
         }
-        if is_committed && let Some(u) = &unit {
-            copy_record(r, u, key, &mut planned, &mut h.copies);
-        }
     }
-    h.copies.sort_by_key(|c| c.seq);
+    h.copies = records::copy_history(c)
+        .into_iter()
+        .map(|f| CopyFact {
+            seq: f.seq,
+            unit: f.account.into_os_string(),
+            thing: f.thing,
+            file: f.file,
+            source_sha: f.source_sha,
+            target_before: f.target_before,
+            written_sha: f.written_sha,
+            same: f.same,
+        })
+        .collect();
     h
-}
-
-fn text(v: &Value, key: &str) -> Option<String> {
-    v.get(key).and_then(Value::as_str).map(str::to_string)
-}
-
-fn copy_record(
-    r: &Record,
-    unit: &OsString,
-    key: UnitKey,
-    planned: &mut BTreeMap<(OpId, UnitKey, OsString, String), CopyFact>,
-    out: &mut Vec<CopyFact>,
-) {
-    let (Some(thing), Some(file)) = (
-        text(&r.data, conventions::THING),
-        text(&r.data, conventions::FILE),
-    ) else {
-        return;
-    };
-    let key = (r.op, key, unit.clone(), file.clone());
-    if r.step == conventions::COPY_PLANNED {
-        planned.insert(
-            key,
-            CopyFact {
-                seq: r.seq,
-                unit: unit.clone(),
-                thing,
-                file,
-                source_sha: text(&r.data, conventions::SOURCE_SHA),
-                target_before: text(&r.data, conventions::TARGET_SHA),
-                written_sha: None,
-            },
-        );
-    } else if r.step == conventions::COPY_REPLACED
-        && let Some(mut fact) = planned.remove(&key)
-    {
-        fact.seq = r.seq;
-        fact.written_sha = text(&r.data, conventions::SHA);
-        out.push(fact);
-    }
 }
 
 #[cfg(test)]

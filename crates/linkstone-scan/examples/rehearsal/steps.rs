@@ -14,8 +14,8 @@ use linkstone_core::platform::{Identity, Node, Platform, ProcessProbe};
 use linkstone_core::restore::{Check, CheckDepth, Store};
 use linkstone_engine::{
     Action, Answers, Blocker, Change, EngineError, ExecOptions, ExecReport, GameCheck, Loss,
-    NullSink, OpKind, Plan, ProcessGameCheck, Request, RequestKind, VersionInput, Winner,
-    current_main, exec, history, plan, recover,
+    NotUndoable, NullSink, OpKind, Plan, ProcessGameCheck, Request, RequestKind, VersionInput,
+    Winner, current_main, exec, history, plan, recover,
 };
 use linkstone_scan::checks::{self, CheckOptions, Checks, FixedSession, Session};
 use linkstone_scan::detect::Version;
@@ -924,7 +924,7 @@ impl<'a> VersionRun<'a> {
                     same += 1;
                 } else {
                     out.fail(format!(
-                        "{}'s keybinds are not what the update replaced",
+                        "{}'s keybinds are not what the update had replaced",
                         self.label(id)
                     ));
                 }
@@ -932,25 +932,44 @@ impl<'a> VersionRun<'a> {
             out.fact(format!(
                 "{same} accounts have exactly the keybinds the update had replaced"
             ));
-            if let Some((_, st, _)) = self.evaluate() {
-                let needs = st
-                    .rows
-                    .iter()
-                    .filter(|r| r.status == Status::NeedsUpdate)
-                    .count();
-                out.fact(format!(
-                    "after bringing back: statuses {}; row notes [{}]",
-                    counts(st.rows.iter().map(|r| r.status)),
-                    counts(st.rows.iter().flat_map(|r| r.notes.iter()))
-                ));
-                if same > 0 && needs == 0 {
-                    self.surprises.push(
-                        "after bringing back an update, accounts whose keybinds now differ \
-                         from the main's show Linked, not Needs update (needs update is \
-                         decided by whether the main changed since the last copy)"
-                            .into(),
-                    );
+        }
+        // Finding B: an account whose copied keybinds came back different from the main's
+        // reads "Needs update", never "Linked".
+        if let Some((v2, st, _)) = self.evaluate() {
+            let now = self.snap();
+            let main_binds = st
+                .main
+                .as_ref()
+                .and_then(|m| v2.account(&m.0))
+                .map(|m| account_rel(&m.folder_name).join("bindings-cache.wtf"))
+                .and_then(|f| now.entries.get(&f).cloned());
+            let mut differ = 0;
+            for id in &back {
+                let Some(a) = v2.account(&id.0) else { continue };
+                let f = account_rel(&a.folder_name).join("bindings-cache.wtf");
+                if now.entries.get(&f).cloned() != main_binds {
+                    differ += 1;
+                    let status = st.row(id).map(|r| r.status);
+                    if status != Some(Status::NeedsUpdate) {
+                        out.fail(format!(
+                            "{}'s keybinds differ from the main's after bringing back, but it reads {:?}",
+                            self.label(id),
+                            status
+                        ));
+                    }
                 }
+            }
+            out.fact(format!(
+                "after bringing back: {differ} accounts' keybinds differ from the main's; statuses {}; row notes [{}]",
+                counts(st.rows.iter().map(|r| r.status)),
+                counts(st.rows.iter().flat_map(|r| r.notes.iter()))
+            ));
+            if st.rows.iter().any(|r| {
+                r.notes
+                    .iter()
+                    .any(|n| format!("{n:?}").contains("ChangingBack"))
+            }) {
+                out.fail("\"keeps changing back\" was said because of a bring back");
             }
         }
         true
@@ -958,7 +977,7 @@ impl<'a> VersionRun<'a> {
 
     fn step_g(&mut self) {
         let t = Instant::now();
-        let mut out = StepOutcome::new("g. bring back the latest; refused from before the change");
+        let mut out = StepOutcome::new("g. bring back the latest; History and bring back agree");
         let Some((v, st, _)) = self.evaluate() else {
             return;
         };
@@ -971,44 +990,59 @@ impl<'a> VersionRun<'a> {
                 return;
             }
         };
+        // Finding C: History offers exactly what bring back accepts. Here the main was
+        // changed and changed back to the same account (step f), so operations from before
+        // that are allowed again.
+        for e in &h.entries {
+            if e.kind == Some(OpKind::Sweep) {
+                continue;
+            }
+            let req = Request::new(RequestKind::BringBack { from: e.op });
+            let Ok(p) = plan(&self.platform, &input, &req, &self.game(&v)) else {
+                continue;
+            };
+            let refused = p.blockers.contains(&Blocker::MainChangedSince);
+            if e.undoable && refused {
+                out.fail(format!(
+                    "History offers {:?} as undoable but bring back refuses it (main changed since)",
+                    e.kind
+                ));
+            }
+            if e.not_undoable == Some(NotUndoable::MainChangedSince) && !refused {
+                out.fail(format!(
+                    "History says {:?} is not undoable (main changed since) but bring back accepts it",
+                    e.kind
+                ));
+            }
+        }
+        if let Some(op) = self.first_link_op {
+            match h.entries.iter().find(|e| e.op == op) {
+                Some(e) if e.undoable => out.fact(
+                    "the first link, from before the main was changed and changed back: undoable",
+                ),
+                Some(e) => out.fact(format!(
+                    "the first link is not undoable: {:?}",
+                    e.not_undoable
+                )),
+                None => out.fail("the first link is not in History"),
+            }
+        }
+        // The latest undoable update is brought back; if there is none, one is made: the
+        // main's keybinds change again and are copied over, then that is brought back.
         let latest = h
             .entries
             .iter()
-            .find(|e| e.undoable && e.kind != Some(OpKind::Sweep));
+            .find(|e| e.undoable && e.kind == Some(OpKind::Update));
         let mut brought_back = false;
-        match latest {
-            None => out.fact("History lists no entry that can be brought back"),
-            Some(e) => {
-                let req = Request::new(RequestKind::BringBack { from: e.op });
-                if let Some(p) = self.plan_of(&mut out, &v, &input, &req) {
-                    if p.blockers.contains(&Blocker::MainChangedSince) {
-                        out.fact(format!(
-                            "History's latest undoable entry ({:?}) is refused: main changed since",
-                            e.kind
-                        ));
-                        self.surprises.push(format!(
-                            "History marks the latest entry ({:?}) as undoable, but bring back \
-                             refuses it (MainChangedSince) because a main change came after it, \
-                             although the main was changed back to the same account; the advice \
-                             \"Change the main back first\" cannot help then",
-                            e.kind
-                        ));
-                    } else {
-                        out.fact(format!(
-                            "bringing back History's latest undoable entry: {:?}",
-                            e.kind
-                        ));
-                        brought_back = self.bring_back(&mut out, &v, &input, &p, None);
-                    }
-                }
+        if let Some(e) = latest {
+            out.fact("bringing back History's latest undoable update");
+            let req = Request::new(RequestKind::BringBack { from: e.op });
+            if let Some(p) = self.plan_of(&mut out, &v, &input, &req) {
+                brought_back = self.bring_back(&mut out, &v, &input, &p, None);
             }
         }
         if !brought_back {
-            // One undoable operation after the main change: the main's keybinds change
-            // again and are copied over; then that is brought back.
-            out.fact(
-                "making an undoable operation after the main change: keybinds edit and update",
-            );
+            out.fact("making an undoable update: keybinds edit and update");
             if let Err(e) = self.rewrite_main_keybinds(&v, &st, true) {
                 out.fail(e);
             }
@@ -1030,44 +1064,19 @@ impl<'a> VersionRun<'a> {
                 }
             }
         }
-        if let Some((v, st, _)) = self.after(&mut out) {
+        // An Update now brings everyone back up to date.
+        if let Some((v, st, _)) = self.evaluate() {
+            let input = self.input(&v, &st, None);
+            if let Some(p) = self.plan_of(&mut out, &v, &input, &Request::new(RequestKind::Update))
+            {
+                self.run(&mut out, &v, &input, &p);
+            }
+        }
+        if let Some((_, st, _)) = self.after(&mut out) {
             if !st.rows.iter().any(|r| r.is_main) {
                 out.fail("no main after bringing back");
             }
-            // An entry from before the main change must be refused as a whole.
-            match self.first_link_op {
-                Some(op) => {
-                    let input = self.input(&v, &st, None);
-                    let req = Request::new(RequestKind::BringBack { from: op });
-                    if let Some(p) = self.plan_of(&mut out, &v, &input, &req) {
-                        if p.blockers.contains(&Blocker::MainChangedSince) {
-                            out.fact("bringing back from before the main change: refused (main changed since)");
-                        } else {
-                            out.fail(format!(
-                                "bringing back from before the main change was not refused: blockers {:?}",
-                                p.blockers
-                            ));
-                        }
-                        let before = self.snap();
-                        match exec(
-                            &self.platform,
-                            &input,
-                            &p,
-                            &self.game(&v),
-                            &NullSink,
-                            &ExecOptions::default(),
-                        ) {
-                            Ok(_) => out.fail("exec applied a refused bring back"),
-                            Err(_) => {
-                                if !before.diff(&self.snap()).is_empty() {
-                                    out.fail("a refused bring back changed the disk");
-                                }
-                            }
-                        }
-                    }
-                }
-                None => out.fail("no first link operation to try"),
-            }
+            self.expect_all_linked(&mut out, &st);
         }
         self.finish(out, t);
     }
