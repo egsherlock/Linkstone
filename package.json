@@ -14,7 +14,8 @@
     "shots": "node scripts/screenshots.mjs",
     "tauri": "tauri",
     "app:dev": "tauri dev",
-    "app:build": "tauri build --no-bundle"
+    "app:build": "tauri build --no-bundle",
+    "app:build:full": "npm run build && cargo build --release -p linkstone-app --features changes,tauri/custom-protocol --target-dir target/full && node src-tauri/copy-full-build.mjs"
   },
   "dependencies": {
     "@fontsource-variable/cinzel": "5.3.1",

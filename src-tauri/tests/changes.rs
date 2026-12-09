@@ -1860,3 +1860,123 @@ fn a_cancelled_backup_is_listed_unfinished_and_kept() {
     assert_eq!(e["backup"]["kind"], json!("partial"), "{h}");
     assert_eq!(e["savedTo"], json!(path.to_string_lossy()));
 }
+
+// ---------------------------------------------------------------------------------------
+// Review 3: closing while waiting, another user after an unlink, the report
+
+#[test]
+fn closing_while_only_waiting_for_the_game_cancels_and_changes_nothing() {
+    let fx = Fx::retail();
+    let core = fx.start();
+    let id = fx.id(&core);
+    fx.game.running.store(true, Ordering::SeqCst);
+    let plan = core.build_plan(link_req(&id, &[2, 3], Some(1))).unwrap();
+    let events = Events::default();
+    let before = fx.snap();
+    std::thread::scope(|s| {
+        let h = s.spawn(|| core.apply_plan(&plan.plan_id, &|e| events.push(e)).unwrap());
+        assert!(eventually(|| events.has("blockedByGame")));
+        // Nothing is held while it only waits: the close goes through and cancels.
+        assert!(!core.close_guard().is_holding());
+        assert_eq!(
+            core.close_guard().request_close(),
+            linkstone_app::close_guard::Decision::Allow
+        );
+        let r = h.join().unwrap();
+        assert_eq!(r.cancelled, Some(true), "{r:?}");
+        assert_eq!(r.done, 0);
+    });
+    fx.game.running.store(false, Ordering::SeqCst);
+    assert_same(&before, &fx.snap());
+    assert!(fx.is_real(2) && fx.is_real(3), "the plan was not applied");
+    assert!(!core.close_guard().is_holding());
+}
+
+#[test]
+fn a_close_while_accounts_change_is_held_until_the_run_ends() {
+    let fx = Fx::retail();
+    let core = fx.start();
+    let id = fx.id(&core);
+    let plan = core.build_plan(link_req(&id, &[2, 3], Some(1))).unwrap();
+    let held = AtomicBool::new(false);
+    let r = core
+        .apply_plan(&plan.plan_id, &|e| {
+            let v = to_json(&e);
+            if v["kind"] == "accountStep" && v["step"] == "linking" && !held.load(Ordering::SeqCst)
+            {
+                assert!(core.close_guard().is_holding());
+                assert_eq!(
+                    core.close_guard().request_close(),
+                    linkstone_app::close_guard::Decision::Hold
+                );
+                held.store(true, Ordering::SeqCst);
+            }
+        })
+        .unwrap();
+    assert!(held.load(Ordering::SeqCst));
+    assert_eq!(r.done, 2, "a held close never cancels a started run: {r:?}");
+    assert!(!core.close_guard().is_holding());
+}
+
+#[test]
+fn another_windows_user_is_told_an_unlinked_account_was_unlinked_on_purpose() {
+    let fx = Fx::retail();
+    let core = fx.start();
+    let id = fx.id(&core);
+    first_run(&fx, &core, &id);
+    let unlink = BuildPlanRequest {
+        kind: PlanKind::Unlink,
+        ..link_req(&id, &[3], None)
+    };
+    run(&core, unlink, 1);
+    let d = detail(&core, &id);
+    assert_eq!(row(&d, 3)["unlinkedByChoice"], json!(true), "{d}");
+    assert!(row(&d, 2).get("unlinkedByChoice").is_none());
+    drop(core);
+
+    // Another Windows user: their own (empty) preferences, the same install.
+    let other = tempfile::tempdir().unwrap();
+    let core = AppCore::new(CoreConfig {
+        app_dir: other.path().join("io.example.linkstone"),
+        product_dbs: Vec::new(),
+        platform: fx.platform(),
+        session: Arc::new(FixedSession(Session::normal())),
+        sync_roots: Vec::new(),
+        user_profile: None,
+        app_version: "t".into(),
+        webview_version: None,
+        run_from_zip: false,
+        game_wait: Duration::from_millis(5),
+    });
+    let _ = core.add_picked_folder(fx.install.root());
+    let _ = core.recover_pending();
+    let d = detail(&core, &id);
+    let three = row(&d, 3);
+    assert_eq!(three["unlinkedByChoice"], json!(true), "{d}");
+    assert_eq!(three["isNew"], json!(false), "{d}");
+    // Linking it again clears it.
+    run(&core, link_req(&id, &[2, 3], None), 1);
+    assert!(
+        row(&detail(&core, &id), 3)
+            .get("unlinkedByChoice")
+            .is_none()
+    );
+}
+
+#[test]
+fn the_report_says_the_build_the_switches_and_the_backups() {
+    let fx = Fx::retail();
+    let core = fx.start();
+    let id = fx.id(&core);
+    let dest = tempfile::tempdir().unwrap();
+    core.backup_everything(&id, Some(dest.path().to_path_buf()), &|_| {})
+        .unwrap();
+    let report = core.copy_report();
+    assert!(report.contains("Build: full"), "{report}");
+    assert!(
+        report.contains("Switches: addon settings on, keybinds on, macros on, HUD layout on, camera off, nameplates off, chat options off, gameplay options off"),
+        "{report}"
+    );
+    assert!(report.contains("Backups recorded: 1"), "{report}");
+    assert!(!report.contains(&dest.path().to_string_lossy().into_owned()));
+}

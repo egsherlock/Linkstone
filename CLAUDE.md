@@ -152,6 +152,8 @@ cargo test -p linkstone-app --features changes          end-to-end through the c
 LINKSTONE_WRITE_BINDINGS=1 cargo test -p linkstone-app bindings   regenerate src/bindings
 npm run app:dev                                         the real app window (look-only)
 npm run app:build                                       portable exe in target/release/ (look-only)
+npm run app:build:full                                  the app that can change game files: target/release/linkstone-full.exe
+                                                        (never launch it against a real install without the owner's word for that run)
 cargo deny check
 ```
 

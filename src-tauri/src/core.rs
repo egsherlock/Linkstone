@@ -96,6 +96,8 @@ pub struct AppCore {
     /// Per version: what recovery or the last run could not match, with the step a
     /// person can take; shown on the look-only card.
     attention: Mutex<HashMap<String, Vec<crate::wire::Attention>>>,
+    /// Closing while files are being changed waits (CR-08, N3-11).
+    close_guard: Arc<crate::close_guard::CloseGuard>,
     /// The real disk, used only by "Back up everything now" through
     /// [`crate::guard::BackupFs`], which writes only inside the folder the user picked.
     real_fs: Arc<dyn Fs>,
@@ -184,6 +186,7 @@ impl AppCore {
             running: Mutex::new(None),
             attention: Mutex::new(HashMap::new()),
             real_fs: real_fs_for_backup,
+            close_guard: Arc::new(crate::close_guard::CloseGuard::default()),
             backing_up: Mutex::new(()),
             backup_cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             game_wait: config.game_wait,
@@ -193,6 +196,11 @@ impl AppCore {
     /// The platform the core reads game folders through (read-only).
     pub fn platform(&self) -> &Platform {
         &self.platform
+    }
+
+    /// The close guard (the window asks it before closing).
+    pub fn close_guard(&self) -> &crate::close_guard::CloseGuard {
+        &self.close_guard
     }
 
     pub fn app_dir(&self) -> &Path {
@@ -466,11 +474,35 @@ impl AppCore {
             let step = self.recovery_step(version_id);
             d.card.set_recovery_step(step.clone());
             d.version.card.set_recovery_step(step);
+            // N3-12: the "switched off after unlink" preference is per Windows user; the
+            // install's own history is not. An account whose latest change there was an
+            // unlink, and that is not linked now, says so whoever is signed in.
+            let input = crate::engine_map::version_input(v, &e.status, &prefs, None);
+            if let Ok(h) = linkstone_engine::history(&self.platform, &input) {
+                for a in d.accounts.iter_mut() {
+                    let linked = e.status.row(&a.id).is_some_and(|r| {
+                        matches!(
+                            r.status,
+                            status::Status::Linked | status::Status::NeedsUpdate
+                        )
+                    }) || a.is_main;
+                    if linked {
+                        continue;
+                    }
+                    let latest = h.entries.iter().find(|x| {
+                        x.state == linkstone_engine::EntryState::Done
+                            && x.kind != Some(linkstone_engine::OpKind::Sweep)
+                            && x.accounts.contains(&a.id)
+                    });
+                    if latest.is_some_and(|x| x.kind == Some(linkstone_engine::OpKind::UnlinkAll)) {
+                        a.unlinked_by_choice = Some(true);
+                    }
+                }
+            }
             // What each account had before it was first linked, only where bringing that
             // back for the account alone would be accepted now (read only). Only the build
             // that can bring things back offers it.
             if crate::CHANGES {
-                let input = crate::engine_map::version_input(v, &e.status, &prefs, None);
                 match linkstone_engine::before_linking(&self.platform, &input) {
                     Ok(list) => {
                         for b in list {
@@ -630,6 +662,24 @@ impl AppCore {
                 v.code.code(),
                 e.status.first_run_state,
                 blockers.join(", ")
+            ));
+        }
+        {
+            let st = lock(&self.state);
+            let l = st.app.link;
+            let on = |b: bool| if b { "on" } else { "off" };
+            text.push_str(&format!(
+                "Build: {}\nSwitches: addon settings {}, keybinds {}, macros {}, HUD layout {}, camera {}, nameplates {}, chat options {}, gameplay options {}\nBackups recorded: {}\n",
+                if crate::CHANGES { "full" } else { "look-only" },
+                on(l.addon_settings),
+                on(l.keybinds),
+                on(l.macros),
+                on(l.hud_layout),
+                on(l.camera),
+                on(l.nameplates),
+                on(l.chat_options),
+                on(l.gameplay_options),
+                st.app.backups.len()
             ));
         }
         if lock(&self.state).prefs_read_only {

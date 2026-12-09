@@ -573,6 +573,12 @@ fn copy_report_has_no_personal_data() {
     let report = core.copy_report();
     assert!(report.starts_with("Linkstone report"), "{report}");
     assert!(report.contains(if linkstone_app::CHANGES {
+        "Build: full"
+    } else {
+        "Build: look-only"
+    }));
+    assert!(report.contains("Backups recorded: 0"));
+    assert!(report.contains(if linkstone_app::CHANGES {
         "Cards:"
     } else {
         "Cards (look-only build):"

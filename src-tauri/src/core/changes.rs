@@ -99,14 +99,17 @@ struct Sink<'a> {
     version: String,
     out: Option<OnProgress<'a>>,
     started: Arc<AtomicBool>,
+    /// The close guard's view of this run: held from the first account on (N3-11).
+    run: &'a crate::close_guard::Run<'a>,
 }
 
 impl ProgressSink for Sink<'_> {
     fn event(&self, event: engine::ProgressEvent) {
         if let engine::ProgressEvent::Account { step, .. } = &event
             && *step != engine::AccountStep::Waiting
+            && !self.started.swap(true, Ordering::SeqCst)
         {
-            self.started.store(true, Ordering::SeqCst);
+            self.run.started();
         }
         if let (Some(out), Some(e)) = (self.out, map::progress(&self.version, &event)) {
             out(e);
@@ -204,6 +207,8 @@ impl AppCore {
                 .account(a)
                 .map_or_else(|| a.0.clone(), |x| x.label.clone())
         };
+        // Recovery changes files: a close waits for it (N3-11).
+        let _held = self.close_guard.recovering();
         match engine::recover(platform, &input, &game, &engine::NullSink) {
             Ok(r) => {
                 report.finished.extend(r.finished.into_iter().map(item));
@@ -588,10 +593,13 @@ impl AppCore {
             started: started.clone(),
         });
         let game = self.game_for(v, Some(cancel.clone()));
+        // While it only waits for the game, a close cancels the wait (N3-11).
+        let guard_run = self.close_guard.run(cancel.clone());
         let sink = Sink {
             version: v.id.0.clone(),
             out: Some(on),
             started,
+            run: &guard_run,
         };
         // The game being open is not a reason to refuse: the run waits for it.
         let mut to_run = plan.clone();

@@ -43,6 +43,8 @@ npm ci                                        install the web dependencies
 npm run dev                                   the interface in a browser, on sample data
 npm run app:dev                               the real app window (look-only)
 npm run app:build                             portable exe: target/release/linkstone.exe (look-only)
+npm run app:build:full                                  the app that can change game files: target/release/linkstone-full.exe
+                                                        (never launch it against a real install without the owner's word for that run)
 
 cargo test --workspace                        Rust tests, fake installs in temp folders only
 LINKSTONE_EXHAUSTIVE=1 cargo test -p linkstone-engine     every crash point (slow)

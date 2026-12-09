@@ -56,4 +56,10 @@ conditions: Array<AccountCondition>, reason: StatusReason | null, ownThings: Arr
  * What this account had before it was first linked, when bringing that back for this
  * account alone would be accepted now. Filled by the app from the engine.
  */
-beforeLinking?: BeforeLinking, };
+beforeLinking?: BeforeLinking, 
+/**
+ * Not linked, and the install's own history says the latest change to this account
+ * was an unlink: whoever is signed in, keep it out of "New, not linked yet" and
+ * "link the rest" nudges. Present only when true. Filled by the app.
+ */
+unlinkedByChoice?: boolean, };

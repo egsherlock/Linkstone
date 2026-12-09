@@ -304,6 +304,12 @@ pub struct AccountView {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub before_linking: Option<BeforeLinking>,
+    /// Not linked, and the install's own history says the latest change to this account
+    /// was an unlink: whoever is signed in, keep it out of "New, not linked yet" and
+    /// "link the rest" nudges. Present only when true. Filled by the app.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub unlinked_by_choice: Option<bool>,
 }
 
 /// The History entry whose backup holds an account's own settings from before it was
@@ -857,6 +863,7 @@ fn account_view(
             AddonDataSize::Normal => AddonDataSizeView::Normal,
         },
         before_linking: None,
+        unlinked_by_choice: None,
     })
 }
 

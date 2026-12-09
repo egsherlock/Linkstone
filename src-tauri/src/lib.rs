@@ -128,8 +128,18 @@ pub fn run() {
                 app.package_info().version.to_string(),
                 Some(webview_version),
             );
+            // The close guard's window side: the Windows shutdown reason while files are
+            // being changed, and the held close when the work ends.
+            let handle = app.handle().clone();
+            core.close_guard()
+                .set_notify(Box::new(move |signal| match signal {
+                    close_guard::Signal::Holding(on) => close_guard::shutdown_block(&handle, on),
+                    close_guard::Signal::CloseNow => {
+                        log::info!("the change is done; closing as asked");
+                        handle.exit(0);
+                    }
+                }));
             app.manage(Arc::new(core));
-            app.manage(Arc::new(close_guard::CloseGuard::default()));
 
             // The window is hidden until the page has rendered and shows itself; this
             // only makes sure it appears if the page never gets that far.
@@ -154,8 +164,8 @@ pub fn run() {
         // CR-08: closing the window while a change runs is held until it ends.
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event
-                && let Some(guard) = window.try_state::<Arc<close_guard::CloseGuard>>()
-                && guard.request_close() == close_guard::Decision::Hold
+                && let Some(core) = window.try_state::<Arc<AppCore>>()
+                && core.close_guard().request_close() == close_guard::Decision::Hold
             {
                 api.prevent_close();
                 log::info!("close held: a change is running");
@@ -204,8 +214,8 @@ pub fn run() {
             // runs is held the same way.
             if let tauri::RunEvent::ExitRequested { api, code, .. } = event
                 && code.is_none()
-                && let Some(guard) = handle.try_state::<Arc<close_guard::CloseGuard>>()
-                && guard.request_close() == close_guard::Decision::Hold
+                && let Some(core) = handle.try_state::<Arc<AppCore>>()
+                && core.close_guard().request_close() == close_guard::Decision::Hold
             {
                 api.prevent_exit();
                 let _ = handle.emit(
