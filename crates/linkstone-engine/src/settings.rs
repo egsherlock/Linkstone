@@ -79,6 +79,8 @@ const CAMERA: &[&str] = &[
     "CameraKeepCharacterCentered",
     "cameraYawMoveSpeed",
     "cameraPitchMoveSpeed",
+    "cameraYawSmoothSpeed",
+    "cameraPitchSmoothSpeed",
     "cameraDistanceA",
     "cameraDistanceE",
     "cameraPitchA",
@@ -100,6 +102,7 @@ const NAMEPLATES: &[&str] = &[
     "nameplateShowOffscreen",
     "nameplateTargetRadialPosition",
     "nameplateUseClassColorForFriendlyPlayerUnitNames",
+    "nameplateShowOnlyNameForFriendlyPlayerUnits",
     "UnitNameFriendlySpecialNPCName",
     "UnitNameGuildTitle",
     // Spelled this way in the game.
@@ -145,6 +148,7 @@ const GAMEPLAY_OPTIONS: &[&str] = &[
     "tooltipShowAuraSpellIDs",
     "timeMgrUseLocalTime",
     "timeMgrUseMilitaryTime",
+    // timeMgrAlarmTime is a personal alarm: deliberately in no list, never touched.
     "spellBookMinimize",
     "professionsAllocateBestQualityReagents",
     "professionsAllocateBestQualityReagentsCustomer",
@@ -683,6 +687,44 @@ pub fn count_macros(bytes: &[u8]) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The measured Retail counts (`docs/COPY-OPTIONS.md` section 2) plus the Forever-only
+    /// names: camera 12 + `cameraView`; nameplates 18 + `nameplateShowEnemies`; chat 9;
+    /// gameplay 13 combat + 8 interface (the measured 10 without `AllowDangerousScripts`
+    /// and the personal `timeMgrAlarmTime`) + 4 accessibility + 3 social + 4 Forever.
+    #[test]
+    fn group_sizes_match_the_measured_list() {
+        assert_eq!(SettingsGroup::Camera.names().len(), 13);
+        assert_eq!(SettingsGroup::Nameplates.names().len(), 19);
+        assert_eq!(SettingsGroup::ChatOptions.names().len(), 9);
+        assert_eq!(SettingsGroup::GameplayOptions.names().len(), 32);
+        for n in [
+            "cameraYawMoveSpeed",
+            "cameraPitchMoveSpeed",
+            "cameraYawSmoothSpeed",
+            "cameraPitchSmoothSpeed",
+        ] {
+            assert!(SettingsGroup::Camera.names().contains(&n), "{n}");
+        }
+        assert!(
+            SettingsGroup::Nameplates
+                .names()
+                .contains(&"nameplateShowOnlyNameForFriendlyPlayerUnits")
+        );
+        // A personal alarm: never copied, and not listed as must-not-travel either.
+        for g in SettingsGroup::ALL {
+            assert!(
+                !g.names()
+                    .iter()
+                    .any(|n| n.eq_ignore_ascii_case("timeMgrAlarmTime"))
+            );
+        }
+        assert!(
+            !MUST_NOT_TRAVEL
+                .iter()
+                .any(|n| n.eq_ignore_ascii_case("timeMgrAlarmTime"))
+        );
+    }
 
     #[test]
     fn no_name_in_two_groups_and_none_must_not_travel() {
