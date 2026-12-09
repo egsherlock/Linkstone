@@ -88,3 +88,21 @@ pub fn totals(entries: &[WalkEntry]) -> Totals {
     }
     t
 }
+
+/// Whether `e` is a file the system leaves behind ([`Fs::is_system_litter`], Finder's
+/// `.DS_Store` on macOS): never content.
+pub fn is_litter(fs: &dyn Fs, e: &WalkEntry) -> bool {
+    e.kind == EntryKind::File && e.rel.file_name().is_some_and(|n| fs.is_system_litter(n))
+}
+
+/// [`totals`] without the system's litter ([`is_litter`]): what a decision, a count shown
+/// to the user or a plan's fingerprint may depend on, so that Finder opening a folder
+/// changes none of them. [`totals`] stays the bytes really on disk.
+pub fn content_totals(fs: &dyn Fs, entries: &[WalkEntry]) -> Totals {
+    let kept: Vec<WalkEntry> = entries
+        .iter()
+        .filter(|e| !is_litter(fs, e))
+        .cloned()
+        .collect();
+    totals(&kept)
+}

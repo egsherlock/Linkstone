@@ -88,6 +88,7 @@ fn attrs(md: &std::fs::Metadata) -> Attributes {
         hidden: flags & UF_HIDDEN != 0,
         system: flags & (SF_IMMUTABLE | SF_APPEND | SF_RESTRICTED) != 0,
         raw: md.mode(),
+        lock_flags: flags & (UF_IMMUTABLE | UF_APPEND),
     }
 }
 
@@ -1097,6 +1098,55 @@ impl Fs for UnixPlatform {
             changed = true;
         }
         Ok(changed)
+    }
+
+    /// The mode bits first (a Locked object refuses `fchmod`), then the lock flags, both
+    /// through one descriptor opened without following a link and confirmed to be
+    /// `expected` (N3-9). Only write bits `before` lacked are taken away and only lock
+    /// flags it had are set. A link is left as it is.
+    fn restore_read_only(
+        &self,
+        path: &Path,
+        expected: FileIdentity,
+        before: &Attributes,
+    ) -> Result<(), PlatformError> {
+        use std::os::unix::fs::OpenOptionsExt;
+        const OP: &str = "restore_read_only";
+        let first = checked_md(OP, path, expected)?;
+        if first.file_type().is_symlink() {
+            return Ok(());
+        }
+        let f = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(path)
+            .map_err(|e| io_err(OP, path, &e))?;
+        let md = f.metadata().map_err(|e| io_err(OP, path, &e))?;
+        if ident(&md) != expected {
+            return Err(PlatformError::new(
+                OP,
+                Some(path),
+                PlatformErrorKind::IdentityMismatch { found: ident(&md) },
+                None,
+            ));
+        }
+        let mode = md.permissions().mode();
+        let lost = mode & 0o222 & !before.raw;
+        if lost != 0 {
+            // File::set_permissions is fchmod(2) on this descriptor.
+            f.set_permissions(std::fs::Permissions::from_mode((mode & !lost) & 0o7777))
+                .map_err(|e| io_err(OP, path, &e))?;
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let flags = flags_of(&md);
+            let add = before.lock_flags & (UF_IMMUTABLE | UF_APPEND) & !flags;
+            // SAFETY: valid descriptor of the verified object.
+            if add != 0 && unsafe { libc::fchflags(f.as_raw_fd(), flags | add) } != 0 {
+                return Err(last_err(OP, path));
+            }
+        }
+        Ok(())
     }
 
     fn remove_own_file(&self, path: &Path, expected: FileIdentity) -> Result<(), PlatformError> {

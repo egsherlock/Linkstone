@@ -17,16 +17,16 @@
 //! assert!(outcome.is_err());
 //! ```
 
-use std::collections::HashMap;
-use std::ffi::OsStr;
+use std::collections::{HashMap, HashSet};
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Once};
 
-use linkstone_core::platform::{CopiedFile, FileDigest};
 use linkstone_core::platform::{
-    CreatedLink, DirEntry, FileIdentity, FileInfo, FileLock, Fs, LinkKind, LinkOps, Native, Node,
-    Platform, PlatformError, PlatformErrorKind, RecreatedLink, RemovedLink,
+    Attributes, CreatedLink, DirEntry, FileIdentity, FileInfo, FileLock, Fs, LinkKind, LinkOps,
+    Native, Node, Platform, PlatformError, PlatformErrorKind, RecreatedLink, RemovedLink,
 };
+use linkstone_core::platform::{CopiedFile, FileDigest};
 
 use crate::fakes::{FakeClock, FakeProcesses};
 
@@ -54,6 +54,7 @@ pub mod ops {
     pub const HASH_FILE: &str = "hash_file";
     pub const READ_OWN_FILE: &str = "read_own_file";
     pub const COPY_FILE_FRESH: &str = "copy_file_fresh";
+    pub const RESTORE_READ_ONLY: &str = "restore_read_only";
 
     /// Operations that change the disk. Crash enumeration usually needs only these.
     pub const MUTATING: &[&str] = &[
@@ -64,6 +65,7 @@ pub mod ops {
         CREATE_DIR,
         SYNC_DIR,
         CLEAR_READ_ONLY,
+        RESTORE_READ_ONLY,
         REMOVE_OWN_FILE,
         REMOVE_OWN_EMPTY_DIR,
         CREATE_DIR_LINK,
@@ -157,7 +159,13 @@ struct State {
     count_only: Option<Vec<&'static str>>,
     partial_copies: Vec<(usize, PlatformErrorKind)>,
     moves: Vec<(PathBuf, PathBuf)>,
+    litter: HashSet<OsString>,
+    locked: HashSet<FileIdentity>,
 }
+
+/// macOS `UF_IMMUTABLE` ("uchg", Finder's "Locked"), as [`Attributes::lock_flags`] reports
+/// it; the fake Locked flag of [`FaultyPlatform::lock_like_macos`] shows as this.
+pub const FAKE_LOCK_FLAG: u32 = 0x0000_0002;
 
 /// Wraps an [`Fs`] and a [`LinkOps`] with counting and fault injection.
 pub struct FaultyPlatform {
@@ -239,6 +247,53 @@ impl FaultyPlatform {
     /// partial file is left for the caller to find (CP-04).
     pub fn inject_partial_copy(&self, nth: usize, kind: PlatformErrorKind) {
         self.lock().partial_copies.push((nth, kind));
+    }
+
+    /// Make [`Fs::is_system_litter`] true for `name` as well as the OS's own litter, so
+    /// the macOS handling of Finder's `.DS_Store` can be exercised on any OS.
+    pub fn treat_as_litter(&self, name: impl Into<OsString>) {
+        self.lock().litter.insert(name.into());
+    }
+
+    /// Give the file at `path` a fake macOS Locked flag (`uchg`), which travels with the
+    /// file by identity: it is reported as read-only with [`FAKE_LOCK_FLAG`], and a
+    /// rename of it, [`Fs::remove_own_file`] on it or [`Fs::replace_file`] onto it fails
+    /// with access denied until [`Fs::clear_read_only`] is called on it.
+    /// [`Fs::restore_read_only`] with that flag in `before` puts it back.
+    pub fn lock_like_macos(&self, path: &Path) {
+        let id = self
+            .fs
+            .file_info(path)
+            .unwrap_or_else(|e| panic!("lock_like_macos {}: {e:?}", path.display()))
+            .identity;
+        self.lock().locked.insert(id);
+    }
+
+    /// Whether the file at `path` carries the fake Locked flag now.
+    pub fn is_locked_like_macos(&self, path: &Path) -> bool {
+        self.fs
+            .file_info(path)
+            .is_ok_and(|i| self.lock().locked.contains(&i.identity))
+    }
+
+    fn locked_at(&self, path: &Path) -> bool {
+        self.is_locked_like_macos(path)
+    }
+
+    fn refused(op: &'static str, path: &Path) -> PlatformError {
+        #[cfg(windows)]
+        let code = Some(5);
+        #[cfg(not(windows))]
+        let code = Some(1); // EPERM, as macOS refuses a Locked file
+        PlatformError::new(op, Some(path), PlatformErrorKind::AccessDenied, code)
+    }
+
+    fn with_lock(&self, mut a: Attributes, id: FileIdentity) -> Attributes {
+        if self.lock().locked.contains(&id) {
+            a.read_only = true;
+            a.lock_flags |= FAKE_LOCK_FLAG;
+        }
+        a
     }
 
     /// Drop all rules and reset the counters and log.
@@ -362,11 +417,17 @@ impl Fs for FaultyPlatform {
             .moves
             .push((from.to_path_buf(), to.to_path_buf()));
         self.run(ops::MOVE_EXCLUSIVE, from, || {
+            if self.locked_at(from) {
+                return Err(Self::refused(ops::MOVE_EXCLUSIVE, from));
+            }
             self.fs.move_exclusive(from, to)
         })
     }
     fn replace_file(&self, temp: &Path, target: &Path) -> Result<(), PlatformError> {
         self.run(ops::REPLACE_FILE, temp, || {
+            if self.locked_at(target) {
+                return Err(Self::refused(ops::REPLACE_FILE, target));
+            }
             self.fs.replace_file(temp, target)
         })
     }
@@ -388,18 +449,55 @@ impl Fs for FaultyPlatform {
         self.run(ops::READ_DIR, path, || self.fs.read_dir(path))
     }
     fn file_info(&self, path: &Path) -> Result<FileInfo, PlatformError> {
-        self.run(ops::FILE_INFO, path, || self.fs.file_info(path))
+        self.run(ops::FILE_INFO, path, || {
+            self.fs.file_info(path).map(|mut i| {
+                i.attributes = self.with_lock(i.attributes, i.identity);
+                i
+            })
+        })
     }
     fn sync_dir(&self, dir: &Path) -> Result<(), PlatformError> {
         self.run(ops::SYNC_DIR, dir, || self.fs.sync_dir(dir))
     }
     fn clear_read_only(&self, path: &Path, expected: FileIdentity) -> Result<bool, PlatformError> {
         self.run(ops::CLEAR_READ_ONLY, path, || {
-            self.fs.clear_read_only(path, expected)
+            let was_locked = self
+                .fs
+                .file_info(path)
+                .is_ok_and(|i| i.identity == expected)
+                && self.lock().locked.remove(&expected);
+            Ok(self.fs.clear_read_only(path, expected)? || was_locked)
         })
+    }
+    fn restore_read_only(
+        &self,
+        path: &Path,
+        expected: FileIdentity,
+        before: &Attributes,
+    ) -> Result<(), PlatformError> {
+        self.run(ops::RESTORE_READ_ONLY, path, || {
+            let mut real = *before;
+            if before.lock_flags & FAKE_LOCK_FLAG != 0 {
+                if self
+                    .fs
+                    .file_info(path)
+                    .is_ok_and(|i| i.identity == expected)
+                {
+                    self.lock().locked.insert(expected);
+                }
+                real.lock_flags &= !FAKE_LOCK_FLAG;
+            }
+            self.fs.restore_read_only(path, expected, &real)
+        })
+    }
+    fn is_system_litter(&self, name: &OsStr) -> bool {
+        self.lock().litter.contains(name) || self.fs.is_system_litter(name)
     }
     fn remove_own_file(&self, path: &Path, expected: FileIdentity) -> Result<(), PlatformError> {
         self.run(ops::REMOVE_OWN_FILE, path, || {
+            if self.lock().locked.contains(&expected) {
+                return Err(Self::refused(ops::REMOVE_OWN_FILE, path));
+            }
             self.fs.remove_own_file(path, expected)
         })
     }
@@ -458,7 +556,22 @@ impl LinkOps for FaultyPlatform {
         })
     }
     fn inspect(&self, path: &Path) -> Result<Node, PlatformError> {
-        self.run(ops::INSPECT, path, || self.links.inspect(path))
+        self.run(ops::INSPECT, path, || {
+            self.links.inspect(path).map(|n| match n {
+                Node::File {
+                    identity,
+                    len,
+                    link_count,
+                    attributes,
+                } => Node::File {
+                    identity,
+                    len,
+                    link_count,
+                    attributes: self.with_lock(attributes, identity),
+                },
+                other => other,
+            })
+        })
     }
     fn remove_dir_link(&self, link: &Path, expected: &OsStr) -> Result<RemovedLink, PlatformError> {
         self.run(ops::REMOVE_DIR_LINK, link, || {

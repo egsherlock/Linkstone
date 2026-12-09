@@ -65,6 +65,11 @@ pub struct Attributes {
     pub system: bool,
     /// The raw platform value (Windows attributes, Unix mode bits), for reports.
     pub raw: u32,
+    /// macOS: the user lock flags the object carries (`uchg`, Finder's "Locked", and
+    /// `uappnd`), which refuse a rename, removal or write of the object itself. Always 0
+    /// elsewhere. What [`Fs::restore_read_only`] puts back.
+    #[serde(default)]
+    pub lock_flags: u32,
 }
 
 /// What kind of directory link this is.
@@ -488,6 +493,34 @@ pub trait Fs: Send + Sync {
     /// whose identity is `expected` (CP-08, after the user said "Replace it"), acting on
     /// that object itself, never through a link. Returns whether anything was set.
     fn clear_read_only(&self, path: &Path, expected: FileIdentity) -> Result<bool, PlatformError>;
+    /// Put back on the object whose identity is `expected` the read-only that
+    /// [`Fs::clear_read_only`] cleared, as `before` (its attributes read before that) had
+    /// it: the Windows attribute, the Unix mode bits, the macOS lock flags. Acts on the
+    /// object itself, never through a link; adds nothing `before` did not have. For a
+    /// rollback after the user said "Replace it" and the change was put back. The
+    /// default, for implementations that cannot, is an
+    /// [`PlatformErrorKind::Unsupported`] error.
+    fn restore_read_only(
+        &self,
+        path: &Path,
+        expected: FileIdentity,
+        before: &Attributes,
+    ) -> Result<(), PlatformError> {
+        let _ = (expected, before);
+        Err(PlatformError::new(
+            "restore_read_only",
+            Some(path),
+            PlatformErrorKind::Unsupported,
+            None,
+        ))
+    }
+    /// Whether `name` is a file the system itself leaves in folders (see
+    /// [`is_system_litter`]): never content, never counted or hashed, never a reason to
+    /// call a folder changed or not empty; it moves with its folder. The default is
+    /// [`is_system_litter`]; a test double may widen it to exercise the macOS paths.
+    fn is_system_litter(&self, name: &std::ffi::OsStr) -> bool {
+        is_system_litter(name)
+    }
     /// Remove a file Linkstone created, only if its identity is `expected` (I-11).
     fn remove_own_file(&self, path: &Path, expected: FileIdentity) -> Result<(), PlatformError>;
     /// Remove an empty folder Linkstone created, only if its identity is `expected` and it

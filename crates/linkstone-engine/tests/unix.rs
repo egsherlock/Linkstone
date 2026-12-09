@@ -168,9 +168,17 @@ fn a_ds_store_alone_is_an_empty_settings_folder_on_macos() {
         names(&["100#1", "100#2"])
     });
     let p = fx.plan(&link());
-    let empty = p.accounts[1].notes.contains(&Note::EmptyFolder);
-    // Only macOS treats .DS_Store as Finder's litter; elsewhere it is a file.
+    // Only macOS treats .DS_Store as Finder's litter; elsewhere it is a file. An empty
+    // folder never linked before still goes into a backup, its .DS_Store with it
+    // (`Note::EmptyFolder` is only for a folder found where a link used to be).
+    let empty = p.accounts[1].found == Some(linkstone_core::classify::Kind::RealEmpty);
     assert_eq!(empty, cfg!(target_os = "macos"), "{:?}", p.accounts[1]);
+    assert_eq!(
+        p.accounts[1].loses.is_empty(),
+        cfg!(target_os = "macos"),
+        "{:?}",
+        p.accounts[1]
+    );
     let before = fx.snap();
     fx.exec(&p);
     assert!(fx.linked_to(1, 0));

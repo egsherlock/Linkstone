@@ -169,7 +169,8 @@ mod no_exclusive_rename {
     use std::path::Path;
 
     use linkstone_core::platform::{
-        CopiedFile, DirEntry, FileDigest, FileIdentity, FileInfo, FileLock, Fs, PlatformError,
+        Attributes, CopiedFile, DirEntry, FileDigest, FileIdentity, FileInfo, FileLock, Fs,
+        PlatformError,
     };
 
     use super::NoExclusiveRename;
@@ -211,6 +212,17 @@ mod no_exclusive_rename {
             expected: FileIdentity,
         ) -> Result<bool, PlatformError> {
             self.0.clear_read_only(path, expected)
+        }
+        fn restore_read_only(
+            &self,
+            path: &Path,
+            expected: FileIdentity,
+            before: &Attributes,
+        ) -> Result<(), PlatformError> {
+            self.0.restore_read_only(path, expected, before)
+        }
+        fn is_system_litter(&self, name: &std::ffi::OsStr) -> bool {
+            self.0.is_system_litter(name)
         }
         fn remove_own_file(
             &self,

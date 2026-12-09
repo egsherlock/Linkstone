@@ -332,9 +332,33 @@ fn a_missing_or_empty_main_file_looks_reset_and_small_files_never_do() {
         names(&["100#1", "100#2"])
     });
     small.run(&Request::new(RequestKind::Link));
+    // Above zero, below the floor never trips: 2 macros to 1.
+    small
+        .v
+        .account("100#1")
+        .write("macros-cache.txt", &macros(1));
+    let p = small.plan(&Request::new(RequestKind::Update));
+    assert!(p.questions.is_empty(), "{:?}", p.questions);
+    // An empty main file is never copied: nothing to lose, no question.
     small.v.account("100#1").write("macros-cache.txt", b"");
     let p = small.plan(&Request::new(RequestKind::Update));
     assert!(p.questions.is_empty(), "{:?}", p.questions);
+    // L4-1: a main file holding no macros at all asks whatever the floor: 2 to none.
+    small.v.account("100#1").write(
+        "macros-cache.txt",
+        b"
+",
+    );
+    let p = small.plan(&Request::new(RequestKind::Update));
+    assert!(
+        p.questions.contains(&Question::MainLooksReset {
+            thing: CopyFile::Macros,
+            before: 2,
+            now: 0
+        }),
+        "{:?}",
+        p.questions
+    );
 }
 
 #[test]
@@ -584,10 +608,82 @@ fn n3_1_main_missing_or_empty_asks_account_missing_or_tiny_never_does() {
     let fx = first_copy(Some(2), &[None]);
     let p = fx.plan(&Request::new(RequestKind::Link));
     assert!(far_less(&p).is_empty(), "{:?}", p.questions);
-    // Both tiny: below the floor, never asks.
-    let fx = first_copy(Some(0), &[Some(19)]);
+    // L4-1: a main with no binds at all asks whatever the account holds, even one.
+    for theirs in [19, 3, 1] {
+        let fx = first_copy(Some(0), &[Some(theirs)]);
+        let p = fx.plan(&Request::new(RequestKind::Link));
+        assert_eq!(far_less(&p).len(), 1, "{theirs}: {:?}", p.questions);
+        assert!(held(&p, &fx, 1), "{theirs}");
+    }
+    // Neither has any: nothing to lose, never asks.
+    let fx = first_copy(Some(0), &[Some(0)]);
     let p = fx.plan(&Request::new(RequestKind::Link));
     assert!(far_less(&p).is_empty(), "{:?}", p.questions);
+}
+
+#[test]
+fn l4_1_keybinds_floor_is_ten_and_equal_or_default_files_never_ask() {
+    // Floor 10: 2 against 10 asks, 2 against 9 and 2 against 3 do not.
+    let fx = first_copy(Some(2), &[Some(10), Some(9), Some(3), Some(19)]);
+    let p = fx.plan(&Request::new(RequestKind::Link));
+    let left_out: Vec<usize> = (1..=4).filter(|&i| held(&p, &fx, i)).collect();
+    assert_eq!(left_out, vec![1, 4], "{:?}", p.questions);
+    // Exactly half is not "most": 5 against 10 does not ask, 4 does.
+    let fx = first_copy(Some(5), &[Some(10)]);
+    let p = fx.plan(&Request::new(RequestKind::Link));
+    assert!(far_less(&p).is_empty(), "{:?}", p.questions);
+    let fx = first_copy(Some(4), &[Some(10)]);
+    let p = fx.plan(&Request::new(RequestKind::Link));
+    assert_eq!(far_less(&p).len(), 1, "{:?}", p.questions);
+    // A fresh licence against a fresh main: both at the game's defaults (no file, or the
+    // same file) never asks.
+    for (main, theirs) in [
+        (None, None),
+        (Some(0), None),
+        (Some(12), Some(12)),
+        (None, Some(0)),
+    ] {
+        let fx = first_copy(main, &[theirs]);
+        let p = fx.plan(&Request::new(RequestKind::Link));
+        assert!(
+            p.questions.is_empty(),
+            "{main:?} {theirs:?}: {:?}",
+            p.questions
+        );
+    }
+}
+
+#[test]
+fn l4_1_a_main_with_no_macros_asks_for_an_accounts_one_macro() {
+    let fx = Fx::new(|v| {
+        let m = v.add_account("100#1");
+        m.write(
+            "macros-cache.txt",
+            b"
+",
+        );
+        let a = v.add_account("100#2");
+        a.write("macros-cache.txt", &macros(1));
+        let b = v.add_account("100#3");
+        b.write("macros-cache.txt", &macros(2));
+        names(&["100#1", "100#2", "100#3"])
+    });
+    let p = fx.plan(&Request::new(RequestKind::Link));
+    assert!(
+        p.questions.contains(&Question::MainHasFarLess {
+            thing: CopyFile::Macros,
+            account: fx.acct(2),
+            theirs: 2,
+            main: 0
+        }),
+        "{:?}",
+        p.questions
+    );
+    let before_2 = read(&fx, "100#2", "macros-cache.txt");
+    let before_3 = read(&fx, "100#3", "macros-cache.txt");
+    fx.exec(&p);
+    assert_eq!(read(&fx, "100#2", "macros-cache.txt"), before_2);
+    assert_eq!(read(&fx, "100#3", "macros-cache.txt"), before_3);
 }
 
 #[test]

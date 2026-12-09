@@ -342,6 +342,7 @@ fn sweep(
                 role: MoveRole::Aside,
                 link: None,
                 rp: Some(rp.clone()),
+                unlock: None,
             });
         }
         steps.extend(drops);

@@ -363,7 +363,7 @@ pub fn history(platform: &Platform, version: &VersionInput) -> Result<History, E
             let (files, bytes) = match info.as_ref() {
                 Some(i) if i.is_dir && !i.is_link => match walk::walk(fs, &path) {
                     Ok(e) => {
-                        let t = walk::totals(&e);
+                        let t = walk::content_totals(fs, &e);
                         (t.files, t.bytes)
                     }
                     Err(_) => (0, 0),

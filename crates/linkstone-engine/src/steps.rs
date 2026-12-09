@@ -21,7 +21,7 @@ use linkstone_core::journal::LINKSTONE_DIR;
 use linkstone_core::model::EncodedPath;
 use linkstone_core::platform::denial::{self, Denial, DenialReason};
 use linkstone_core::platform::{
-    FileIdentity, LinkKind, Node, Platform, PlatformError, PlatformErrorKind,
+    Attributes, FileIdentity, LinkKind, Node, Platform, PlatformError, PlatformErrorKind,
 };
 use linkstone_core::restore::{self, InnerLink, Manifest, RestorePoint, RestorePointId, Store};
 use linkstone_core::walk;
@@ -104,6 +104,16 @@ pub enum Step {
         /// move is being put back is set aside (M-1).
         #[serde(default)]
         rp: Option<RestorePointId>,
+        /// CP-08: a read-only file the plan asked about and the user said "Replace it",
+        /// with its attributes as planned. Only such a move may clear read-only: when
+        /// the rename is refused (macOS refuses to rename a Locked file; Windows and
+        /// Linux rename a read-only file as it is), read-only is cleared on the file
+        /// itself and the rename tried again; the done record says so (`unlocked`).
+        /// The file then stays unlocked in the restore point, so bring back and
+        /// removing old restore points can move it. Putting the move back puts the
+        /// read-only back (`Fs::restore_read_only`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        unlock: Option<Attributes>,
     },
     /// Build a new link at the temporary name T (I-5, S3). `pin`: the identity the target
     /// (the main's settings folder) must have, as a plain folder inside the version (H-2).
@@ -653,24 +663,43 @@ pub(crate) fn run(
             }
             Ok(json!({ "id": point.identity }))
         }
-        Step::Move { from, to, id, .. } => {
+        Step::Move {
+            from,
+            to,
+            id,
+            unlock,
+            ..
+        } => {
             let (f, t) = (ctx.abs(from), ctx.abs(to));
             ctx.fenced(&f)?;
             ctx.fenced(&t)?;
             ctx.linkstone_ok(&[from, to])?;
             let expected = ctx.resolve_id(*id, outs, steps)?;
             let found = ctx.id_at(&f)?;
-            if expected.is_none() || found != expected {
+            let Some(x) = expected.filter(|_| found == expected) else {
                 return Err(unexpected(format!(
                     "{} is not what the plan expected",
                     f.display()
                 )));
+            };
+            let mut unlocked = false;
+            match unlock.map(|_| fs.move_exclusive(&f, &t)) {
+                None => ctx.act(&f, || fs.move_exclusive(&f, &t))?,
+                Some(Ok(())) => {}
+                Some(Err(e)) if e.kind == PlatformErrorKind::AccessDenied => {
+                    unlocked = ctx.act(&f, || fs.clear_read_only(&f, x))?;
+                    ctx.act(&f, || fs.move_exclusive(&f, &t))?;
+                }
+                Some(Err(_)) => ctx.act(&f, || fs.move_exclusive(&f, &t))?,
             }
-            ctx.act(&f, || fs.move_exclusive(&f, &t))?;
             if let Some(parent) = t.parent() {
                 fs.sync_dir(parent)?;
             }
-            Ok(json!({}))
+            Ok(if unlocked {
+                json!({ "unlocked": true })
+            } else {
+                json!({})
+            })
         }
         Step::MakeLink { temp, target, pin } => {
             let t = ctx.abs(temp);
@@ -864,6 +893,8 @@ pub(crate) fn run(
                     linkstone_core::platform::EntryKind::Directory => {
                         fs.create_dir(&t.join(&e.rel))?;
                     }
+                    // Finder's litter (macOS) is not settings: never copied.
+                    linkstone_core::platform::EntryKind::File if walk::is_litter(fs, e) => {}
                     linkstone_core::platform::EntryKind::File => {
                         let c = fs.copy_file_fresh(&src.join(&e.rel), &t.join(&e.rel))?;
                         bytes_total += c.digest.len;
@@ -873,7 +904,7 @@ pub(crate) fn run(
                 }
             }
             // UN-04: verify count, bytes and hashes of the copy.
-            let copied = walk::totals(&walk::walk(fs, &t)?);
+            let copied = walk::content_totals(fs, &walk::walk(fs, &t)?);
             if copied.files != hashes.len() as u64 || copied.bytes != bytes_total {
                 return Err(unexpected("the copied folder did not verify"));
             }
@@ -995,6 +1026,36 @@ fn drop_second_name(ctx: &Ctx, to: &EncodedPath, x: FileIdentity) -> Result<(), 
     Ok(())
 }
 
+/// CP-08: after a move of a file the user agreed to replace is put back, the read-only
+/// it had (`before`, as planned) goes back on it, if the move cleared it: by its done
+/// record, or with none (stopped part-way) when the file was read-only as planned and is
+/// not now. Never adds what it did not have. A failure leaves the file unlocked and is
+/// not an error: the file itself is back, only its read-only is not.
+fn put_back_read_only(
+    ctx: &Ctx,
+    at: &Path,
+    x: FileIdentity,
+    before: Option<&Attributes>,
+    done: Option<&Value>,
+) {
+    let Some(before) = before else {
+        return;
+    };
+    let fs = ctx.platform.fs.as_ref();
+    let cleared = match done {
+        Some(o) => o.get("unlocked").and_then(Value::as_bool) == Some(true),
+        None => {
+            before.read_only
+                && fs
+                    .file_info(at)
+                    .is_ok_and(|i| i.identity == x && !i.attributes.read_only)
+        }
+    };
+    if cleared && ctx.fenced(at).is_ok() {
+        let _ = fs.restore_read_only(at, x, before);
+    }
+}
+
 pub(crate) fn undo(
     ctx: &Ctx,
     steps: &[Step],
@@ -1013,19 +1074,32 @@ pub(crate) fn undo(
         | Step::Adopt { .. }
         | Step::Mark { .. } => Ok(()),
         Step::Move {
-            from, to, id, rp, ..
+            from,
+            to,
+            id,
+            rp,
+            unlock,
+            ..
         } => {
             let (f, t) = (ctx.abs(from), ctx.abs(to));
             let expected = ctx.resolve_id(*id, outs, steps)?;
             let at_from = ctx.id_at(&f)?;
             let at_to = ctx.id_at(&t)?;
+            let done = outs.get(i).and_then(Option::as_ref);
             match (expected, at_from, at_to) {
                 // N3-9: an interrupted fallback move left one object at both names: the
                 // destination name goes, the source keeps it.
-                (Some(x), Some(a), Some(b)) if a == x && b == x => drop_second_name(ctx, to, x),
+                (Some(x), Some(a), Some(b)) if a == x && b == x => {
+                    drop_second_name(ctx, to, x)?;
+                    put_back_read_only(ctx, &f, x, unlock.as_ref(), done);
+                    Ok(())
+                }
                 // Never moved: the source holds it. Whatever is at the destination is not
-                // ours (M-1).
-                (Some(x), Some(a), _) if a == x => Ok(()),
+                // ours (M-1). Read-only may have been cleared before the rename failed.
+                (Some(x), Some(a), _) if a == x => {
+                    put_back_read_only(ctx, &f, x, unlock.as_ref(), done);
+                    Ok(())
+                }
                 (Some(x), from_now, Some(b)) if b == x => {
                     if from_now.is_some() {
                         // Something appeared where ours must go back (the game, another
@@ -1050,6 +1124,7 @@ pub(crate) fn undo(
                     if let Some(parent) = f.parent() {
                         fs.sync_dir(parent)?;
                     }
+                    put_back_read_only(ctx, &f, x, unlock.as_ref(), done);
                     Ok(())
                 }
                 (None, None, None) => Ok(()),
@@ -1198,8 +1273,7 @@ fn recreate(ctx: &Ctx, t: &Path, note: &LinkNote) -> Result<(), StepError> {
 }
 
 /// The list of links taken out of a restore point's items (N-1), in the core's
-/// `LinkList` format. Not the core's `links.json`, which lists links kept *inside* a
-/// restore point (an earlier design): this restore point holds none.
+/// `LinkList` format, written beside the manifest. A restore point holds no links.
 pub const LINKS_TAKEN_OUT_FILE: &str = "links-taken-out.json";
 
 /// The links-taken-out list of a restore point: `Ok(None)` when it has none.
@@ -1221,7 +1295,7 @@ pub(crate) fn read_links_taken_out(
 }
 
 /// A restore point whose items had links inside: those links were taken out first
-/// (second review N-1), so the point holds none. `links.json` records them exactly, and
+/// (second review N-1), so the point holds none. `links-taken-out.json` records them exactly, and
 /// the text file says where each pointed and that bringing the backup back puts them back.
 fn make_point_with_links(
     ctx: &Ctx,

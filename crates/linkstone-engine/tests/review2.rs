@@ -166,6 +166,48 @@ fn n1_a_missing_or_damaged_link_list_is_asked_about() {
 }
 
 #[test]
+fn l4_4_a_target_that_is_now_a_link_to_a_folder_is_not_called_not_a_folder() {
+    let (fx, out) = with_inner_link();
+    let r = fx.run(&link());
+    // The recorded target is now a link (a symlink on Unix, a junction on Windows) to a
+    // folder elsewhere.
+    let real = fx.install.elsewhere().join("RealData");
+    mv(&fx, &out, &real);
+    linkstone_testkit::portable::link_like_linkstone(fx.install.guard(), &out, &real);
+    let p = fx.plan(&Request::new(RequestKind::BringBack { from: r.op }));
+    assert!(
+        !p.accounts[1]
+            .notes
+            .iter()
+            .any(|n| matches!(n, Note::LinkTargetNotAFolder { .. })),
+        "{:?}",
+        p.accounts[1]
+    );
+    // A link to a file still is "not a folder".
+    let file = fx.install.elsewhere().join("a-file");
+    linkstone_testkit::tree::write(
+        fx.install.guard(),
+        &file,
+        b"file
+",
+    );
+    #[cfg(unix)]
+    {
+        mv(&fx, &out, &fx.install.elsewhere().join("old-link"));
+        std::os::unix::fs::symlink(&file, fx.install.guard().check(&out)).unwrap();
+        let p = fx.plan(&Request::new(RequestKind::BringBack { from: r.op }));
+        assert!(
+            p.accounts[1]
+                .notes
+                .iter()
+                .any(|n| matches!(n, Note::LinkTargetNotAFolder { .. })),
+            "{:?}",
+            p.accounts[1]
+        );
+    }
+}
+
+#[test]
 fn n1_a_target_that_is_no_longer_a_folder_comes_back_as_recorded_with_a_note() {
     let (fx, out) = with_inner_link();
     let before = fx.snap_accounts();

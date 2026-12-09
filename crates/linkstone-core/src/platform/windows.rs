@@ -480,6 +480,7 @@ fn attrs_of(raw: u32) -> Attributes {
         hidden: raw & FILE_ATTRIBUTE_HIDDEN != 0,
         system: raw & FILE_ATTRIBUTE_SYSTEM != 0,
         raw,
+        lock_flags: 0,
     }
 }
 
@@ -1263,6 +1264,29 @@ impl Fs for WindowsPlatform {
         }
         set_attributes(&h, attrs & !FILE_ATTRIBUTE_READONLY).map_err(|c| err(OP, path, c))?;
         Ok(true)
+    }
+
+    fn restore_read_only(
+        &self,
+        path: &Path,
+        expected: FileIdentity,
+        before: &Attributes,
+    ) -> Result<(), PlatformError> {
+        const OP: &str = "restore_read_only";
+        if !before.read_only {
+            return Ok(());
+        }
+        let (h, basic) = open_checked(
+            OP,
+            path,
+            FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES,
+            expected,
+        )?;
+        let attrs = basic.FileAttributes;
+        if attrs & FILE_ATTRIBUTE_READONLY != 0 {
+            return Ok(());
+        }
+        set_attributes(&h, attrs | FILE_ATTRIBUTE_READONLY).map_err(|c| err(OP, path, c))
     }
 
     fn remove_own_file(&self, path: &Path, expected: FileIdentity) -> Result<(), PlatformError> {

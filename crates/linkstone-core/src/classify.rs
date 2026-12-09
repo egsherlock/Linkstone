@@ -125,7 +125,7 @@ pub struct Classification {
     /// For K6 and K9: the OS error code.
     pub code: Option<i32>,
     /// For K1 and K2: what is inside (links inside count as files and are never
-    /// followed).
+    /// followed), without the system's litter ([`walk::content_totals`]).
     pub contents: Option<Totals>,
 }
 
@@ -170,17 +170,11 @@ pub fn classify(
         Node::OtherReparse { .. } => Classification::simple(Kind::OtherReparse, node),
         Node::Directory { .. } => match walk::walk(fs, p) {
             Ok(entries) => {
-                let totals = walk::totals(&entries);
-                let real_files = entries
-                    .iter()
-                    .filter(|e| e.kind != crate::platform::EntryKind::Directory)
-                    .filter(|e| {
-                        !e.rel
-                            .file_name()
-                            .is_some_and(crate::platform::is_system_litter)
-                    })
-                    .count();
-                let kind = if real_files == 0 {
+                // Finder's .DS_Store (macOS) is neither content nor part of the plan's
+                // fingerprint: a folder holding only one is empty (K2), and one written
+                // after planning does not make the plan stale.
+                let totals = walk::content_totals(fs, &entries);
+                let kind = if totals.files == 0 {
                     Kind::RealEmpty
                 } else {
                     Kind::RealWithContent

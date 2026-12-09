@@ -915,6 +915,7 @@ fn mv(
         role,
         link,
         rp: None,
+        unlock: None,
     }
 }
 
@@ -1826,6 +1827,7 @@ impl Builder<'_> {
             let sha = fs.hash_file(&src)?.sha256;
             let tgt_rel = account_rel(&folder).join(name);
             let tgt = self.version.folder.join(&tgt_rel);
+            let mut existing_attrs = None;
             let (existing, target_sha) = match links.inspect(&tgt)? {
                 Node::Absent => (None, None),
                 Node::File {
@@ -1880,6 +1882,7 @@ impl Builder<'_> {
                         .basis
                         .push(format!("target {tgt_rel:?} {identity} {tsha}"));
                     d.items.push(item);
+                    existing_attrs = Some(attributes);
                     (Some(identity), Some(tsha))
                 }
                 _ => {
@@ -1907,13 +1910,20 @@ impl Builder<'_> {
                 merge: None,
             });
             if let Some(tid) = existing {
-                d.steps.push(mv(
+                let mut aside = mv(
                     rel(&tgt_rel),
                     slot_placeholder(&tgt_rel),
                     IdSource::Known(tid),
                     MoveRole::Aside,
                     None,
-                ));
+                );
+                // CP-08: asked about and answered "Replace it" (above).
+                if let (Step::Move { unlock, .. }, Some(a)) = (&mut aside, existing_attrs)
+                    && a.read_only
+                {
+                    *unlock = Some(a);
+                }
+                d.steps.push(aside);
                 if !loses.contains(&file.loss()) {
                     loses.push(file.loss());
                 }
@@ -2044,8 +2054,10 @@ impl Builder<'_> {
                 Target::Rel(r) => self.version.folder.join(r.as_path()),
                 Target::Abs(a) => a.to_path_buf(),
             };
+            // Without Finder's litter: a .DS_Store written into the main after planning
+            // neither makes the plan stale nor is copied (`Step::CopyTree`).
             let entries = walk::walk(fs, &src_path)?;
-            let totals = walk::totals(&entries);
+            let totals = walk::content_totals(fs, &entries);
             self.s
                 .basis
                 .push(format!("unlink source {src_path:?} {totals:?}"));
@@ -2481,7 +2493,7 @@ pub(crate) struct Past {
     /// N-1: links taken out of P's folder before it went into the restore point, by
     /// path inside the folder, as the history recorded them.
     pub inner: Vec<(EncodedPath, LinkNote)>,
-    /// The same, as the restore point's `links.json` was written.
+    /// The same, as the restore point's `links-taken-out.json` was written.
     pub recorded: Vec<InnerLink>,
 }
 
@@ -3127,11 +3139,7 @@ fn listing(fs: &dyn linkstone_core::platform::Fs, p: &Path) -> Option<BTreeSet<(
         entries
             .into_iter()
             .filter(|e| e.kind == linkstone_core::platform::EntryKind::File)
-            .filter(|e| {
-                !e.rel
-                    .file_name()
-                    .is_some_and(linkstone_core::platform::is_system_litter)
-            })
+            .filter(|e| !walk::is_litter(fs, e))
             .map(|e| (e.rel, e.len))
             .collect(),
     )
@@ -3145,13 +3153,7 @@ fn only_game_files(fs: &dyn linkstone_core::platform::Fs, p: &Path) -> bool {
     };
     entries.iter().all(|e| match e.kind {
         // Finder's .DS_Store (macOS) is not a file the user or an addon wrote.
-        linkstone_core::platform::EntryKind::File
-            if e.rel
-                .file_name()
-                .is_some_and(linkstone_core::platform::is_system_litter) =>
-        {
-            true
-        }
+        linkstone_core::platform::EntryKind::File if walk::is_litter(fs, e) => true,
         linkstone_core::platform::EntryKind::File => {
             e.rel.components().count() == 1
                 && e.rel
@@ -3230,12 +3232,20 @@ impl Builder<'_> {
 
     fn not_a_folder(&self, note: &LinkNote) -> Option<Note> {
         let t = note.target.as_ref()?;
-        match self.platform.fs.file_info(t.as_path()) {
-            Ok(i) if !i.is_dir => Some(Note::LinkTargetNotAFolder {
-                target: t.display_lossy(),
-            }),
-            _ => None,
-        }
+        let not_dir = match self.platform.fs.file_info(t.as_path()) {
+            // L4-4: a target that is itself a link is judged by where it leads (on Unix
+            // a symlink is never a folder itself). One that leads nowhere is
+            // `LinkTargetGone`, not this.
+            Ok(i) if i.is_link => matches!(
+                self.platform.links.inspect(t.as_path()),
+                Ok(Node::DirLink(l) | Node::FileLink(l)) if l.target_is_dir == Some(false)
+            ),
+            Ok(i) => !i.is_dir,
+            Err(_) => false,
+        };
+        not_dir.then(|| Note::LinkTargetNotAFolder {
+            target: t.display_lossy(),
+        })
     }
 }
 
@@ -3304,9 +3314,11 @@ pub struct SettingsChange {
 /// IMPROVEMENTS 1.3 measures: what counts as "most of the content" for each whole-file thing.
 /// Keybinds by `bind` lines, macros by macros, the HUD layout by bytes. A main below half
 /// of what the accounts hold from the last copy looks reset, but only when that was at
-/// least the floor, so small files never trip it.
+/// least the floor, so small files never trip it. L4-1: a main whose file is there but
+/// holds none at all trips it whatever the floor, when the account holds any
+/// ([`main_falls_short`]).
 pub const RESET_FRACTION_PERCENT: u64 = 50;
-pub const RESET_FLOOR_BINDS: u64 = 20;
+pub const RESET_FLOOR_BINDS: u64 = 10;
 pub const RESET_FLOOR_MACROS: u64 = 3;
 pub const RESET_FLOOR_LAYOUT_BYTES: u64 = 200;
 
@@ -3328,6 +3340,16 @@ fn read_measured(fs: &dyn linkstone_core::platform::Fs, p: &Path) -> Option<Vec<
         }
         _ => None,
     }
+}
+
+/// The wiped-main guards' test (before/now and first copy alike): `main` against `theirs`
+/// in the thing's measure. `main_copies`: the main's file is there and not empty. A
+/// missing or empty main file is never copied (`Note::MainFileMissing`,
+/// `Note::MainFileEmpty`), so nothing can be lost and only the floors judge it; asking
+/// there would only add a question.
+fn main_falls_short(file: CopyFile, main: u64, main_copies: bool, theirs: u64) -> bool {
+    (main == 0 && main_copies && theirs > 0)
+        || (theirs >= reset_floor(file) && main * 100 < theirs * RESET_FRACTION_PERCENT)
 }
 
 fn reset_floor(file: CopyFile) -> u64 {
@@ -3364,7 +3386,9 @@ impl Builder<'_> {
         }
         let fs = self.fs();
         let read = |p: &Path| read_measured(fs, p);
-        let now = reset_measure(file, read(src).as_deref());
+        let main_bytes = read(src);
+        let main_copies = main_bytes.as_ref().is_some_and(|b| !b.is_empty());
+        let now = reset_measure(file, main_bytes.as_deref());
         let before = self
             .holders(&thing_key(file), file.file_name())
             .into_iter()
@@ -3374,8 +3398,7 @@ impl Builder<'_> {
             })
             .max()
             .unwrap_or(0);
-        let looks_reset =
-            before >= reset_floor(file) && now * 100 < before * RESET_FRACTION_PERCENT;
+        let looks_reset = main_falls_short(file, now, main_copies, before);
         let leave_out = looks_reset && !self.request.answers.copy_reset_main.contains(&file);
         if looks_reset {
             self.s.basis.push(format!("reset {file:?} {before} {now}"));
@@ -3413,7 +3436,9 @@ impl Builder<'_> {
     fn first_copy_check(&mut self, file: CopyFile, src: &Path) -> BTreeSet<usize> {
         let fs = self.fs();
         let holders = self.holders(&thing_key(file), file.file_name());
-        let main = reset_measure(file, read_measured(fs, src).as_deref());
+        let main_bytes = read_measured(fs, src);
+        let main_copies = main_bytes.as_ref().is_some_and(|b| !b.is_empty());
+        let main = reset_measure(file, main_bytes.as_deref());
         let mut trips: Vec<(usize, u64)> = Vec::new();
         for j in self.chosen() {
             if self.s.accounts[j].dir_problem.is_some() || holders.contains(&j) {
@@ -3421,7 +3446,7 @@ impl Builder<'_> {
             }
             let p = self.s.accounts[j].dir.join(file.file_name());
             let theirs = reset_measure(file, read_measured(fs, &p).as_deref());
-            if theirs >= reset_floor(file) && main * 100 < theirs * RESET_FRACTION_PERCENT {
+            if main_falls_short(file, main, main_copies, theirs) {
                 trips.push((j, theirs));
             }
         }
