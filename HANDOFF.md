@@ -68,7 +68,10 @@ Do this once, together, when the owner says go.
 
 1. Close World of Warcraft and Battle.net.
 2. Copy the whole `WTF` folder of the version somewhere safe by hand, in Explorer. This is
-   the copy that does not depend on Linkstone being right.
+   the copy that does not depend on Linkstone being right. (Forever's was made on
+   2026-12-09 before anything was linked: `.dev/safety-copies/forever-WTF-2026-12-09`,
+   427 files, each compared with the original, not in git. Make a fresh one if the game
+   has been played since. Retail's has not been made.)
 3. Open the look-only app first and check it shows what you expect: the right main, which
    accounts are already linked, which are not.
 4. In game, check the main's keybinds, macros and HUD layout are complete. A wiped main is
