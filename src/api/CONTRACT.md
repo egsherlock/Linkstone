@@ -22,8 +22,8 @@ Conventions:
   command that would change game files (`build_plan`, `apply_plan`, `cancel_waiting`,
   `preview_undo`, `undo`) with `UiError { code: 'notAvailableYet' }`, and
   `recover_pending` answers an empty report. The build with changes (`lookOnly` false)
-  runs them for real. `backup_everything` and `set_update_notice` answer
-  `notAvailableYet` in both builds for now.
+  runs them for real. `set_update_notice` answers `notAvailableYet` in both builds for
+  now; `backup_everything` answers `notBuiltYet` in both builds (hide or label the button).
 - One change at a time across the whole app: a second `apply_plan` or `undo` while one
   runs resolves with `refused: { code: 'busy' }`.
 - The main of record lives with the install: when a version's history names a main, it
@@ -52,7 +52,7 @@ Conventions:
 | `history` | `{ versionId? }` | `HistoryResult` | Newest first. Only finished entries; start-up tidying is not listed. `undoable` is false in the look-only build and once an entry was undone. |
 | `preview_undo` | `{ historyId }` | `UndoPreview` | Changes nothing. |
 | `undo` | `{ historyId, acceptPartial, onProgress }` | `ApplyResult` | Backs up the current state first; writes a `bringBack` entry and sets `undoneBy` on the undone one. |
-| `backup_everything` | `{ versionId, onProgress }` | `{ path?: string, bytes: number }` | The user picks the folder (native dialog in the core). |
+| `backup_everything` | `{ versionId, onProgress }` | `{ path?: string, bytes: number }` | The user picks the folder (native dialog in the core). Not built yet: rejects with `notBuiltYet` in every build. |
 | `get_settings` | none | `Settings` | |
 | `set_settings` | `{ settings: Settings }` | `Settings` | Returns what was saved. |
 | `set_account_prefs` | `{ versionId, accountId, nickname?: string \| null, include?: boolean }` | none | Nickname null or blank clears it; absent leaves it. Tauri cannot tell null from absent, so `tauri.ts` sends null as `""`. |
@@ -90,7 +90,7 @@ Conventions:
 | `webviewVersion` | string or null | |
 | `runFromZip` | boolean | Started from inside a zip: the app only says to unzip it. |
 | `preferencesReadOnly` | boolean | Preferences cannot be saved; everything else works. |
-| `lookOnly` | boolean | The look-only build: nothing that changes game files is available; show the quiet preview notice. Always sent; optional in the type until the mock sends it. |
+| `lookOnly` | boolean | The look-only build: nothing that changes game files is available; show the quiet preview notice. |
 
 ### ScanResult
 
@@ -193,7 +193,7 @@ ties by name, A to Z (case-insensitive).
 | `neverPlayed` | none | No account folders. |
 | `onlyOneAccount` | none | Fewer than two played accounts. |
 | `accountQuestion` | `question`, `accountId`, `drive?` | `linkBroke`, `playedWhileUnlinked`, `unpluggedDrive`, `outsideFolder`. |
-| `lookOnly` | `reason`, `accountIds?`, `cloudService?`, `linkstoneVersion?` | Linkstone can only look. `reason`: `safeMode`, `otherWindowsUser`, `movedByAnotherTool`, `restorePointsMoved`, `otherWindow`, `historyDamaged`, `newerHistory`, `programFilesNoPermission`, `mainKeptOutside`, `mainFolderMissing`, `twoMains`, `unsupportedDrive`, `cloudFolder`, `waitingToTidy`. `accountIds`: the main (`mainKeptOutside`, `mainFolderMissing`) or both mains (`twoMains`). `cloudService`: "OneDrive" etc. when known. `linkstoneVersion`: `newerHistory`. |
+| `lookOnly` | `reason`, `accountIds?`, `cloudService?`, `linkstoneVersion?` | Linkstone can only look. `reason`: `safeMode`, `otherWindowsUser`, `movedByAnotherTool`, `restorePointsMoved`, `otherWindow`, `historyDamaged`, `newerHistory`, `programFilesNoPermission`, `mainKeptOutside`, `mainFolderMissing`, `twoMains`, `unsupportedDrive`, `cloudFolder`, `waitingToTidy`. `accountIds`: the main (`mainKeptOutside`, `mainFolderMissing`) or both mains (`twoMains`). `cloudService`: "OneDrive" etc. when known. `linkstoneVersion`: `newerHistory`. `recoveryStep?`: a plain step a person can take to put things right, when start-up recovery or a run found a state that matched nothing (the engine's own sentence). |
 
 Priority when several apply: `neverPlayed`, `lookOnly`, `onlyOneAccount`, `settingsReset`,
 `notSetUp`, `accountQuestion`, `patchUnlinked`, `smallFix`, `newAccount`, `notLinked`,
@@ -227,7 +227,7 @@ Priority when several apply: `neverPlayed`, `lookOnly`, `onlyOneAccount`, `setti
 | `include` | boolean | |
 | `alreadyLinked` | boolean | Addon settings already the main's: "Already linked to your main." |
 | `loses` | `LinkThing[]` | What it holds that the main's will replace (before the user's switches are applied). Empty: "Nothing to replace". |
-| `notes` | `PlanNote[]` | `differentLogin`, `unexpectedFile`, `{kind:'changedMoreRecently', thing}`, `{kind:'readOnly', thing}`, `takesOverOtherTool`. |
+| `notes` | `PlanNote[]` | `differentLogin`, `unexpectedFile`, `{kind:'changedMoreRecently', thing}`, `{kind:'readOnly', thing}`, `takesOverOtherTool`, and every note the engine has: `alreadyLinked`, `{mainFileMissing, thing}`, `{mainFileEmpty, thing}`, `savedWhileUnlinked`, `emptyFolder`, `copyOfMain`, `{olderBackups, count}`, `{sharedWithAccount, accountId?, chain}`, `sharedOutside`, `{broken, osError?}`, `{charactersKeepOwn, count}`, `{linksInsideSkipped, count}`, `linksInside`, `{targetNotAFile, thing}`, `notLinked`, `accountFolderIsLink`, `backupMissing`, `{backupPartial, have, total}`, `linkTargetGone`, `isMain`, `nothingCopied`, `{usedByOthers, count}`, `caseSensitiveFolder`, `resetByGameUpdate`, `{linksInsideKept, count}`; a kind a newer engine adds arrives as `{other, name}`. The interface may show only some; none is dropped on the way. |
 | `leftOutReason` | `StatusReason` or null | Why it starts in "Not linking" (another login, not played for a year, turned off). Null: starts switched on. |
 
 ### Progress and results
@@ -256,11 +256,24 @@ there is no need to slow anything down.
 | `cancelled` | boolean? | `cancel_waiting` was called; nothing changed. |
 | `notes` | `FinishNote[]` | `mainHasNoMacros`, `{kind:'mainFileEmpty', thing}`, `{kind:'characterKeybinds', count}`, `{kind:'keybindsBroughtBack', accountId}`. |
 | `nextVersion` | `VersionId` or null | `link` runs: the next version by the first-run rule (not a test version, two or more played accounts, newest played) that is not linked and not put off. For "Next: Forever". |
+| `attention` | `Attention[]?` | States the run met that matched nothing; the version is look-only until a person has looked. Omitted when none. |
+| `mainFolderChanged` | `true?` | The main's addon settings folder changed during the run: the account being changed was put back and the run stopped (the rest were not started). Omitted otherwise. |
+
+`Attention`: `kind` (`{kind:'settingsInTwoPlaces'}`, `{kind:'copiedFile', file}`,
+`{kind:'unexpectedTempItem'}`, `{kind:'oldLinkGone'}`, `{kind:'changed'}`, `{kind:'other',
+name}`), `accountId?`, `path` and `other?` (relative to the version folder), `nothingLost`,
+`help` (a plain step a person can take). Nothing in these states was deleted.
 
 `UiError`: `code` (`fileInUse`, `accessDenied`, `programFilesNoPermission`,
 `ransomwareProtection`, `notEnoughSpace`, `gameRunning`, `otherWindow`, `busy`, `unknown`,
-`notAvailableYet`: the look-only build cannot do this yet, `planChanged`: something on disk
-changed since the plan was built, nothing was changed, review again),
+`notAvailableYet`: the look-only build cannot do this yet, `notBuiltYet`: not built in any
+build yet (`backup_everything`), `planChanged`: something on disk, or the main the install
+records, changed since the plan was built; nothing was changed, review again,
+`mainChangedSince`: bring back of something done before a later change of main is refused,
+detail "Change the main back first"; `preview_undo` rejects with it and `undo`
+resolves with it in `refused`). A refused move is diagnosed: a program with files open is
+`fileInUse` with `program` (names joined with ", "), the folder itself held or an unnamed
+holder is `fileInUse` without `program`, no permission is `accessDenied`.
 `program?` (fileInUse, when known), `drive?`, `neededBytes?`, `freeBytes?` (notEnoughSpace),
 `detail?` (for the report only).
 
@@ -281,8 +294,11 @@ changed since the plan was built, nothing was changed, review again),
 | `backup` | `{kind:'ok'} \| {kind:'missing'} \| {kind:'partial', have, total}` | |
 | `restorePointBytes` | number | |
 | `savedTo` | string? | `backup`: where the copy went. |
+| `adopted` | `AccountId[]?` | Accounts this entry adopted (a link another tool made): bring back cannot undo an adoption. |
+| `movedBack` | `{ by: HistoryId, when, files }[]?` | Files of this backup a later bring back moved back into place: not missing. |
 
-`HistoryResult`: `entries`, `olderBackups` (count of backups another tool made).
+`HistoryResult`: `entries`, `olderBackups` (count of backups another tool made),
+`storedBytes?` (bytes every restore point on disk holds, including hidden ones).
 `UndoPreview`: `comesBack: AccountId[]`, `perAccountNow: { accountId, now: 'linkedToMain' |
 'ownSettings' | 'notLinked' }[]`, `alsoUndoesNewer: boolean`.
 
@@ -292,7 +308,7 @@ changed since the plan was built, nothing was changed, review again),
 |---|---|
 | `Settings` | `link: LinkSet`, `showHiddenVersions`, `includeOldAccounts`, `tellMeAfterUpdate`, `updateNoticeOffered` (booleans). |
 | `LinkSet` | One boolean per `LinkThing`: `addonSettings`, `keybinds`, `macros`, `hudLayout`, `gameSettings`, `chatWindows`. Defaults: the first four on. |
-| `RecoveryReport` | `finished`, `rolledBack` (`{versionId, accountId}[]`), `waitingForGame` (`VersionId[]`), `needsAttention` (string[]), `safeMode` (`VersionId[]`). |
+| `RecoveryReport` | `finished`, `rolledBack` (`{versionId, accountId}[]`), `waitingForGame` (`VersionId[]`), `needsAttention` (string[]: account names and the engine's plain steps), `safeMode` (`VersionId[]`), `attention?` (`Attention[]`, as on `ApplyResult`). |
 | `PickFolderResult` | `{ path?: string, result: 'root' \| 'notWow' \| 'cancelled' }`. |
 
 ## Status rules (for reference; the interface applies them)

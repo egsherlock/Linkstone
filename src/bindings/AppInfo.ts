@@ -10,7 +10,6 @@ runFromZip: boolean,
  */
 preferencesReadOnly: boolean, 
 /**
- * The look-only build: nothing that changes game files is available. Always sent;
- * optional in the TypeScript only until the mock backend sends it too.
+ * The look-only build: nothing that changes game files is available.
  */
-lookOnly?: boolean, };
+lookOnly: boolean, };

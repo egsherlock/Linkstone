@@ -5,4 +5,8 @@ export type HistoryResult = { entries: Array<HistoryEntry>,
 /**
  * Backups another tool made; listed, never touched.
  */
-olderBackups: number, };
+olderBackups: number, 
+/**
+ * Bytes held by every restore point on disk, including those hidden from the list.
+ */
+storedBytes?: number, };

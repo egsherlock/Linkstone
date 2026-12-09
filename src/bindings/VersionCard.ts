@@ -8,4 +8,9 @@ import type { Time } from "./Time";
 /**
  * The contract's `VersionCard`.
  */
-export type VersionCard = { "kind": "linked", count: number, checkedAt: Time, } | { "kind": "patchUnlinked", count: number, accountIds: Array<AccountId>, } | { "kind": "smallFix", count: number, accountIds: Array<AccountId>, } | { "kind": "mainChanged", things: Array<LinkThing>, count: number, } | { "kind": "newAccount", accountId: AccountId, } | { "kind": "notLinked", count: number, } | { "kind": "notSetUp" } | { "kind": "settingsReset" } | { "kind": "neverPlayed" } | { "kind": "onlyOneAccount" } | { "kind": "accountQuestion", question: AccountQuestion, accountId: AccountId, drive?: string, } | { "kind": "lookOnly", reason: LookOnlyReason, accountIds?: Array<AccountId>, cloudService?: string, linkstoneVersion?: string, };
+export type VersionCard = { "kind": "linked", count: number, checkedAt: Time, } | { "kind": "patchUnlinked", count: number, accountIds: Array<AccountId>, } | { "kind": "smallFix", count: number, accountIds: Array<AccountId>, } | { "kind": "mainChanged", things: Array<LinkThing>, count: number, } | { "kind": "newAccount", accountId: AccountId, } | { "kind": "notLinked", count: number, } | { "kind": "notSetUp" } | { "kind": "settingsReset" } | { "kind": "neverPlayed" } | { "kind": "onlyOneAccount" } | { "kind": "accountQuestion", question: AccountQuestion, accountId: AccountId, drive?: string, } | { "kind": "lookOnly", reason: LookOnlyReason, accountIds?: Array<AccountId>, cloudService?: string, linkstoneVersion?: string, 
+/**
+ * A plain step a person can take to put things right, when one is known (from
+ * what recovery or a run found). Filled by the app.
+ */
+recoveryStep?: string, };

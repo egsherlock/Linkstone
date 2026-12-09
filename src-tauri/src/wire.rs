@@ -40,6 +40,11 @@ pub enum ErrorCode {
     Busy,
     Unknown,
     NotAvailableYet,
+    /// `backup_everything`: not built yet, in any build. Hide or label the button.
+    NotBuiltYet,
+    /// Bring back of something done before a later change of main: refused. "Change the
+    /// main back first."
+    MainChangedSince,
     /// `apply_plan`: something on disk changed since the plan was reviewed. Nothing was
     /// changed; build the plan again and show it.
     PlanChanged,
@@ -126,10 +131,8 @@ pub struct AppInfo {
     pub run_from_zip: bool,
     /// Preferences could not be saved; everything else works.
     pub preferences_read_only: bool,
-    /// The look-only build: nothing that changes game files is available. Always sent;
-    /// optional in the TypeScript only until the mock backend sends it too.
-    #[ts(optional)]
-    pub look_only: Option<bool>,
+    /// The look-only build: nothing that changes game files is available.
+    pub look_only: bool,
 }
 
 /// One boolean per `LinkThing`. Defaults: the first four on.
@@ -188,6 +191,53 @@ pub struct RecoveryReport {
     pub needs_attention: Vec<String>,
     #[ts(as = "Vec<VersionIdTs>")]
     pub safe_mode: Vec<String>,
+    /// Places recovery could not match: what, where, and a step a person can take.
+    /// Omitted when empty.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub attention: Option<Vec<Attention>>,
+}
+
+/// What a state that matched nothing is (the engine's `AttentionKind`). `other`: a kind
+/// a newer engine adds, by its name.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum AttentionKind {
+    /// An account's addon settings are in both of two places, or in neither.
+    SettingsInTwoPlaces,
+    /// A copied file (keybinds, macros...) is in both of two places, or in neither.
+    CopiedFile {
+        file: String,
+    },
+    /// Something Linkstone did not make is at one of its own temporary names.
+    UnexpectedTempItem,
+    /// The account's old link was already removed; its target is in the backup's note.
+    OldLinkGone,
+    /// A link or folder is not what Linkstone recorded there.
+    Changed,
+    Other {
+        name: String,
+    },
+}
+
+/// One place that needs a person to look. Nothing in these states was deleted.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct Attention {
+    pub kind: AttentionKind,
+    /// The account concerned, if any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional, as = "Option<AccountIdTs>")]
+    pub account_id: Option<String>,
+    /// Relative to the version folder.
+    pub path: String,
+    /// The other place (a backup), relative to the version folder.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub other: Option<String>,
+    pub nothing_lost: bool,
+    /// A plain step to put things right by hand.
+    pub help: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
@@ -273,6 +323,28 @@ pub struct HistoryEntry {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub saved_to: Option<String>,
+    /// Accounts this entry adopted (a link another tool made): bring back cannot undo an
+    /// adoption. Omitted when none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional, as = "Option<Vec<AccountIdTs>>")]
+    pub adopted: Option<Vec<String>>,
+    /// Files of this backup a later bring back moved back into place ("moved back on
+    /// ..."); not missing. Omitted when none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub moved_back: Option<Vec<MovedBack>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MovedBack {
+    /// The bring back that took them.
+    #[ts(as = "HistoryIdTs")]
+    pub by: String,
+    #[ts(as = "TimeTs")]
+    pub when: String,
+    #[ts(type = "number")]
+    pub files: u64,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, TS)]
@@ -281,6 +353,10 @@ pub struct HistoryResult {
     pub entries: Vec<HistoryEntry>,
     /// Backups another tool made; listed, never touched.
     pub older_backups: u32,
+    /// Bytes held by every restore point on disk, including those hidden from the list.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub stored_bytes: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
@@ -364,10 +440,101 @@ pub struct BuildPlanRequest {
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum PlanNote {
     DifferentLogin,
+    /// A file where the addon settings folder belongs (EX-14).
     UnexpectedFile,
-    ChangedMoreRecently { thing: LinkThing },
-    ReadOnly { thing: LinkThing },
+    /// The account's copy is newer than the main's (CP-03).
+    ChangedMoreRecently {
+        thing: LinkThing,
+    },
+    /// A read-only file, left as it is until the user says to replace it (CP-08).
+    ReadOnly {
+        thing: LinkThing,
+    },
     TakesOverOtherTool,
+    /// Already uses the main's addon settings.
+    AlreadyLinked,
+    /// The main has no such file (CP-01); `macros`: the main has no macros.
+    MainFileMissing {
+        thing: LinkThing,
+    },
+    /// The main's file is empty (CP-02).
+    MainFileEmpty {
+        thing: LinkThing,
+    },
+    /// Played while not linked: it saved its own settings (EX-07).
+    SavedWhileUnlinked,
+    /// An empty settings folder where a link was (EX-06).
+    EmptyFolder,
+    /// Its own folder is an exact copy of the main's (EX-17).
+    CopyOfMain,
+    /// Backups another tool left beside the settings (EX-02).
+    OlderBackups {
+        count: u32,
+    },
+    /// Uses another account's settings (EX-04), through a chain of links (EX-11).
+    SharedWithAccount {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[ts(optional, as = "Option<AccountIdTs>")]
+        account_id: Option<String>,
+        chain: bool,
+    },
+    /// Uses a folder outside the game (EX-16).
+    SharedOutside,
+    /// A broken link (EX-05, EX-12); `osError` for the report.
+    Broken {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        os_error: Option<i32>,
+    },
+    /// Characters with their own keybinds or macros, never touched (CP-07).
+    CharactersKeepOwn {
+        count: u32,
+    },
+    /// Links inside a folder that are not copied (UN-04).
+    LinksInsideSkipped {
+        #[ts(type = "number")]
+        count: u64,
+    },
+    /// A link inside the account's own settings.
+    LinksInside,
+    /// Something other than a file where a copied file belongs.
+    TargetNotAFile {
+        thing: LinkThing,
+    },
+    NotLinked,
+    /// The whole account folder is a link (EX-09).
+    AccountFolderIsLink,
+    /// Bring back: the backup is missing (EX-19).
+    BackupMissing,
+    /// Bring back: part of the backup is missing (EX-20).
+    BackupPartial {
+        #[ts(type = "number")]
+        have: u64,
+        #[ts(type = "number")]
+        total: u64,
+    },
+    /// Bring back: the old link pointed at a folder that no longer exists.
+    LinkTargetGone,
+    IsMain,
+    /// A change of main copies nothing (MC-06).
+    NothingCopied,
+    /// Its own folder is the one `count` other accounts use now; it goes into the backup
+    /// and they will use the main's.
+    UsedByOthers {
+        count: u32,
+    },
+    /// The folder treats names case-sensitively; left alone.
+    CaseSensitiveFolder,
+    /// Linked before by another tool and reset by a game update; fixing links it again.
+    ResetByGameUpdate,
+    /// Links inside the settings folder go into the backup as links and come back.
+    LinksInsideKept {
+        count: u32,
+    },
+    /// A note a newer engine adds, by its name.
+    Other {
+        name: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
@@ -524,6 +691,16 @@ pub struct ApplyResult {
     /// The next version first run should offer ("Next: Forever"), or null.
     #[ts(as = "Option<VersionIdTs>")]
     pub next_version: Option<String>,
+    /// States the run met that matched nothing; the version is look-only until a person
+    /// has looked. Omitted when empty.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub attention: Option<Vec<Attention>>,
+    /// The main's addon settings folder changed during the run: the account being changed
+    /// was put back and the run stopped. Omitted when false.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub main_folder_changed: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]

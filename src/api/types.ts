@@ -62,6 +62,7 @@ export type { HistoryKind } from '../bindings/HistoryKind';
 export type { BackupState } from '../bindings/BackupState';
 export type { HistoryEntry } from '../bindings/HistoryEntry';
 export type { HistoryResult } from '../bindings/HistoryResult';
+export type { MovedBack } from '../bindings/MovedBack';
 export type { AccountNow } from '../bindings/AccountNow';
 export type { UndoPreview } from '../bindings/UndoPreview';
 
@@ -70,4 +71,6 @@ export type { Settings } from '../bindings/Settings';
 export type { AppInfo } from '../bindings/AppInfo';
 export type { RecoveryItem } from '../bindings/RecoveryItem';
 export type { RecoveryReport } from '../bindings/RecoveryReport';
+export type { Attention } from '../bindings/Attention';
+export type { AttentionKind } from '../bindings/AttentionKind';
 export type { PickFolderResult } from '../bindings/PickFolderResult';

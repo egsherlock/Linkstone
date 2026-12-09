@@ -15,7 +15,7 @@ use linkstone_engine::{OpKind, VersionInput};
 use linkstone_scan::status::LinkThing;
 use serde_json::Value;
 
-use crate::wire::{BackupState, HistoryEntry, HistoryKind};
+use crate::wire::{BackupState, HistoryEntry, HistoryKind, MovedBack};
 
 fn kind_of(k: OpKind) -> Option<HistoryKind> {
     Some(match k {
@@ -116,18 +116,18 @@ fn facts(platform: &Platform, input: &VersionInput) -> HashMap<OpId, OpFacts> {
     out
 }
 
-/// One version's entries, newest first, and the count of other tools' backups.
-/// `can_undo`: this build can bring things back (the `changes` build).
+/// One version's entries, newest first, the count of other tools' backups and the bytes
+/// every restore point on disk holds. `can_undo`: this build can bring things back.
 pub fn entries(
     platform: &Platform,
     input: &VersionInput,
     can_undo: bool,
-) -> (Vec<HistoryEntry>, u32) {
+) -> (Vec<HistoryEntry>, u32, u64) {
     let h = match linkstone_engine::history(platform, input) {
         Ok(h) => h,
         Err(e) => {
             log::warn!("history could not be read: {e}");
-            return (Vec::new(), 0);
+            return (Vec::new(), 0, 0);
         }
     };
     let facts = facts(platform, input);
@@ -184,9 +184,21 @@ pub fn entries(
             },
             restore_point_bytes: e.restore_point_bytes,
             saved_to: None,
+            adopted: (!e.adopted.is_empty())
+                .then(|| e.adopted.iter().map(|a| a.0.clone()).collect()),
+            moved_back: (!e.moved_back.is_empty()).then(|| {
+                e.moved_back
+                    .iter()
+                    .map(|m| MovedBack {
+                        by: m.by.to_string(),
+                        when: m.when.clone(),
+                        files: m.files,
+                    })
+                    .collect()
+            }),
         });
     }
-    (out, h.older_backups.len() as u32)
+    (out, h.older_backups.len() as u32, h.stored_bytes)
 }
 
 /// The restore point folder of a history entry, if it has one on disk.

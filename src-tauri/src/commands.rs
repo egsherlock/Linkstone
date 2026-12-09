@@ -252,14 +252,17 @@ pub async fn undo(
     .await
 }
 
-/// Not in this phase: a full backup needs a save dialog and the zip writer.
+/// Not built yet, in any build: a full backup needs a save dialog and the zip writer.
 #[tauri::command]
 pub async fn backup_everything(
     version_id: String,
     on_progress: Channel<ProgressEvent>,
 ) -> Res<BackupResult> {
     let _ = (version_id, on_progress);
-    Err(UiError::not_available_yet("backup_everything"))
+    Err(UiError::new(
+        crate::wire::ErrorCode::NotBuiltYet,
+        "backing up everything is not built yet",
+    ))
 }
 
 /// Not in this phase: the sign-in check of ARCHITECTURE 6.8.

@@ -15,8 +15,8 @@ use linkstone_scan::status::{LinkThing, Reason, VersionStatus};
 use linkstone_scan::view::{BlockerView, StatusReasonView};
 
 use crate::wire::{
-    AccountPlan, AccountStep, ErrorCode, FinishNote, LinkSet, PlanNote, PlanQuestion,
-    ProgressEvent, UiError,
+    AccountPlan, AccountStep, Attention, AttentionKind, ErrorCode, FinishNote, LinkSet, PlanNote,
+    PlanQuestion, ProgressEvent, UiError,
 };
 
 /// How players name a version, for restore point notes ("How to put this back.txt").
@@ -133,10 +133,47 @@ pub fn ui_error(c: CoreCode, detail: impl Into<String>) -> UiError {
 
 pub fn engine_error(e: &engine::EngineError) -> UiError {
     let mut u = ui_error(e.code(), e.to_string());
-    if let engine::EngineError::InUse { cause, .. } = e {
-        in_use(&mut u, cause);
+    match e {
+        engine::EngineError::InUse { cause, .. } => in_use(&mut u, cause),
+        engine::EngineError::MainChanged { .. } => u.code = ErrorCode::PlanChanged,
+        engine::EngineError::NeedsAttention { attention } => {
+            u.detail = Some(attention.help.clone());
+        }
+        _ => {}
     }
     u
+}
+
+/// The engine's attention record in the contract's shape.
+pub fn attention(a: &engine::Attention) -> Attention {
+    use engine::AttentionKind as K;
+    let kind = match &a.kind {
+        K::SettingsInTwoPlaces => AttentionKind::SettingsInTwoPlaces,
+        K::CopiedFile { file } => AttentionKind::CopiedFile { file: file.clone() },
+        K::UnexpectedTempItem => AttentionKind::UnexpectedTempItem,
+        K::OldLinkGone => AttentionKind::OldLinkGone,
+        K::Changed => AttentionKind::Changed,
+        #[allow(unreachable_patterns)]
+        other => AttentionKind::Other {
+            name: kind_name(other),
+        },
+    };
+    Attention {
+        kind,
+        account_id: a.account.as_ref().map(|p| p.display_lossy()),
+        path: a.path.display_lossy(),
+        other: a.other.as_ref().map(|p| p.display_lossy()),
+        nothing_lost: a.nothing_lost,
+        help: a.help.clone(),
+    }
+}
+
+/// The serialised `kind` of an engine enum value, for the `other` fallbacks.
+fn kind_name<T: serde::Serialize + std::fmt::Debug>(v: &T) -> String {
+    serde_json::to_value(v)
+        .ok()
+        .and_then(|j| j.get("kind").and_then(|k| k.as_str()).map(str::to_string))
+        .unwrap_or_else(|| format!("{v:?}"))
 }
 
 /// PM-01's three causes (A-10) onto the interface's failure messages: named programs
@@ -208,24 +245,71 @@ pub fn plan_notes(notes: &[ENote], take_over: bool, different_login: bool) -> Ve
         out.push(PlanNote::DifferentLogin);
     }
     for n in notes {
-        let p = match n {
-            ENote::NewerThanMain { file } => PlanNote::ChangedMoreRecently {
-                thing: file_thing(*file),
-            },
-            ENote::ReadOnlySkipped { file } => PlanNote::ReadOnly {
-                thing: file_thing(*file),
-            },
-            ENote::StrayFile => PlanNote::UnexpectedFile,
-            _ => continue,
-        };
+        let p = note(n);
         if !out.contains(&p) {
             out.push(p);
         }
     }
-    if take_over {
+    if take_over && !out.contains(&PlanNote::TakesOverOtherTool) {
         out.push(PlanNote::TakesOverOtherTool);
     }
     out
+}
+
+/// One engine note in the contract's shape. Every kind has its own; a kind a newer
+/// engine adds arrives as `other` with its name.
+pub fn note(n: &ENote) -> PlanNote {
+    use PlanNote as P;
+    match n {
+        ENote::AlreadyLinked => P::AlreadyLinked,
+        ENote::NewerThanMain { file } => P::ChangedMoreRecently {
+            thing: file_thing(*file),
+        },
+        ENote::StrayFile => P::UnexpectedFile,
+        ENote::MainFileMissing { file } => P::MainFileMissing {
+            thing: file_thing(*file),
+        },
+        ENote::MainFileEmpty { file } => P::MainFileEmpty {
+            thing: file_thing(*file),
+        },
+        ENote::ReadOnlySkipped { file } => P::ReadOnly {
+            thing: file_thing(*file),
+        },
+        ENote::SavedWhileSharingOff => P::SavedWhileUnlinked,
+        ENote::EmptyFolder => P::EmptyFolder,
+        ENote::CopyOfMain => P::CopyOfMain,
+        ENote::OlderBackups { count } => P::OlderBackups { count: *count },
+        ENote::SharedWithAccount { account, chain } => P::SharedWithAccount {
+            account_id: account.as_ref().map(|a| a.0.clone()),
+            chain: *chain,
+        },
+        ENote::SharedOutside => P::SharedOutside,
+        ENote::Broken { code } => P::Broken { os_error: *code },
+        ENote::CharactersKeepOwn { count } => P::CharactersKeepOwn { count: *count },
+        ENote::LinksInsideSkipped { count } => P::LinksInsideSkipped { count: *count },
+        ENote::LinksInside => P::LinksInside,
+        ENote::TargetNotAFile { file } => P::TargetNotAFile {
+            thing: file_thing(*file),
+        },
+        ENote::NotLinked => P::NotLinked,
+        ENote::AccountFolderIsLink => P::AccountFolderIsLink,
+        ENote::BackupMissing => P::BackupMissing,
+        ENote::BackupPartial { have, total } => P::BackupPartial {
+            have: *have,
+            total: *total,
+        },
+        ENote::LinkTargetGone => P::LinkTargetGone,
+        ENote::IsMain => P::IsMain,
+        ENote::NothingCopied => P::NothingCopied,
+        ENote::UsedByOthers { count } => P::UsedByOthers { count: *count },
+        ENote::CaseSensitiveFolder => P::CaseSensitiveFolder,
+        ENote::ResetByGameUpdate => P::ResetByGameUpdate,
+        ENote::LinksInsideKept { count } => P::LinksInsideKept { count: *count },
+        #[allow(unreachable_patterns)]
+        other => P::Other {
+            name: kind_name(other),
+        },
+    }
 }
 
 pub fn losses(l: &[Loss]) -> Vec<LinkThing> {
@@ -307,6 +391,18 @@ pub fn blockers(b: &[engine::Blocker], drive: &str) -> Result<Vec<BlockerView>, 
             engine::Blocker::RestorePointsMoved => BlockerView::RestorePointsMoved,
             engine::Blocker::OtherWindow => BlockerView::OtherWindow,
             engine::Blocker::MovedByAnotherTool => BlockerView::MovedByAnotherTool,
+            engine::Blocker::MainChanged { .. } => {
+                return Err(UiError::new(
+                    ErrorCode::PlanChanged,
+                    "the main the install records has changed; build the plan again",
+                ));
+            }
+            engine::Blocker::MainChangedSince => {
+                return Err(UiError::new(
+                    ErrorCode::MainChangedSince,
+                    "Change the main back first",
+                ));
+            }
             other => {
                 return Err(UiError::unknown(format!(
                     "this cannot be done here now: {}",

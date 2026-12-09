@@ -4,6 +4,7 @@ import type { BackupState } from "./BackupState";
 import type { HistoryId } from "./HistoryId";
 import type { HistoryKind } from "./HistoryKind";
 import type { LinkThing } from "./LinkThing";
+import type { MovedBack } from "./MovedBack";
 import type { Time } from "./Time";
 import type { VersionId } from "./VersionId";
 
@@ -11,4 +12,14 @@ export type HistoryEntry = { id: HistoryId, versionId: VersionId, when: Time, ki
 /**
  * Accounts changed, in licence order.
  */
-accountIds: Array<AccountId>, things: Array<LinkThing>, newMain?: AccountId, undid?: HistoryId, undoneBy?: HistoryId, undoable: boolean, backup: BackupState, restorePointBytes: number, savedTo?: string, };
+accountIds: Array<AccountId>, things: Array<LinkThing>, newMain?: AccountId, undid?: HistoryId, undoneBy?: HistoryId, undoable: boolean, backup: BackupState, restorePointBytes: number, savedTo?: string, 
+/**
+ * Accounts this entry adopted (a link another tool made): bring back cannot undo an
+ * adoption. Omitted when none.
+ */
+adopted?: Array<AccountId>, 
+/**
+ * Files of this backup a later bring back moved back into place ("moved back on
+ * ..."); not missing. Omitted when none.
+ */
+movedBack?: Array<MovedBack>, };

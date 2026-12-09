@@ -124,6 +124,13 @@ impl Fx {
 
     /// A fresh start of the app: recovery runs first, as the interface does.
     fn start(&self) -> AppCore {
+        let core = self.open();
+        let _ = core.recover_pending();
+        core
+    }
+
+    /// The app opened, before start-up recovery has run.
+    fn open(&self) -> AppCore {
         let core = AppCore::new(CoreConfig {
             app_dir: self.app_dir.path().join("io.example.linkstone"),
             product_dbs: Vec::new(),
@@ -137,7 +144,6 @@ impl Fx {
             game_wait: Duration::from_millis(5),
         });
         let _ = core.add_picked_folder(self.install.root());
-        let _ = core.recover_pending();
         core
     }
 
@@ -833,6 +839,15 @@ fn a_stale_plan_is_refused_and_rebuilt() {
     // engine may have prepared its own empty `Linkstone` folders).
     assert_nothing_lost(&before, &fx.snap());
     assert!(fx.is_real(2) && fx.is_real(3));
+    // Nothing was prepared on disk for a plan that was refused.
+    assert!(
+        !fx.v
+            .path()
+            .join("Linkstone")
+            .join("restore-points")
+            .exists(),
+        "a refused stale plan left Linkstone folders behind"
+    );
     // The same id now holds the rebuilt plan; reviewing again and applying works.
     let again = apply(&core, &plan);
     assert_eq!(again.done, 2, "{again:?}");
@@ -997,7 +1012,7 @@ fn a_look_only_version_refuses_changes() {
 fn the_look_only_flag_is_off_in_this_build() {
     let fx = Fx::retail();
     let core = fx.start();
-    assert_eq!(core.app_info().look_only, Some(false));
+    assert!(!core.app_info().look_only);
 }
 
 #[test]
@@ -1051,4 +1066,302 @@ fn the_journals_main_wins_over_a_stale_preference() {
     // The cache is corrected.
     let p: Value = serde_json::from_slice(&std::fs::read(&prefs).unwrap()).unwrap();
     assert_eq!(p["versions"][&id]["main"], json!(acc(2)));
+}
+
+// ---------------------------------------------------------------------------------------
+// The engine's revised behaviour, through the commands
+
+#[test]
+fn after_a_change_to_an_unlinked_main_the_card_is_the_ordinary_update() {
+    let fx = Fx::retail();
+    let core = fx.start();
+    let id = fx.id(&core);
+    run(&core, link_req(&id, &[2], Some(1)), 1);
+    let mut r = req(&id, PlanKind::ChangeMain);
+    r.new_main = Some(acc(3));
+    r.winner = Some(Winner::Current);
+    let res = apply(&core, &core.build_plan(r).unwrap());
+    assert!(res.refused.is_none() && res.failed.is_empty(), "{res:?}");
+    let d = detail(&core, &id);
+    // WoW2's copies really are the old main's: the same card as when the main's own
+    // keybinds, macros or layout change.
+    assert_eq!(d["card"]["kind"], json!("mainChanged"), "{d}");
+    assert_eq!(d["card"]["count"], json!(1), "{d}");
+    assert!(
+        d["card"]["things"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("keybinds")),
+        "{d}"
+    );
+    let two = row(&d, 2);
+    assert_eq!(two["conditions"], json!(["changed"]), "{two}");
+    assert_eq!(two["reason"], Value::Null, "{two}");
+    let plan = core.build_plan(req(&id, PlanKind::Update)).unwrap();
+    assert_eq!(plan.kind, PlanKind::Update);
+    assert!(
+        plan.accounts.iter().any(|a| a.account_id == acc(2)),
+        "{plan:?}"
+    );
+}
+
+#[test]
+fn the_main_folder_replaced_mid_run_puts_the_current_account_back_and_stops() {
+    let fx = Fx::retail();
+    let core = fx.start();
+    let id = fx.id(&core);
+    let plan = core.build_plan(link_req(&id, &[2, 3], Some(1))).unwrap();
+    let before = fx.snap();
+    let fired = AtomicBool::new(false);
+    let main_p = fx.p(1);
+    let aside = fx.account_dir(1).join("SavedVariables moved by hand");
+    let res = core
+        .apply_plan(&plan.plan_id, &|e| {
+            let v = to_json(&e);
+            if v["kind"] == "accountStep"
+                && v["accountId"] == json!(acc(3))
+                && v["step"] != "waiting"
+                && !fired.swap(true, Ordering::SeqCst)
+            {
+                // Someone swaps the main's folder for another one while WoW3 is changed.
+                use linkstone_core::platform::Fs;
+                Native::default().move_exclusive(&main_p, &aside).unwrap();
+                linkstone_testkit::tree::mkdir(fx.install.guard(), &main_p);
+                std::fs::write(main_p.join("Replacement.lua"), b"-- someone else\n").unwrap();
+            }
+        })
+        .unwrap();
+    assert!(fired.load(Ordering::SeqCst));
+    assert_eq!(res.main_folder_changed, Some(true), "{res:?}");
+    assert_eq!(res.done, 1, "{res:?}");
+    assert!(fx.linked_to(2, 1) || fx.is_real(2));
+    assert!(fx.is_real(3), "the current account is put back");
+    assert!(
+        res.failed.iter().any(|f| f.account_id == acc(3)),
+        "the interface is told: {res:?}"
+    );
+    assert_nothing_lost(&before, &fx.snap());
+}
+
+#[test]
+fn a_folder_appearing_in_the_way_mid_run_is_left_alone() {
+    let fx = Fx::new(|v| {
+        let one = v.add_account(acc(1));
+        one.add_character("Silvermoon", "Thunderhoof");
+        v.add_account(acc(2));
+        v.add_account_without_settings(acc(3));
+    });
+    let core = fx.start();
+    let id = fx.id(&core);
+    let plan = core.build_plan(link_req(&id, &[2, 3], Some(1))).unwrap();
+    let before = fx.snap();
+    let p3 = fx.p(3);
+    let fired = AtomicBool::new(false);
+    let res = core
+        .apply_plan(&plan.plan_id, &|e| {
+            let v = to_json(&e);
+            if v["kind"] == "accountStep"
+                && v["accountId"] == json!(acc(3))
+                && v["step"] == "linking"
+                && !fired.swap(true, Ordering::SeqCst)
+            {
+                // The game (or the user) makes WoW3's settings folder now.
+                linkstone_testkit::tree::mkdir(fx.install.guard(), &p3);
+                std::fs::write(p3.join("Appeared.lua"), b"-- new\n").unwrap();
+            }
+        })
+        .unwrap();
+    assert!(fired.load(Ordering::SeqCst));
+    assert_eq!(res.done, 1, "{res:?}");
+    assert_eq!(res.failed.len(), 1, "{res:?}");
+    assert_eq!(res.failed[0].account_id, acc(3));
+    assert!(fx.linked_to(2, 1));
+    assert!(fx.is_real(3));
+    assert_eq!(std::fs::read(p3.join("Appeared.lua")).unwrap(), b"-- new\n");
+    assert_nothing_lost(&before, &fx.snap());
+    let d = detail(&core, &id);
+    assert_eq!(st(&d), ["main", "linked", "notLinked"], "{d}");
+}
+
+#[test]
+fn settings_holding_a_link_are_linked_and_come_back_with_it() {
+    let fx = Fx::new(|v| {
+        let one = v.add_account(acc(1));
+        one.add_character("Silvermoon", "Thunderhoof");
+        v.add_account(acc(2));
+    });
+    let inner_target = fx.install.elsewhere().join("Shared addon data");
+    linkstone_testkit::tree::mkdir(fx.install.guard(), &inner_target);
+    std::fs::write(inner_target.join("Data.lua"), b"-- shared\n").unwrap();
+    linkstone_testkit::tree::junction(fx.install.guard(), &fx.p(2).join("Shared"), &inner_target);
+    let outside_before = Snapshot::take(&inner_target);
+    let core = fx.start();
+    let id = fx.id(&core);
+    let plan = core.build_plan(link_req(&id, &[2], Some(1))).unwrap();
+    let two = to_json(&plan.accounts[0]);
+    assert_eq!(two["include"], json!(true), "{two}");
+    assert!(
+        two["notes"]
+            .as_array()
+            .unwrap()
+            .contains(&json!({"kind": "linksInsideKept", "count": 1})),
+        "{two}"
+    );
+    let r = apply(&core, &plan);
+    assert_eq!(r.done, 1, "{r:?}");
+    assert!(fx.linked_to(2, 1));
+    let u = core
+        .undo(r.history_id.as_deref().unwrap(), false, &|_| {})
+        .unwrap();
+    assert_eq!(u.done, 1, "{u:?}");
+    assert!(fx.is_real(2));
+    let inner = fx.p(2).join("Shared");
+    assert!(matches!(
+        Native::default().inspect(&inner),
+        Ok(Node::DirLink(_))
+    ));
+    assert_eq!(
+        std::fs::canonicalize(&inner).unwrap(),
+        std::fs::canonicalize(&inner_target).unwrap()
+    );
+    assert_same(&outside_before, &Snapshot::take(&inner_target));
+}
+
+#[test]
+fn bringing_back_something_from_before_a_main_change_is_refused() {
+    let fx = Fx::retail();
+    let core = fx.start();
+    let id = fx.id(&core);
+    let first = first_run(&fx, &core, &id).history_id.unwrap();
+    let mut r = req(&id, PlanKind::ChangeMain);
+    r.new_main = Some(acc(2));
+    r.winner = Some(Winner::Current);
+    let res = apply(&core, &core.build_plan(r).unwrap());
+    assert!(res.refused.is_none() && res.failed.is_empty(), "{res:?}");
+    let before = fx.snap();
+    let e = core.preview_undo(&first).unwrap_err();
+    assert_eq!(e.code, ErrorCode::MainChangedSince, "{e:?}");
+    assert_eq!(e.detail.as_deref(), Some("Change the main back first"));
+    let u = core.undo(&first, false, &|_| {}).unwrap();
+    assert_eq!(u.refused.map(|e| e.code), Some(ErrorCode::MainChangedSince));
+    assert_eq!(u.done, 0);
+    assert_same(&before, &fx.snap());
+}
+
+#[test]
+fn a_look_only_version_shows_the_recovery_step() {
+    let fx = Fx::build(
+        |v| {
+            let one = v.add_account(acc(1));
+            one.add_character("Silvermoon", "Thunderhoof");
+            v.add_account(acc(2));
+        },
+        true,
+    );
+    let faulty = fx.faulty.clone().unwrap();
+    let core = fx.start();
+    let id = fx.id(&core);
+    let plan = core.build_plan(link_req(&id, &[2], Some(1))).unwrap();
+    // Power cut right after WoW2's new link was made at its temporary name...
+    faulty.inject_named(ops::CREATE_DIR_LINK, 1, Fault::CrashAfter);
+    assert!(catch_crash(|| core.apply_plan(&plan.plan_id, &|_| {})).is_err());
+    faulty.reset();
+    drop(core);
+    // ...and before the next start something replaced that link with a folder of its own.
+    let native = Native::default();
+    let temp = std::fs::read_dir(fx.account_dir(2))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| {
+            p.file_name().is_some_and(|n| n != "SavedVariables")
+                && matches!(native.inspect(p), Ok(Node::DirLink(_)))
+        })
+        .expect("the link at its temporary name");
+    let Ok(Node::DirLink(l)) = native.inspect(&temp) else {
+        unreachable!()
+    };
+    native.remove_dir_link(&temp, &l.stored_target).unwrap();
+    linkstone_testkit::tree::mkdir(fx.install.guard(), &temp);
+    std::fs::write(temp.join("Someone else's.lua"), b"-- not Linkstone's\n").unwrap();
+    let before = fx.snap();
+
+    let core = fx.open();
+    let rep = to_json(&core.recover_pending());
+    assert_eq!(rep["safeMode"], json!([id.clone()]), "{rep}");
+    let att = rep["attention"].as_array().expect("attention").clone();
+    assert!(!att.is_empty(), "{rep}");
+    let kind = att[0]["kind"]["kind"].as_str().unwrap();
+    assert!(
+        [
+            "settingsInTwoPlaces",
+            "copiedFile",
+            "unexpectedTempItem",
+            "oldLinkGone",
+            "changed"
+        ]
+        .contains(&kind),
+        "{rep}"
+    );
+    assert_eq!(att[0]["nothingLost"], json!(true));
+    let help = att[0]["help"].as_str().unwrap().to_string();
+    assert!(!help.is_empty());
+    let d = detail(&core, &id);
+    assert_eq!(d["card"]["kind"], json!("lookOnly"), "{d}");
+    assert_eq!(d["card"]["recoveryStep"], json!(help), "{d}");
+    assert_eq!(d["version"]["card"]["recoveryStep"], json!(help));
+    let s = to_json(&core.scan(false));
+    assert_eq!(s["versions"][0]["card"]["recoveryStep"], json!(help));
+    // And changes stay refused.
+    match core.build_plan(link_req(&id, &[2], None)) {
+        Err(_) => {}
+        Ok(p) => assert!(apply(&core, &p).refused.is_some()),
+    }
+    assert_nothing_lost(&before, &fx.snap());
+}
+
+#[test]
+fn a_crash_after_the_backup_then_a_new_folder_at_p_loses_nothing() {
+    // Power cut right after WoW2's settings moved into the backup (the move that takes
+    // them away, found by trying each move in turn), then a new settings folder appears
+    // before the next start. Recovery must lose neither.
+    let found = (1..=12).find_map(|k| {
+        let fx = Fx::build(
+            |v| {
+                let one = v.add_account(acc(1));
+                one.add_character("Silvermoon", "Thunderhoof");
+                v.add_account(acc(2));
+            },
+            true,
+        );
+        let faulty = fx.faulty.clone().unwrap();
+        let core = fx.start();
+        let id = fx.id(&core);
+        let plan = core.build_plan(link_req(&id, &[2], Some(1))).unwrap();
+        faulty.inject_named(ops::MOVE_EXCLUSIVE, k, Fault::CrashAfter);
+        let crashed = catch_crash(|| core.apply_plan(&plan.plan_id, &|_| {})).is_err();
+        faulty.reset();
+        drop(core);
+        (crashed && !fx.p(2).exists()).then_some(fx)
+    });
+    let fx = found.expect("a move takes WoW2's settings away");
+    linkstone_testkit::tree::mkdir(fx.install.guard(), &fx.p(2));
+    std::fs::write(fx.p(2).join("Fresh.lua"), b"-- fresh\n").unwrap();
+    let before = fx.snap();
+    let core = fx.open();
+    let rep = to_json(&core.recover_pending());
+    // Every content is still somewhere (a second copy Linkstone itself had made of a file
+    // may be gone: its own temporary copies are tidied, I-11).
+    let have = fx.snap().contents();
+    let lost: Vec<_> = before
+        .contents()
+        .into_keys()
+        .filter(|k| !have.contains_key(k))
+        .collect();
+    assert!(lost.is_empty(), "lost: {lost:?}");
+    // WoW2's settings are back and the folder that appeared is kept in the backup.
+    assert!(fx.p(2).join("WeakAuras.lua").is_file());
+    // Either put back with the new folder kept somewhere, or look-only with a step.
+    let rolled = !rep["rolledBack"].as_array().unwrap().is_empty();
+    let attention = rep.get("attention").is_some();
+    assert!(rolled || attention, "{rep}");
 }

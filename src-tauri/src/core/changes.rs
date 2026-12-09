@@ -123,6 +123,8 @@ fn refused(error: UiError) -> ApplyResult {
         cancelled: None,
         notes: Vec::new(),
         next_version: None,
+        attention: None,
+        main_folder_changed: None,
     }
 }
 
@@ -135,6 +137,8 @@ fn empty_result() -> ApplyResult {
         cancelled: None,
         notes: Vec::new(),
         next_version: None,
+        attention: None,
+        main_folder_changed: None,
     }
 }
 
@@ -211,6 +215,14 @@ impl AppCore {
                 report
                     .needs_attention
                     .extend(r.attention.iter().map(|a| a.help.clone()));
+                let found: Vec<_> = r.attention.iter().map(map::attention).collect();
+                if !found.is_empty() {
+                    report
+                        .attention
+                        .get_or_insert_with(Vec::new)
+                        .extend(found.iter().cloned());
+                }
+                self.remember_attention(&id, found);
                 if r.look_only.is_some() {
                     report.safe_mode.push(id.clone());
                     lock(&self.recovery).ready.remove(&id);
@@ -265,6 +277,16 @@ impl AppCore {
         report
     }
 
+    /// What recovery or a run found on a version; an empty list clears it.
+    fn remember_attention(&self, version_id: &str, found: Vec<crate::wire::Attention>) {
+        let mut all = lock(&self.attention);
+        if found.is_empty() {
+            all.remove(version_id);
+        } else {
+            all.insert(version_id.to_string(), found);
+        }
+    }
+
     /// Changes may run on this version: recovery ran (for a version found since, it runs
     /// now) and left it neither waiting nor look-only.
     fn ensure_ready(&self, platform: &Platform, v: &Version) -> Result<(), UiError> {
@@ -302,7 +324,15 @@ impl AppCore {
         if !crate::CHANGES {
             return Err(UiError::not_available_yet("build_plan"));
         }
-        let (plan, cached) = self.make_plan(&req)?;
+        let (plan, cached) = match self.make_plan(&req) {
+            // The main the install records changed under us: read it again and rebuild
+            // once; if it still disagrees, say the plan changed.
+            Err(e) if e.code == ErrorCode::PlanChanged => {
+                self.detect();
+                self.make_plan(&req)?
+            }
+            other => other?,
+        };
         lock(&self.plans).insert(plan.plan_id.clone(), cached);
         Ok(plan)
     }
@@ -508,6 +538,10 @@ impl AppCore {
         lock(&self.plans).remove(plan_id);
         self.after_change(&cached, report.new_main.clone(), !report.done.is_empty());
         let mut result = self.result_of(&report, &plan, &cached.drive);
+        self.remember_attention(
+            &cached.version_id,
+            result.attention.clone().unwrap_or_default(),
+        );
         if cached.req.kind == PlanKind::Link && !report.done.is_empty() {
             result.next_version = self.next_version(&cached.version_id);
         }
@@ -593,6 +627,7 @@ impl AppCore {
             error: UiError::unknown("left for start-up recovery"),
         }));
         let touched = !report.done.is_empty() || !failed.is_empty();
+        let attention: Vec<_> = report.attention.iter().map(map::attention).collect();
         ApplyResult {
             history_id: touched.then(|| report.op.to_string()),
             done: report.done.len() as u32,
@@ -601,6 +636,8 @@ impl AppCore {
             cancelled: None,
             notes: map::finish_notes(plan, &report.done),
             next_version: None,
+            attention: (!attention.is_empty()).then_some(attention),
+            main_folder_changed: report.main_folder_changed.then_some(true),
         }
     }
 
@@ -776,6 +813,17 @@ impl AppCore {
         }
         let plan = self.bring_back_plan(&v, &input, op, accept_partial)?;
         let drive = self.checks(&v).drive.drive.clone();
+        // Refusals the interface has words for (a later change of main, a missing
+        // backup...) before anything runs.
+        let others: Vec<_> = plan
+            .blockers
+            .iter()
+            .filter(|b| **b != engine::Blocker::GameRunning)
+            .cloned()
+            .collect();
+        if let Err(e) = map::blockers(&others, &drive) {
+            return Ok(refused(e));
+        }
         let plan_id = format!("undo-{history_id}");
         let report = match self.exec(platform, &v, &input, &plan, &plan_id, on) {
             Exec::Done(r) => r,

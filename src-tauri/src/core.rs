@@ -92,6 +92,9 @@ pub struct AppCore {
     recovery: Mutex<changes::RecoveryState>,
     /// The change running now, for `cancel_waiting`.
     running: Mutex<Option<changes::Running>>,
+    /// Per version: what recovery or the last run could not match, with the step a
+    /// person can take; shown on the look-only card.
+    attention: Mutex<HashMap<String, Vec<crate::wire::Attention>>>,
     game_wait: Duration,
 }
 
@@ -170,6 +173,7 @@ impl AppCore {
             last_need: Mutex::new(HashMap::new()),
             recovery: Mutex::new(changes::RecoveryState::default()),
             running: Mutex::new(None),
+            attention: Mutex::new(HashMap::new()),
             game_wait: config.game_wait,
         }
     }
@@ -393,7 +397,7 @@ impl AppCore {
             webview_version: self.webview_version.clone(),
             run_from_zip: self.run_from_zip,
             preferences_read_only: lock(&self.state).prefs_read_only,
-            look_only: Some(!crate::CHANGES),
+            look_only: !crate::CHANGES,
         }
     }
 
@@ -413,7 +417,19 @@ impl AppCore {
             let e = self.evaluate(v, &prefs, app.include_old_accounts);
             (e.status, Some(e.checks))
         };
-        view::scan_result(&scan, &evaluate, &ctx)
+        let mut result = view::scan_result(&scan, &evaluate, &ctx);
+        for v in &mut result.versions {
+            v.card.set_recovery_step(self.recovery_step(&v.id.0));
+        }
+        result
+    }
+
+    /// The step a person can take for a look-only version, when recovery or a run said.
+    fn recovery_step(&self, version_id: &str) -> Option<String> {
+        let found = lock(&self.attention);
+        let list = found.get(version_id)?;
+        let steps: Vec<&str> = list.iter().map(|a| a.help.as_str()).collect();
+        (!steps.is_empty()).then(|| steps.join(" "))
     }
 
     pub fn version_detail(&self, version_id: &str) -> Result<VersionDetail, UiError> {
@@ -425,13 +441,17 @@ impl AppCore {
                 prefs: &prefs,
                 show_hidden_versions: app.show_hidden_versions,
             };
-            Ok(view::version_detail(
+            let mut d = view::version_detail(
                 v,
                 &e.status,
                 Some(&e.checks),
                 &ctx,
                 app.found_linked_dismissed.contains(version_id),
-            ))
+            );
+            let step = self.recovery_step(version_id);
+            d.card.set_recovery_step(step.clone());
+            d.version.card.set_recovery_step(step);
+            Ok(d)
         })
     }
 
@@ -471,9 +491,12 @@ impl AppCore {
         let mut result = HistoryResult::default();
         for v in versions {
             let input = self.input_for(v, &prefs, &app, None).0;
-            let (entries, older) = history::entries(&self.platform, &input, crate::CHANGES);
+            let (entries, older, stored) = history::entries(&self.platform, &input, crate::CHANGES);
             result.entries.extend(entries);
             result.older_backups += older;
+            if stored > 0 {
+                *result.stored_bytes.get_or_insert(0) += stored;
+            }
         }
         Ok(result)
     }

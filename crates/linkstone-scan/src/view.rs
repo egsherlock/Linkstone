@@ -325,7 +325,21 @@ pub enum VersionCardView {
         #[serde(skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         linkstone_version: Option<String>,
+        /// A plain step a person can take to put things right, when one is known (from
+        /// what recovery or a run found). Filled by the app.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        recovery_step: Option<String>,
     },
+}
+
+impl VersionCardView {
+    /// Adds the recovery step to a look-only card; other cards are left as they are.
+    pub fn set_recovery_step(&mut self, step: Option<String>) {
+        if let VersionCardView::LookOnly { recovery_step, .. } = self {
+            *recovery_step = step;
+        }
+    }
 }
 
 impl From<&Card> for VersionCardView {
@@ -361,6 +375,7 @@ impl From<&Card> for VersionCardView {
                 account_ids,
                 cloud_service,
                 linkstone_version,
+                recovery_step: None,
             },
         }
     }

@@ -884,11 +884,9 @@ fn block_on<T>(f: impl std::future::Future<Output = T>) -> T {
 #[test]
 fn write_commands_answer_not_available_yet() {
     use linkstone_app::commands as c;
-    use tauri::ipc::Channel;
     let f = Fixture::retail();
     let core = f.core_with_install();
     let id = f.retail_id(&core);
-    let channel = || Channel::new(|_| Ok(()));
     let req = BuildPlanRequest {
         version_id: id.clone(),
         kind: PlanKind::Link,
@@ -907,7 +905,6 @@ fn write_commands_answer_not_available_yet() {
         core.cancel_waiting("p").unwrap_err(),
         core.preview_undo("h").unwrap_err(),
         core.undo("h", false, &quiet).unwrap_err(),
-        block_on(c::backup_everything("v".into(), channel())).unwrap_err(),
         block_on(c::set_update_notice(true)).unwrap_err(),
     ];
     for e in &errors {
@@ -931,7 +928,7 @@ fn backup_and_update_notice_are_not_available_yet() {
     use linkstone_app::commands as c;
     use tauri::ipc::Channel;
     let e = block_on(c::backup_everything("v".into(), Channel::new(|_| Ok(())))).unwrap_err();
-    assert_ui_error(&e, ErrorCode::NotAvailableYet);
+    assert_ui_error(&e, ErrorCode::NotBuiltYet);
     let e = block_on(c::set_update_notice(true)).unwrap_err();
     assert_ui_error(&e, ErrorCode::NotAvailableYet);
 }
