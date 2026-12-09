@@ -9,3 +9,8 @@ dist/
 TestResults/
 Thumbs.db
 desktop.ini
+
+# Web UI
+node_modules/
+.dev/screenshots/
+*.tsbuildinfo

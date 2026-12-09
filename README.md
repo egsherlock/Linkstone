@@ -14,7 +14,7 @@ addon settings, keybinds, macros and HUD layout. Linkstone makes them all follow
   Anniversary, Forever and the test realms. Each version is set up on its own.
 - **It notices when a game update undoes the sharing** and fixes it in one click.
 
-It is a single small Windows program. It needs no administrator rights and no installer.
+It is one small program that needs no administrator rights and no installer. Windows comes first; a Mac version will follow later as a preview.
 
 ## Status
 
