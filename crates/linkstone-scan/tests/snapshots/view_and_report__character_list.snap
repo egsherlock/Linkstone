@@ -1,0 +1,83 @@
+---
+source: crates/linkstone-scan/tests/view_and_report.rs
+expression: "view::character_list(acc)"
+---
+[
+  {
+    "id": "Argent Dawn/Thunderhoof",
+    "name": "Thunderhoof",
+    "place": {
+      "kind": "realm",
+      "name": "Argent Dawn"
+    },
+    "lastPlayed": {
+      "kind": "at",
+      "when": "2026-12-08T12:00:00Z"
+    },
+    "listed": true
+  },
+  {
+    "id": "Silvermoon/Mistweave",
+    "name": "Mistweave",
+    "place": {
+      "kind": "realm",
+      "name": "Silvermoon"
+    },
+    "lastPlayed": {
+      "kind": "at",
+      "when": "2026-05-22T12:00:00Z"
+    },
+    "listed": true
+  },
+  {
+    "id": "Kazzak/Embervale",
+    "name": "Embervale",
+    "place": {
+      "kind": "realm",
+      "name": "Kazzak"
+    },
+    "lastPlayed": {
+      "kind": "at",
+      "when": "2025-11-03T12:00:00Z"
+    },
+    "listed": true
+  },
+  {
+    "id": "Draenor/Grimtusk",
+    "name": "Grimtusk",
+    "place": {
+      "kind": "realm",
+      "name": "Draenor"
+    },
+    "lastPlayed": {
+      "kind": "at",
+      "when": "2025-04-17T12:00:00Z"
+    },
+    "listed": true
+  },
+  {
+    "id": "Argent Dawn/Vexmoor",
+    "name": "Vexmoor",
+    "place": {
+      "kind": "realm",
+      "name": "Argent Dawn"
+    },
+    "lastPlayed": {
+      "kind": "at",
+      "when": "2024-09-29T12:00:00Z"
+    },
+    "listed": true
+  },
+  {
+    "id": "Draenor/Unplayed",
+    "name": "Unplayed",
+    "place": {
+      "kind": "realm",
+      "name": "Draenor"
+    },
+    "lastPlayed": {
+      "kind": "notOnThisPc"
+    },
+    "listed": true
+  }
+]
