@@ -996,6 +996,44 @@ page of both), `src/components/FlowStages.tsx`, `src/logic/copyNotes.ts`.
   (the plan changed, the look-only build, Check again) comes back to "Choose what to copy"
   (Check again: the accounts) with the same accounts switched on.
 
+*After the independent review of the flow (2026-12-09 night), as built:*
+- **What to copy, top.** Title; one `lead` sentence that only counts ("3 accounts will be
+  linked to WoW1."; "7 accounts on 2 versions: 1 will be linked to WoW1, and 6 already linked
+  will be brought up to date."); the addon settings line in `body` `ink-2`, with "Addon
+  settings are replaced on WoW2 and WoW3, and kept in a backup." under it when it applies;
+  then one row over both lists: "Kept for next time. Also in Settings." (`small` `ink-3`) at
+  the left and "Select all" / "Clear all" at the right, its accessible name "Select all 7" /
+  "Clear all 7". What is replaced is always said under its thing, never in the summary, and
+  never for an account the thing is held back for. A save that fails is said just above the
+  lists. Each write builds on the one before, so two quick presses both stand.
+- **Notes as descriptions.** The lines under a copy switch are its `aria-describedby`; a
+  Link-all version switch that is off and unavailable is described by its card's line.
+- **Link now waits a moment.** Unpressable for 400 ms after "Choose what to copy" appears
+  (both flows), on top of the plan-changed arming; the footer ignores a held Enter.
+- **Look-only footer** there: "A preview: nothing here changes your game. What you choose is
+  still kept."
+- **A recorded main.** "Change" on a Link-all card, and a different pick on a one-version
+  main page, open Change main for that version and come back; a link for another main is
+  never sent. A card whose plan meets "planChanged" is read again from what is recorded
+  once, with "Something on Retail changed, so this is how it stands now."; a card that still
+  cannot be read keeps its main and "Change".
+- **Link all and a read-only file.** It no longer takes a version out: the line and "Replace
+  anyway" are under the thing on "Choose what to copy", and the answer goes in that
+  version's request. A version that needs an answer says what the question is ("Classic Era
+  needs your answer first: your main has far fewer keybinds than WoW2."). On "Choose what to
+  copy", a version that left the run since the accounts page says why (a question, the game
+  open, another blocker, its plan not read).
+- **Accounts already linked, on a card:** "6 accounts are already linked. They stay linked
+  and are brought up to date." ("They stay linked." when nothing beyond addon settings is
+  copied). Another login's accounts start as in one version's flow (already linked: on).
+- **One version from Link all** ("Review Classic Era"): its pages say "This links Classic Era
+  only. The other versions wait in Link all versions.", its button reads "Link Classic Era
+  now" (or "Update 3 accounts on Classic Era"), and its finished screen's main button is
+  "Link the other versions", back to Link all without that version.
+- **An account that is on is never folded away** in "Not linking": after a run comes back
+  it is in the main list, and the group opens when one inside it is on.
+- **Rail:** a shown old install reads "Retail (old install)".
+
 ---
 
 ## 9. Accessibility

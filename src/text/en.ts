@@ -281,7 +281,6 @@ export const t = {
         ? `This ${preview ? 'would copy' : 'copies'} ${main ? 'its' : "the main's"} ${things} to ${n === 1 ? 'it' : 'them'}.`
         : `Nothing more ${preview ? 'would' : 'will'} be copied.`
     }`,
-  allCardAlready: (n: number) => `${n === 1 ? '1 account is' : `${n} accounts are`} already linked.`,
   allCardToLink: (n: number, preview = false) => `${n === 1 ? '1 account' : `${n} accounts`} ${preview ? 'would' : 'will'} be linked.`,
   showAccounts: (n: number) => (n === 1 ? 'Show the account' : `Show the ${n} accounts`),
   versionLeftOut: (version: string) => `${version} is left out this time.`,
@@ -335,13 +334,52 @@ export const t = {
   copyNewer: (who: string, thing: string, many: boolean, where: string | null) =>
     `${where ? `On ${where}, ${thing}` : capFirst(thing)} on ${who} ${many ? 'were' : 'was'} changed more recently than your main's.`,
   copyHeldFewer: (thing: string, who: string | null, where: string | null) =>
-    `${where ? `On ${where}, ${thing}` : capFirst(thing)} not copied${who ? ` to ${who}` : ''}: your main has far fewer`,
-  copyHeldReset: (thing: string, where: string | null) => `${where ? `On ${where}, ${thing}` : capFirst(thing)} not copied: your main's look reset`,
+    `${where ? `On ${where}, ${thing}` : capFirst(thing)} not copied${who ? ` to ${who}` : ''}: your main has far fewer.`,
+  copyHeldReset: (thing: string, many: boolean, where: string | null) =>
+    `${where ? `On ${where}, ${thing}` : capFirst(thing)} not copied: your main's ${thing} ${many ? 'look as if they were' : 'looks as if it was'} reset.`,
   copyReadOnlyLeft: (name: string, thing: string, many: boolean, where: string | null) =>
     `${where ? `On ${where}, ` : ''}${name}'s ${thing} ${many ? 'are' : 'is'} read-only and will be left alone.`,
   copyReadOnlyReplacing: (name: string, thing: string, many: boolean, where: string | null) =>
     `${where ? `On ${where}, ` : ''}${name}'s ${thing} will be replaced, though ${many ? 'they are' : 'it is'} read-only.`,
   copyReplacedOn: (who: string, where: string | null) => `Replaced on ${who}${where ? ` on ${where}` : ''}, and kept in a backup.`,
+  copyAddonReplacedOn: (who: string, where: string | null) => `Addon settings are replaced on ${who}${where ? ` on ${where}` : ''}, and kept in a backup.`,
+  // What a switch here does: it is saved, the same choice as in Settings.
+  copyKept: 'Kept for next time. Also in Settings.',
+  // The accessible names of "Select all" and "Clear all": what they act on.
+  selectAllN: (n: number) => `Select all ${n}`,
+  clearAllN: (n: number) => `Clear all ${n}`,
+  // The look-only build's footer on "Choose what to copy": the switches there are still saved.
+  previewFooterKept: 'A preview: nothing here changes your game. What you choose is still kept.',
+  // "Choose what to copy" says how many accounts are linked or brought up to date, and no more.
+  copySummary: (toLink: number, already: number, where: number | string | null, main: string | null, preview = false): string => {
+    const on = (n: number) => (where === null ? accounts(n) : onVersions(n, where));
+    const will = preview ? 'would' : 'will';
+    const to = main ?? 'their main';
+    if (toLink + already === 0) return 'No accounts will be linked yet.';
+    if (toLink === 0) return `${on(already)} already linked to ${to} ${will} be brought up to date.`;
+    if (already === 0) return `${on(toLink)} ${will} be linked to ${to}.`;
+    return `${on(toLink + already)}: ${toLink} ${will} be linked to ${to}, and ${already} already linked ${will} be brought up to date.`;
+  },
+  // Opened from "Link all versions" ("Review Retail"): this flow links that version only.
+  thisVersionOnly: (version: string) => `This links ${version} only. The other versions wait in Link all versions.`,
+  linkVersionNow: (version: string) => `Link ${version} now`,
+  updateOn: (n: number, version: string) => `Update ${accounts(n)} on ${version}`,
+  linkOtherVersions: 'Link the other versions',
+  // A card whose plan had to be read again (the WoW folder changed, or the main is not the one recorded).
+  cardReread: (version: string) => `Something on ${version} changed, so this is how it stands now.`,
+  // A version that left the run on "Choose what to copy".
+  allPlanFailed: (version: string) => `Linkstone couldn't read what would change on ${version}, so it is left out. Go back to try again.`,
+  // What the question is, for a version its own flow must ask about.
+  allAsksMain: (version: string, name: string) => `${version} needs your answer first: your accounts already use ${name}'s addon settings.`,
+  allAsksCopy: (version: string, thing: string, than: string | null) =>
+    `${version} needs your answer first: your main has far fewer ${thing} than ${than ?? 'before'}.`,
+  // A Link-all card's accounts already linked, true to what the copy switches will do (`updated`: how many are brought up to date).
+  allCardAlreadyLinked: (n: number, updated: number) =>
+    `${n === 1 ? '1 account is' : `${n} accounts are`} already linked. ${
+      updated === 0 ? (n === 1 ? 'It stays linked.' : 'They stay linked.') : updated === n ? (n === 1 ? 'It stays linked and is brought up to date.' : 'They stay linked and are brought up to date.') : `They stay linked, and ${updated} ${updated === 1 ? 'is' : 'are'} brought up to date.`
+    }`,
+  // An old install shown in the rail, beside the version of the same name.
+  oldInstallName: (version: string) => `${version} (old install)`,
   // Merged game options: a count per account, never a settings browser (COPY-OPTIONS 6).
   copySettingCounts: (parts: { n: number; who: string }[]) =>
     `${joinList(parts.map((p, i) => (i === 0 ? `${p.n} ${p.n === 1 ? 'setting changes' : 'settings change'} on ${p.who}` : `${p.n} on ${p.who}`)))}.`,

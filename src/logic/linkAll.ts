@@ -1,5 +1,5 @@
 // One review for every version (the owner's decision 3, DECISIONS 2026-12-09 late, item 4).
-import type { AccountId, LinkSet, Plan, VersionSummary } from '../api/types';
+import type { AccountId, LinkSet, Plan, PlanQuestion, VersionSummary } from '../api/types';
 import { beyondAddons } from './loses';
 import { isTestVersion, railItems } from './versions';
 
@@ -33,19 +33,21 @@ export const linkAllVersions = (versions: VersionSummary[], link: LinkSet): Vers
 export const offersLinkAll = (versions: VersionSummary[], link: LinkSet) => linkAllVersions(versions, link).length >= 2;
 
 /**
- * A question the plan leaves for the person, which only that version's own review can ask
- * (never guessed here): another main already used by the others, a main that looks reset, or
- * a read-only file, for the accounts switched on.
+ * A question the plan leaves for the person, which only that version's own flow can ask (never
+ * guessed here): another main already used by the others, or a main that looks reset, for the
+ * accounts switched on. A read-only file is not one: it is left alone unless "Replace anyway"
+ * is pressed on "Choose what to copy", in this flow as in one version's.
  */
-export function needsAnswer(plan: Plan, include: AccountId[]): boolean {
+export function questionFor(plan: Plan, include: AccountId[]): PlanQuestion | null {
   const on = new Set(include);
-  return plan.questions.some(
-    (q) =>
-      q.kind === 'othersUseAnotherMain' ||
-      (q.kind === 'mainLooksReset' && (!q.comparedWith || on.has(q.comparedWith))) ||
-      (q.kind === 'replaceReadOnly' && on.has(q.accountId)),
+  return (
+    plan.questions.find(
+      (q) => q.kind === 'othersUseAnotherMain' || (q.kind === 'mainLooksReset' && (!q.comparedWith || on.has(q.comparedWith))),
+    ) ?? null
   );
 }
+
+export const needsAnswer = (plan: Plan, include: AccountId[]): boolean => questionFor(plan, include) !== null;
 
 /** A blocker only that version's own page can deal with: anything but the game being open. */
 export const hardBlocker = (plan: Pick<Plan, 'blockers'>) => plan.blockers.find((b) => b.kind !== 'gameRunning' && b.kind !== 'battleNetUpdating');

@@ -12,6 +12,7 @@ export function Switch({
   disabled,
   hideLabel,
   extra,
+  describedBy,
   className = '',
 }: {
   checked: boolean;
@@ -21,6 +22,8 @@ export function Switch({
   disabled?: boolean;
   hideLabel?: boolean;
   extra?: ReactNode;
+  /** More text that describes this switch, by element id (notes under it, why it is off). */
+  describedBy?: string;
   className?: string;
 }) {
   const id = useId();
@@ -32,7 +35,7 @@ export function Switch({
       role="switch"
       aria-checked={checked}
       aria-label={hideLabel ? label : undefined}
-      aria-describedby={hint && !hideLabel ? `${id}-hint` : undefined}
+      aria-describedby={[hint && !hideLabel ? `${id}-hint` : '', describedBy ?? ''].filter(Boolean).join(' ') || undefined}
       disabled={disabled}
       onClick={() => onChange(!checked)}
       onPointerDown={() => setPressed(true)}

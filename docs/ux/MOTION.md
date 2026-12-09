@@ -235,7 +235,9 @@ which has no account list to carry on from, so the run is a plain screen change:
 layout goes and the working screen's comes, its title rising 4 px and its rows rising 8 px
 with the 40 ms stagger, as from Home. The two screens are never drawn together (DIRECTION
 24). The flow's own pages (Main, Accounts, What to copy) use the step change above, with
-the line of stages above the steps standing still. The carry-on below is kept as the
+the line of stages above the steps standing still. "Link now" there cannot be pressed for
+400 ms after the page appears (`COPY_SETTLE_MS`), and the footer ignores a held Enter, so a
+press meant for the page before never runs the change. The carry-on below is kept as the
 record; nothing in the code does it now.*
 
 This was a continuation, not a new screen: the accounts the user just confirmed become the

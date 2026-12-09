@@ -66,7 +66,10 @@ export function Working({
   onUndoQuestions,
   onCheckAgain,
   sequence,
+  onBackToAll,
 }: {
+  /** Started from one version's flow opened from "Link all versions": the way back there for the other versions. */
+  onBackToAll?: () => void;
   /**
    * One version of several, run one after another from the all-versions review: the eyebrow says
    * which ("Retail · 1 of 2"), and when the run ends, or is refused, it reports how it went instead
@@ -463,9 +466,13 @@ export function Working({
     ) : (
       <Footer
         left={undoBtn}
-        companion={nextVersion ? <Button onClick={onDone}>{t.done}</Button> : undefined}
+        companion={nextVersion || onBackToAll ? <Button onClick={onDone}>{t.done}</Button> : undefined}
         main={
-          nextVersion ? (
+          onBackToAll ? (
+            <Button variant="primary" main autoFocus onClick={onBackToAll}>
+              {t.linkOtherVersions}
+            </Button>
+          ) : nextVersion ? (
             <Button variant="primary" main autoFocus onClick={() => onNext(nextVersion.id)}>
               {t.next(labelOf(nextVersion))}
             </Button>

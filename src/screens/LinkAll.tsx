@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Gamepad2, Repeat2, Users } from 'lucide-react';
-import type { AccountPlan, AccountView, Blocker, BuildPlanRequest, LinkSet, MainProposal, Plan, UiError, VersionCode, VersionDetail, VersionSummary } from '../api/types';
+import type { AccountPlan, AccountView, Blocker, BuildPlanRequest, LinkSet, MainProposal, Plan, PlanQuestion, ReadOnlyFile, UiError, VersionCode, VersionDetail, VersionSummary } from '../api/types';
+import { readOnlyChoices, roKey } from '../logic/readOnlyChoices';
 import { useApp } from '../state/app';
 import { Footer, FooterNote, FocusedLayout, ScreenTitle, StepFooter } from '../components/Layout';
 import { Button, TextButton } from '../components/Button';
@@ -16,10 +17,10 @@ import { Modal } from '../components/Dialog';
 import { FlowStages } from '../components/FlowStages';
 import { VersionCodeContext } from '../ui/versionContext';
 import { displayNames } from '../logic/accounts';
-import { beyondAddons, sameLink, thingOrder, thingsText } from '../logic/loses';
+import { beyondAddons, sameLink, thingOrder } from '../logic/loses';
 import { groupByLogin } from '../logic/groups';
 import { blockerLine } from '../logic/blockers';
-import { hardBlocker, linkAllVersions, needsAnswer } from '../logic/linkAll';
+import { hardBlocker, linkAllVersions, needsAnswer, questionFor } from '../logic/linkAll';
 import { previewPlan } from '../logic/previewPlan';
 import { errorText, needsReport } from '../logic/errors';
 import { errorReport, toUiError } from '../logic/failure';
@@ -27,7 +28,7 @@ import { CopyReportButton } from '../components/CopyReport';
 import { formatBytes } from '../logic/time';
 import { noteText } from '../logic/finishNotes';
 import { labelOf } from '../logic/versions';
-import { t } from '../text/en';
+import { t, thingName } from '../text/en';
 import { OtherLoginHeading, Pick, ReviewRow } from './FirstRun';
 import { CopyPage } from './CopyPage';
 import { Working } from './Working';
@@ -69,7 +70,7 @@ export interface LinkAllItem {
 
 type Info = { state: 'loaded'; detail: VersionDetail; proposal: MainProposal } | { state: 'failed'; error: UiError };
 /** A version's plan, and the main and switches it was built for. */
-type Built = { state: 'loaded'; plan: Plan; main: string; link: LinkSet } | { state: 'failed'; error: UiError; main: string };
+type Built = { state: 'loaded'; plan: Plan; main: string; link: LinkSet; ro: string } | { state: 'failed'; error: UiError; main: string };
 
 const pageKey = (p: LinkAllPage) => (p.kind === 'pick' ? `pick-${p.versionId}${p.returnTo ? '-r' : ''}` : p.kind);
 
@@ -87,9 +88,12 @@ export function LinkAll({
   onBack,
   onReview,
   onStart,
+  onChangeMain,
 }: {
   memo?: LinkAllMemo;
   onBack: () => void;
+  /** "Change" beside a main that is recorded: the Change main flow for that version, coming back here. */
+  onChangeMain: (versionId: string, memo: LinkAllMemo) => void;
   /** "Review Retail": that version's own flow, with Back to here. */
   onReview: (versionId: string, main: string, memo: LinkAllMemo) => void;
   onStart: (items: LinkAllItem[], memo: LinkAllMemo) => void;
@@ -114,6 +118,16 @@ export function LinkAll({
   const [page, setPage] = useState<LinkAllPage | null>(memo?.page ?? null);
   const [dir, setDir] = useState(1);
   const [previewNote, setPreviewNote] = useState(lookOnly);
+  // Read-only files the person said to replace, per version (kept for the session, as in one version's flow).
+  const [replaceRO, setReplaceROState] = useState<Record<string, ReadOnlyFile[]>>(() => Object.fromEntries(versionIds.map((id) => [id, readOnlyChoices.get(id)])));
+  const setReplaceRO = (versionId: string, list: ReadOnlyFile[]) => {
+    readOnlyChoices.set(versionId, list);
+    setReplaceROState((s) => ({ ...s, [versionId]: list }));
+  };
+  const roOf = (id: string) => replaceRO[id] ?? [];
+  // A version whose plan met `planChanged` is read again from what is recorded, once, and says so.
+  const [reread, setReread] = useState<Record<string, number>>({});
+  const [attempt, setAttempt] = useState(0);
 
   // Each version's accounts and the main its pick page would suggest.
   const loadInfo = useCallback(
@@ -156,7 +170,7 @@ export function LinkAll({
   }, [allInfo]);
 
   // Each version's plan for every other account, built again when its main or the switches change.
-  const resolved = versionIds.map((id) => `${id}=${mainOf(id) ?? ''}`).join('|');
+  const resolved = versionIds.map((id) => `${id}=${mainOf(id) ?? ''}=${roKey(roOf(id))}`).join('|');
   const generation = useRef(0);
   useEffect(() => {
     const gen = ++generation.current;
@@ -166,9 +180,10 @@ export function LinkAll({
       if (!x || !main) continue;
       const preview = () => previewPlan(x.detail, main, link, now());
       const others = x.detail.accounts.filter((a) => a.id !== main).map((a) => a.id);
+      const ro = roOf(id);
       (lookOnly
         ? Promise.resolve(preview())
-        : backend.buildPlan({ versionId: id, kind: 'link', include: others, link, main }).catch((e) => {
+        : backend.buildPlan({ versionId: id, kind: 'link', include: others, link, main, ...(ro.length ? { replaceReadOnly: ro } : {}) }).catch((e) => {
             // A build that only looks answers "not yet": the preview instead, as on one version's flow.
             if (toUiError(e).code === 'notAvailableYet') return preview();
             throw e;
@@ -176,15 +191,31 @@ export function LinkAll({
       ).then(
         (plan) => {
           if (gen !== generation.current) return;
-          setBuilt((s) => ({ ...s, [id]: { state: 'loaded', plan, main, link } }));
+          setBuilt((s) => ({ ...s, [id]: { state: 'loaded', plan, main, link, ro: roKey(ro) } }));
           setBlockers((b) => ({ ...b, [id]: plan.blockers }));
         },
-        (e) => gen === generation.current && setBuilt((s) => ({ ...s, [id]: { state: 'failed', error: toUiError(e), main } })),
+        (e) => {
+          if (gen !== generation.current) return;
+          const error = toUiError(e);
+          // The WoW folder changed, or the main is not the one recorded: read the version again from
+          // what is recorded (a main picked here is dropped), once, and say so. Never a dead "Try again".
+          if (error.code === 'planChanged' && (reread[id] ?? 0) === 0) {
+            setReread((r) => ({ ...r, [id]: 1 }));
+            setMains((m) => {
+              const rest = { ...m };
+              delete rest[id];
+              return rest;
+            });
+            void loadInfo(id).then(() => setAttempt((n) => n + 1));
+            return;
+          }
+          setBuilt((s) => ({ ...s, [id]: { state: 'failed', error, main } }));
+        },
       );
     }
-    // `resolved` stands for every version's main.
+    // `resolved` stands for every version's main and read-only answers.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [resolved, link, backend, lookOnly, now]);
+  }, [resolved, link, backend, lookOnly, now, attempt]);
 
   // The game may be opened or closed while this is shown, as on one version's flow.
   useEffect(() => {
@@ -200,6 +231,13 @@ export function LinkAll({
   }, [backend, versionIds]);
 
   const memoNow = (at: LinkAllPage): LinkAllMemo => ({ versionIds, on, include, mains, skipped, page: at });
+  // What the question is, for a version its own flow must ask about.
+  const answerLine = (x: CardModel) => {
+    const q = x.question;
+    if (q?.kind === 'othersUseAnotherMain') return t.allAsksMain(x.label, x.l?.nameOf(q.accountId) ?? '');
+    if (q?.kind === 'mainLooksReset') return t.allAsksCopy(x.label, thingName[q.thing], q.comparedWith ? (x.l?.nameOf(q.comparedWith) ?? null) : null);
+    return t.allNeedsAnswer(x.label);
+  };
 
   // ---- each card, worked out the way one version's flow works out its own
   const views: CardModel[] = versions.map((v) => {
@@ -213,24 +251,27 @@ export function LinkAll({
     const names = displayNames(detail.accounts);
     const nameOf = (id: string) => names.get(id) ?? id;
     if (!main) return { v, label, status: 'pick', running: false, ready: false, l: base(detail, null, null, nameOf) };
-    if (b?.state === 'failed' && b.main === main) return { v, label, status: 'failed', error: b.error, running: false, ready: false };
+    // A plan that could not be read keeps the card's main and its "Change".
+    if (b?.state === 'failed' && b.main === main) return { v, label, status: 'failed', error: b.error, running: false, ready: false, l: base(detail, main, null, nameOf) };
     const plan = b?.state === 'loaded' && b.main === main ? b.plan : null;
     const l = base(detail, main, plan, nameOf);
     const planOf = l.planOf;
-    // As the plan starts them, except that another Battle.net login is never switched on here (DIRECTION 19).
-    const startsOn = (a: AccountView) => planOf(a.id)?.leftOutReason === null && a.loginGroup.kind !== 'other';
+    // As the plan starts them: the same rule as one version's flow (an account already linked is
+    // offered whatever its login; one on another login that is not linked starts off).
+    const startsOn = (a: AccountView) => planOf(a.id)?.leftOutReason === null;
     const isOn = (a: AccountView) => include[v.id]?.[a.id] ?? startsOn(a);
     const onList = l.others.filter(isOn);
     const alreadyOn = onList.filter((a) => planOf(a.id)?.alreadyLinked).length;
     const all = blockers[v.id] ?? [];
     const hard = hardBlocker({ blockers: all });
     const game = all.find((x) => x.kind === 'gameRunning' || x.kind === 'battleNetUpdating');
-    const status: CardStatus = !plan ? 'loading' : hard ? 'hard' : needsAnswer(plan, onList.map((a) => a.id)) ? 'answer' : game ? 'game' : 'ready';
+    const question = plan ? questionFor(plan, onList.map((a) => a.id)) : null;
+    const status: CardStatus = !plan ? 'loading' : hard ? 'hard' : question ? 'answer' : game ? 'game' : 'ready';
     const running = status === 'ready' && (on[v.id] ?? true);
     // Already linked, and nothing but addon settings switched on: this version would change nothing.
     const nothingToCopy = onList.length > 0 && alreadyOn === onList.length && beyondAddons(link).length === 0;
-    const ready = !!plan && b?.state === 'loaded' && sameLink(b.link, link);
-    return { v, label, status, running, ready, l: { ...l, startsOn, isOn, onList, alreadyOn, hard, game, nothingToCopy } };
+    const ready = !!plan && b?.state === 'loaded' && sameLink(b.link, link) && b.ro === roKey(roOf(v.id));
+    return { v, label, status, running, ready, question, l: { ...l, startsOn, isOn, onList, alreadyOn, hard, game, nothingToCopy } };
   });
 
   const loading = !mainPages || views.some((x) => x.status === 'loading');
@@ -262,7 +303,10 @@ export function LinkAll({
     if (prev) goTo(prev);
     else onBack();
   };
-  const pickMain = (versionId: string) => goTo({ kind: 'pick', versionId, returnTo: 'accounts' });
+  // A version with a recorded main changes it through Change main (a link for another main is refused);
+  // one without picks it on its main page here.
+  const pickMain = (versionId: string) =>
+    loadedInfo(versionId)?.detail.main ? onChangeMain(versionId, memoNow({ kind: 'accounts' })) : goTo({ kind: 'pick', versionId, returnTo: 'accounts' });
 
   if (!page || !mainPages) return <FocusedLayout>{null}</FocusedLayout>;
 
@@ -350,11 +394,14 @@ export function LinkAll({
                       label={`${x.l && x.l.onList && x.l.onList.length > 0 && x.l.alreadyOn === x.l.onList.length ? t.updateToggle : t.linkToggle} ${x.label}`}
                       checked={x.status === 'ready' && x.running}
                       disabled={x.status !== 'ready'}
+                      // Off and not available: its reason, the card's line below, is its description.
+                      describedBy={x.status !== 'ready' ? `why-${x.v.id}` : undefined}
                       onChange={(val) => setOn((s) => ({ ...s, [x.v.id]: val }))}
                     />
                   </span>
                 </header>
-                <div className="border-t border-line px-4 py-3 text-small leading-5">
+                <div id={`why-${x.v.id}`} className="border-t border-line px-4 py-3 text-small leading-5">
+                  {(reread[x.v.id] ?? 0) > 0 && x.status !== 'loading' && <InlineNote className="mb-2">{t.cardReread(x.label)}</InlineNote>}
                   {x.status === 'loading' ? (
                     <p className="min-h-5" aria-hidden="true" />
                   ) : x.status === 'failed' ? (
@@ -362,17 +409,19 @@ export function LinkAll({
                       {t.readFailed(t.readWhat.plan)}.{' '}
                       <TextButton
                         onClick={() => {
-                          setInfos((s) => {
-                            const rest = { ...s };
+                          // Again from what is recorded: a main picked here is dropped, and the version is read afresh.
+                          setMains((m) => {
+                            const rest = { ...m };
                             delete rest[x.v.id];
                             return rest;
                           });
+                          setReread((r) => ({ ...r, [x.v.id]: 0 }));
                           setBuilt((s) => {
                             const rest = { ...s };
                             delete rest[x.v.id];
                             return rest;
                           });
-                          void loadInfo(x.v.id);
+                          void loadInfo(x.v.id).then(() => setAttempt((n) => n + 1));
                         }}
                       >
                         {t.tryAgain}
@@ -384,7 +433,7 @@ export function LinkAll({
                     <Blocked line={hardLine(x.l.hard, x.label)} />
                   ) : x.status === 'answer' && x.l?.main ? (
                     <Blocked
-                      line={t.allNeedsAnswer(x.label)}
+                      line={answerLine(x)}
                       action={
                         <Button size="sm" onClick={() => onReview(x.v.id, x.l!.main!, memoNow({ kind: 'accounts' }))}>
                           {t.reviewVersion(x.label)}
@@ -396,7 +445,7 @@ export function LinkAll({
                   ) : x.l && !x.running ? (
                     <p className="text-ink-3">{t.versionLeftOut(x.label)}</p>
                   ) : x.l ? (
-                    <CardBody x={x.l} preview={lookOnly} onToggle={(id, val) => setInclude((s) => ({ ...s, [x.v.id]: { ...s[x.v.id], [id]: val } }))} />
+                    <CardBody x={x.l} link={link} preview={lookOnly} onToggle={(id, val) => setInclude((s) => ({ ...s, [x.v.id]: { ...s[x.v.id], [id]: val } }))} />
                   ) : null}
                 </div>
               </section>
@@ -415,50 +464,70 @@ export function LinkAll({
     const allAlready = n > 0 && already === n;
     const where = whereOf(contributing);
     const mainName = mainNameOf(contributing);
-    const rest = beyondAddons(link);
     const start = () => {
       if (loading || stale || why || lookOnly) return;
       onStart(
         contributing.map((x) => {
           const l = x.l!;
+          const ro = roOf(x.v.id);
           return {
             versionId: x.v.id,
             code: x.v.code,
             label: x.label,
             mainName: l.nameOf(l.main!),
             names: Object.fromEntries(l.detail.accounts.map((a) => [a.id, l.nameOf(a.id)])),
-            req: { versionId: x.v.id, kind: 'link', include: l.onList.map((a) => a.id), link, main: l.main! },
+            req: { versionId: x.v.id, kind: 'link', include: l.onList.map((a) => a.id), link, main: l.main!, ...(ro.length ? { replaceReadOnly: ro } : {}) },
             ...(l.alreadyOn === l.onList.length ? { wording: 'update' as const } : {}),
           };
         }),
         memoNow({ kind: 'copy' }),
       );
     };
-    // Versions switched on that went out since the accounts page (the game opened, a question appeared): said here too.
-    const dropped = views.filter((x) => (on[x.v.id] ?? true) && x.l?.main && (x.status === 'answer' || x.status === 'game'));
+    // Versions switched on that left the run since the accounts page: each with its plain reason.
+    const leftWhy = (x: CardModel): string | null =>
+      x.status === 'answer'
+        ? answerLine(x)
+        : x.status === 'game'
+          ? x.l?.game?.kind === 'battleNetUpdating'
+            ? t.battleNetLine(x.label)
+            : t.allGameOpen(x.label)
+          : x.status === 'hard' && x.l?.hard
+            ? hardLine(x.l.hard, x.label)
+            : x.status === 'failed'
+              ? t.allPlanFailed(x.label)
+              : null;
+    const dropped = views.flatMap((x) => {
+      const why = (on[x.v.id] ?? true) && x.l?.main ? leftWhy(x) : null;
+      return why ? [{ id: x.v.id, why }] : [];
+    });
     body = (
       <CopyPage
         runs={contributing.map((x) => {
           const l = x.l!;
-          return { versionId: x.v.id, label: x.label, plan: l.plan!, on: l.onList.map((a) => a.id), nameOf: l.nameOf, replaceRO: [] };
+          return { versionId: x.v.id, label: x.label, plan: l.plan!, on: l.onList.map((a) => a.id), nameOf: l.nameOf, replaceRO: roOf(x.v.id) }; 
         })}
-        summary={(shared) =>
-          [
-            n === 0 ? t.reviewSummaryNone : allAlready ? t.allSummaryLinked(n, where, mainName, rest.length ? thingsText(rest) : null, lookOnly) : t.allSummary(n, where, mainName, lookOnly),
-            n > 0 ? shared : null,
-          ]
-            .filter(Boolean)
-            .join(' ')
-        }
-        top={dropped.map((x) => (
-          <InlineNote key={x.v.id} tone="warn" className="rise-in mt-4">
-            {x.status === 'answer' ? t.allNeedsAnswer(x.label) : x.l?.game?.kind === 'battleNetUpdating' ? t.battleNetLine(x.label) : t.allGameOpen(x.label)}
+        summary={t.copySummary(n - already, already, where, mainName, lookOnly)}
+        onReadOnly={(a) => {
+          const list = roOf(a.versionId);
+          setReplaceRO(a.versionId, a.replace ? [...list, { accountId: a.accountId, thing: a.thing }] : list.filter((r) => !(r.accountId === a.accountId && r.thing === a.thing)));
+        }}
+        top={dropped.map((d) => (
+          <InlineNote key={d.id} tone="warn" className="rise-in mt-4">
+            {d.why}
           </InlineNote>
         ))}
-        footer={
+        footer={(settled) => (
           <Footer
             onEscape={back}
-            left={why ? <FooterNote tone="hint">{why}</FooterNote> : lookOnly ? <FooterNote tone="hint">{t.previewFooter}</FooterNote> : <FooterNote tone="safe">{t.footerBackedUp}</FooterNote>}
+            left={
+              why ? (
+                <FooterNote tone="hint">{why}</FooterNote>
+              ) : lookOnly ? (
+                <FooterNote tone="hint">{t.previewFooterKept}</FooterNote>
+              ) : (
+                <FooterNote tone="safe">{t.footerBackedUp}</FooterNote>
+              )
+            }
             companion={<Button onClick={back}>{t.back}</Button>}
             main={
               // The look-only build: this page is the preview; there is no button to press.
@@ -466,17 +535,17 @@ export function LinkAll({
                 <Button
                   variant="primary"
                   main
-                  aria-disabled={loading || stale || !!why}
-                  className={loading || stale || why ? 'faded-primary' : ''}
-                  // Never against plans built for other switches than the ones on screen.
-                  onClick={start}
+                  aria-disabled={loading || stale || !!why || !settled}
+                  className={loading || stale || why || !settled ? 'faded-primary' : ''}
+                  // Never against plans built for other switches than the ones on screen, nor a press meant for the page before.
+                  onClick={() => settled && start()}
                 >
                   {allAlready ? t.updateN(n) : t.linkNow}
                 </Button>
               )
             }
           />
-        }
+        )}
       />
     );
   }
@@ -514,8 +583,10 @@ interface CardModel {
   error?: UiError;
   /** On in this run: ready, and its switch on. */
   running: boolean;
-  /** Its plan was built for the switches on screen. */
+  /** Its plan was built for the switches and read-only answers on screen. */
   ready: boolean;
+  /** A question only its own flow can ask. */
+  question?: PlanQuestion | null;
   l?: Loaded;
 }
 
@@ -558,7 +629,7 @@ function base(detail: VersionDetail, main: string | null, plan: Plan | null, nam
  * those about to be linked as rows straight away; the rest folded behind "Not linking (n)".
  * The same rows and switches as one version's accounts page, and nothing about what is copied.
  */
-function CardBody({ x, preview, onToggle }: { x: Loaded; preview: boolean; onToggle: (id: string, on: boolean) => void }) {
+function CardBody({ x, link, preview, onToggle }: { x: Loaded; link: LinkSet; preview: boolean; onToggle: (id: string, on: boolean) => void }) {
   const first = x.others.filter(x.startsOn);
   const linkedGroup = first.filter((a) => x.planOf(a.id)?.alreadyLinked);
   const toLink = first.filter((a) => !x.planOf(a.id)?.alreadyLinked);
@@ -584,7 +655,8 @@ function CardBody({ x, preview, onToggle }: { x: Loaded; preview: boolean; onTog
     <div className="flex flex-col gap-3">
       {linkedGroup.length > 0 && (
         <div>
-          <p className="text-ink-2">{t.allCardAlready(linkedGroup.length)}</p>
+          {/* True to what the copy switches will do: they stay linked, and those on are brought up to date when anything beyond addon settings is copied. */}
+          <p className="text-ink-2">{t.allCardAlreadyLinked(linkedGroup.length, beyondAddons(link).length > 0 ? linkedGroup.filter(x.isOn).length : 0)}</p>
           <Expander className="mt-1" label={t.showAccounts(linkedGroup.length)} labelClass="text-small text-ink-2">
             <div className="pb-1">{rows(linkedGroup)}</div>
           </Expander>
@@ -597,7 +669,7 @@ function CardBody({ x, preview, onToggle }: { x: Loaded; preview: boolean; onTog
         </div>
       )}
       {offList.length > 0 && (
-        <Expander label={t.notLinking(offList.length)} labelClass="text-small text-ink-2">
+        <Expander label={t.notLinking(offList.length)} labelClass="text-small text-ink-2" defaultOpen={offList.some(x.isOn)}>
           <div className="pb-1">{rows(offList)}</div>
         </Expander>
       )}

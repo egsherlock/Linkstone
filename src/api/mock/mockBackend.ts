@@ -463,6 +463,10 @@ export class MockBackend implements Backend {
   async buildPlan(req: BuildPlanRequest): Promise<Plan> {
     await this.delay(120);
     const v = this.version(req.versionId);
+    // Like the core: a link for a main other than the recorded one meets a main-changed blocker,
+    // which the app returns as `planChanged`. Changing the main is its own plan (`changeMain`).
+    if (req.kind === 'link' && req.main && v.mainId && req.main !== v.mainId)
+      throw { code: 'planChanged', detail: 'the main is not the recorded main' } satisfies UiError;
     const mainId = req.main ?? v.mainId;
     const others = v.accounts.filter((a) => a.id !== mainId && a.id !== req.newMain);
     const pick = (pred: (a: MockAccount) => boolean) => others.filter(pred);
@@ -496,9 +500,11 @@ export class MockBackend implements Backend {
       if (a.loginGroup.kind !== 'yours') notes.push({ kind: 'differentLogin' });
       if (req.takeOver?.includes(a.id)) notes.push({ kind: 'takesOverOtherTool' });
       const alreadyLinked = a.uses.includes('addonSettings') && !a.conditions.includes('broken');
+      // Like the core: a thing held back for this account is not copied, so it is not replaced either.
+      const held = new Set(notes.flatMap((n) => (n.kind === 'heldBack' ? [n.thing] : [])));
       const loses =
         req.kind === 'link' || req.kind === 'repair'
-          ? things.filter((x) => a.ownThings.includes(x) && !(alreadyLinked && a.uses.includes(x) && x === 'addonSettings'))
+          ? things.filter((x) => a.ownThings.includes(x) && !held.has(x) && !(alreadyLinked && a.uses.includes(x) && x === 'addonSettings'))
           : [];
       // Like the core (propose.rs): an account already linked to the main is offered whatever its login.
       const leftOutReason = !a.include ? (a.reason ?? 'turnedOff') : a.loginGroup.kind !== 'yours' && !alreadyLinked ? 'differentLogin' : null;
@@ -520,7 +526,7 @@ export class MockBackend implements Backend {
     // A first copy where the main has far fewer than an account (no "before" to compare with):
     // one question per account that trips, naming it; unanswered, the thing is left out for those accounts only.
     const first = this.w.firstCopyFewer;
-    if (first && req.kind === 'link' && req.link[first.thing] && !req.copyResetMain?.includes(first.thing)) {
+    if (first && (!first.versionId || first.versionId === v.id) && req.kind === 'link' && req.link[first.thing] && !req.copyResetMain?.includes(first.thing)) {
       for (const a of accounts) {
         const theirs = first.accounts[a.accountId];
         if (theirs === undefined || !a.include) continue;

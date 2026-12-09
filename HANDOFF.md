@@ -74,8 +74,16 @@ the exe the owner runs is still the one from 15:52 on 2026-12-09.
   What is chosen on "What to copy" is saved and is what Settings shows. Settings has no
   version card. The "old install hidden" note sits under the version list with Show and
   Hide. The overseer ran the four interface gates (496 tests) and looked at the pages on
-  sample data. **An independent review of it was asked for and had not reported when
-  this was written; its findings are not yet dealt with.** Never opened in the real
+  sample data. **An independent review found 18 things (U1 to U18, in the session's record), none of
+  which changes files a person was not shown, but four a player would hit or misread:
+  "Change" on a Link-all card for a version that already has a main dead-ends in the real
+  app (the engine refuses a link whose main differs from the recorded one; the mock did
+  not); choices on "What to copy" are saved at once and the page did not say so; a
+  "replaced" line with no subject; holding Enter ran through to "Link now". All 18 are fixed
+  and committed; the overseer re-ran the gates (510 tests) and looked at the pages. Two
+  fixes have no test of their own (a shown plan must match the main and the read-only
+  answers; the lines for a version that leaves the run because its plan could not be read
+  or it gained a blocker). The fixes have not had a second independent look.** Never opened in the real
   window: the step change, the stage line and the run starting from "What to copy" need
   checking there (the last flicker only showed in the real window).
 - **Engine** (`63b820b`): the "changed more recently" note carries how many keybinds or

@@ -138,7 +138,8 @@ export interface ScenarioData {
   /** The next undo is refused once with `questionsUnanswered` for these kinds, answered or not. */
   undoRefuseOnce?: QuestionKind[];
   /** A first copy where the main has far fewer: the main's count, and each account's own (by id). */
-  firstCopyFewer?: { thing: LinkThing; main: number; accounts: Record<string, number> };
+  /** `versionId`: only on that version (absent: every version). */
+  firstCopyFewer?: { thing: LinkThing; main: number; accounts: Record<string, number>; versionId?: string };
   /** The main's file looks reset (`PlanQuestion` mainLooksReset): how many entries it had before. */
   mainLooksReset?: { thing: LinkThing; before: number };
   /** `HistoryResult.storedBytes`. */
@@ -786,8 +787,8 @@ export const scenarios = {
         version('wowf', 'wowf', [fresh(F1), fresh(F2, { planNotes: [{ kind: 'changedMoreRecently', thing: 'keybinds' }, { kind: 'changedMoreRecently', thing: 'macros' }] })]),
       ],
     }),
-  // Each card that cannot run from there: a read-only file to answer on Retail, two mains on the
-  // Anniversary realm, the game open on Forever; Classic Era is ready.
+  // A read-only file on Retail (left alone unless "Replace anyway", never blocking), a first copy to
+  // answer on Classic Era, two mains on the Anniversary realm, the game open on Forever.
   linkAllLook: () =>
     base({
       history: [],
@@ -798,6 +799,7 @@ export const scenarios = {
         version('wowf', 'wowf', [main(F1), fresh(F2), linked(F3)], { mainId: id(F1) }),
       ],
       gameRunningFor: { wowf: 600 },
+      firstCopyFewer: { versionId: 'wow_classic_era', thing: 'keybinds', main: 2, accounts: { [id(C2)]: 200 } },
     }),
   // Three versions; the second is refused (the game was started meanwhile), so the third never starts.
   linkAllFails: () =>

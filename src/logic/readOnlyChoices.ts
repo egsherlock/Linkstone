@@ -12,3 +12,10 @@ export const readOnlyChoices = {
   /** Tests: a fresh session. */
   clear: () => choices.clear(),
 };
+
+/** The read-only answers, as one comparable value: a plan built for other answers is never the one pressed against. */
+export const roKey = (list: ReadOnlyFile[]) =>
+  list
+    .map((r) => `${r.accountId}/${r.thing}`)
+    .sort()
+    .join('|');

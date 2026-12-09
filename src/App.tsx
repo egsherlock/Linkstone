@@ -55,6 +55,8 @@ type View =
       main?: string;
       /** Coming back from a run: the accounts that were switched on, and the answer about another main. */
       include?: string[];
+      /** The page the flow was first opened at, kept across a run that comes back. */
+      opened?: FirstRunStep;
       replaceShared?: string;
       previewOnly?: boolean;
       /** Back from a run whose plan went stale: the review is built again, with a calm line. */
@@ -66,8 +68,10 @@ type View =
   | { name: 'linkAll'; memo?: LinkAllMemo; back: View }
   /** Its run: the versions one after another, then one finished screen for all of them. */
   | { name: 'linkAllRun'; items: LinkAllItem[]; back: View }
-  | { name: 'working'; job: Job; back: View }
-  | { name: 'changeMain'; versionId: string; preselect?: string; step?: 'pick' | 'confirm' }
+  /** `after`: where Done goes when the run was started from a flow that continues (Link all, after a change of main). */
+  | { name: 'working'; job: Job; back: View; after?: View }
+  /** `back`: where leaving it goes (Home when absent); `after`: where its finished run's Done goes. */
+  | { name: 'changeMain'; versionId: string; preselect?: string; step?: 'pick' | 'confirm'; back?: View; after?: View }
   | {
       name: 'shell';
       versionId: string;
@@ -174,6 +178,22 @@ export function App({ backend, now = () => new Date() }: { backend: Backend; now
 
   const start = useCallback((job: Job, back: View) => setView({ name: 'working', job, back }), []);
 
+  /**
+   * A run from one version's flow opened from "Link all versions" ("Review Retail"): its finished
+   * screen goes back there for the other versions, with the person's choices, without this one.
+   */
+  const backToAll = (w: Extract<View, { name: 'working' }>): (() => Promise<void>) | undefined => {
+    const flow = w.back;
+    if (w.job.kind === 'undo' || flow.name !== 'firstRun' || flow.back?.name !== 'linkAll') return undefined;
+    const all = flow.back;
+    const rest = all.memo?.versionIds.filter((id) => id !== w.job.versionId);
+    if (rest && rest.length === 0) return undefined;
+    return async () => {
+      await refreshScan().catch(() => undefined);
+      setView({ ...all, memo: all.memo && { ...all.memo, versionIds: rest ?? all.memo.versionIds, page: { kind: 'accounts' } } });
+    };
+  };
+
   const onCardAction = async (action: CardAction, d: VersionDetail, accountId?: string) => {
     const versionId = d.version.id;
     const link = settings?.link ?? (await backend.getSettings()).link;
@@ -219,8 +239,8 @@ export function App({ backend, now = () => new Date() }: { backend: Backend; now
         setView({ name: 'firstRun', versionId, step: 'accounts', scope: d.accounts.filter((a: AccountView) => !a.isMain).map((a) => a.id), back: here });
         return;
       case 'reviewLinked':
-        // "See what would change" on the found-linked note: the normal review for every account.
-        setView({ name: 'firstRun', versionId, step: 'accounts', back: here });
+        // "See what will change" on the found-linked note: the page that shows it, with Back to the accounts.
+        setView({ name: 'firstRun', versionId, step: 'copy', opened: 'accounts', back: here });
         return;
       case 'notNow':
         if (d.card.kind === 'newAccount') await backend.setAccountPrefs({ versionId, accountId: d.card.accountId, include: false });
@@ -487,6 +507,12 @@ export function App({ backend, now = () => new Date() }: { backend: Backend; now
             takeOver={view.takeOver}
             notice={recovered && !back ? { text: recovered.text, onDismiss: () => setBanners((b) => b.filter((x) => x.id !== 'recovered')) } : null}
             initialMain={view.main}
+            openedAt={view.opened}
+            onlyOf={back?.name === 'linkAll'}
+            // A recorded main and another account picked: that is a change of main, its own flow, then back here.
+            onChangeMain={(accountId) =>
+              setView({ name: 'changeMain', versionId: view.versionId, preselect: accountId, step: 'confirm', back: view, after: { ...view, step: 'accounts', main: undefined, opened: view.opened ?? view.step ?? 'pick' } })
+            }
             initialInclude={view.include}
             initialReplaceShared={view.replaceShared}
             previewOnly={view.previewOnly}
@@ -503,6 +529,7 @@ export function App({ backend, now = () => new Date() }: { backend: Backend; now
           <LinkAll
             memo={view.memo}
             onBack={() => setView(view.back)}
+            onChangeMain={(versionId, memo) => setView({ name: 'changeMain', versionId, back: { ...view, memo }, after: { ...view, memo } })}
             onReview={(versionId, main, memo) => setView({ name: 'firstRun', versionId, step: 'accounts', main, back: { ...view, memo } })}
             onStart={(items, memo) => setView({ name: 'linkAllRun', items, back: { ...view, memo } })}
           />
@@ -533,7 +560,7 @@ export function App({ backend, now = () => new Date() }: { backend: Backend; now
               const back = view.back;
               if (back.name === 'firstRun') {
                 const job = view.job;
-                setView({ ...back, step: 'copy', ...carried(job), previewOnly: true });
+                setView({ ...back, step: 'copy', opened: back.opened ?? back.step ?? 'pick', ...carried(job), previewOnly: true });
               } else {
                 setBanners((b) => [...b.filter((x) => x.id !== 'preview'), { id: 'preview', tone: 'info', text: t.previewOnly, dismissible: true }]);
                 setView(back);
@@ -544,7 +571,7 @@ export function App({ backend, now = () => new Date() }: { backend: Backend; now
               const back = view.back;
               const job = view.job;
               if (back.name === 'firstRun') {
-                setView({ ...back, step: 'copy', ...carried(job), planChanged: true, previewOnly: false, rebuilt });
+                setView({ ...back, step: 'copy', opened: back.opened ?? back.step ?? 'pick', ...carried(job), planChanged: true, previewOnly: false, rebuilt });
               } else if (job.kind !== 'undo') {
                 // The one-press Update or Fix never retries: the review opens on what would change now,
                 // for the same accounts, and waits for a fresh press of its main button.
@@ -564,15 +591,18 @@ export function App({ backend, now = () => new Date() }: { backend: Backend; now
               void refreshScan()
                 .catch(() => undefined)
                 .then(() =>
-                  setView(back.name === 'firstRun' ? { ...back, step: 'accounts', ...carried(job) } : back),
+                  setView(back.name === 'firstRun' ? { ...back, step: 'accounts', opened: back.opened ?? back.step ?? 'pick', ...carried(job) } : back),
                 );
             }}
             onHistory={() => setView({ name: 'shell', versionId: view.job.versionId, section: 'history' })}
             onUndoQuestions={(reopen) => setView({ name: 'shell', versionId: view.job.versionId, section: 'history', undoReopen: reopen })}
             onDone={async () => {
               const r = await refreshScan();
-              goHome(r, view.job.versionId);
+              if (view.after) setView(view.after);
+              else goHome(r, view.job.versionId);
             }}
+            // One version's flow opened from "Link all versions": its finished screen offers the way back for the others.
+            onBackToAll={backToAll(view)}
           />
         );
       case 'changeMain':
@@ -582,8 +612,8 @@ export function App({ backend, now = () => new Date() }: { backend: Backend; now
             preselect={view.preselect}
             initialStep={view.step}
             mainSettingsMissing={mainMissing}
-            onStart={(job) => start(job, view)}
-            onCancel={() => goHome(s, view.versionId)}
+            onStart={(job) => setView({ name: 'working', job, back: view, after: view.after })}
+            onCancel={() => (view.back ? setView(view.back) : goHome(s, view.versionId))}
             onHistory={() => setView({ name: 'shell', versionId: view.versionId, section: 'history' })}
             onFixFirst={async () => {
               const req = { versionId: view.versionId, kind: 'repair' as const, include: [], link: ctx!.settings.link };

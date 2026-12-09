@@ -1,9 +1,9 @@
 // "Choose what to copy" (POLISH 8.6): the facts and questions about each copied thing, moved off
-// the account rows of the review. Each names the accounts it is about, and the version when more
+// the account rows of the review, what each replaces among them. Each names the accounts it is about, and the version when more
 // than one is in the run; when every account would get the same line, it is said once (DIRECTION 22).
 import type { AccountId, AccountPlan, LinkSet, LinkThing, Plan, PlanNote, ReadOnlyFile } from '../api/types';
 import { joinList, t, thingName } from '../text/en';
-import { optionThings, sharedLosesLine, thingOrder, thingsArePlural } from './loses';
+import { optionThings, thingOrder, thingsArePlural } from './loses';
 import { settingsRefusedText } from './settingsRefused';
 
 /** One version in the run, as "Choose what to copy" sees it. */
@@ -41,8 +41,6 @@ export interface CopyNotes {
   things: Partial<Record<LinkThing, CopyNote[]>>;
   /** Under the game options' caption: about all four at once. */
   options: CopyNote[];
-  /** What every account loses, when that is the same for all of them: said once, in the summary. */
-  shared: string | null;
 }
 
 const lowerFirst = (s: string) => s.replace(/^./, (c) => c.toLowerCase());
@@ -83,9 +81,6 @@ export function copyNotes(runs: CopyRun[], link: LinkSet): CopyNotes {
     });
   };
 
-  const rows = runs.flatMap((r) => r.on.map((id) => ({ loses: accountPlan(r, id)?.loses ?? [], settingChanges: accountPlan(r, id)?.settingChanges })));
-  const shared = sharedLosesLine(rows, link);
-
   const things: CopyNotes['things'] = {};
   let addon: CopyNote[] = [];
   for (const thing of thingOrder) {
@@ -105,8 +100,8 @@ export function copyNotes(runs: CopyRun[], link: LinkSet): CopyNotes {
     ];
     // Held back because the main's look reset: a fact about the main, said once per version.
     const reset = runs.filter((r) => r.on.some((id) => heldBack(r, id, thing, 'mainLooksReset')));
-    if (reset.length > 0 && reset.length === runs.length) notes.push({ key: `reset-${thing}`, tone: 'quiet', text: t.copyHeldReset(name, null) });
-    else for (const r of reset) notes.push({ key: `reset-${thing}-${r.versionId}`, tone: 'quiet', text: t.copyHeldReset(name, where(r)) });
+    if (reset.length > 0 && reset.length === runs.length) notes.push({ key: `reset-${thing}`, tone: 'quiet', text: t.copyHeldReset(name, many, null) });
+    else for (const r of reset) notes.push({ key: `reset-${thing}-${r.versionId}`, tone: 'quiet', text: t.copyHeldReset(name, many, where(r)) });
     // Read-only files: never a blocking question. A line each, naming the account, with the other choice.
     for (const r of runs)
       for (const id of r.on) {
@@ -127,11 +122,12 @@ export function copyNotes(runs: CopyRun[], link: LinkSet): CopyNotes {
             answer: { versionId: r.versionId, accountId: id, thing, replace: true },
           });
       }
-    // What is replaced, when the summary could not say it once for every account.
-    if (!shared) {
-      notes.push(
-        ...perAccount(`lost-${thing}`, (r, id) => (accountPlan(r, id)?.loses ?? []).includes(thing), (who, w) => t.copyReplacedOn(who.name ?? who.list, w), 'plain'),
-      );
+    // What is replaced, and kept in a backup: never for an account the thing is held back for.
+    {
+      const replaced = (r: CopyRun, id: AccountId) =>
+        (accountPlan(r, id)?.loses ?? []).includes(thing) && !heldBack(r, id, thing, 'mainHasFarLess') && !heldBack(r, id, thing, 'mainLooksReset');
+      const say = thing === 'addonSettings' ? t.copyAddonReplacedOn : t.copyReplacedOn;
+      notes.push(...perAccount(`lost-${thing}`, replaced, (who, w) => say(who.name ?? who.list, w), 'plain'));
       const parts = runs.flatMap((r) =>
         r.on.flatMap((id) => {
           const n = (accountPlan(r, id)?.settingChanges ?? []).filter((c) => c.group === thing).reduce((s, c) => s + c.changed + c.added + c.removed, 0);
@@ -160,5 +156,5 @@ export function copyNotes(runs: CopyRun[], link: LinkSet): CopyNotes {
         }
   }
 
-  return { addon, things, options, shared };
+  return { addon, things, options };
 }

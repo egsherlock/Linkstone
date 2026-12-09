@@ -184,6 +184,8 @@ function Rail({
           const active = section === 'version' && v.id === current;
           const card = summaryCard(v);
           const dot = versionDot(v, card.tone);
+          // A shown old install beside the version of the same name: named as what it is.
+          const name = v.oldInstall ? t.oldInstallName(labelOf(v)) : labelOf(v);
           return (
             <li key={v.id} className={child ? 'pl-4 max-[700px]:pl-0' : ''}>
               <button
@@ -191,12 +193,12 @@ function Rail({
                 aria-current={active ? 'page' : undefined}
                 onClick={() => onSelect(v.id)}
                 className={`${item(active)} group min-h-[44px] py-[7px]`}
-                title={dot ? t.railNeeds(labelOf(v), card.sentence) : labelOf(v)}
+                title={dot ? t.railNeeds(name, card.sentence) : name}
               >
                 {active && pill}
                 <VersionIcon code={v.code} size={child ? 20 : 24} />
                 {/* Long names wrap to a second line under themselves, never under the icon (FLOW 3.1). */}
-                <span className={`min-w-0 flex-1 leading-[18px] font-medium max-[700px]:sr-only ${child ? 'text-small' : 'text-body'}`}>{labelOf(v)}</span>
+                <span className={`min-w-0 flex-1 leading-[18px] font-medium max-[700px]:sr-only ${child ? 'text-small' : 'text-body'}`}>{name}</span>
                 <span className="flex w-2 shrink-0 justify-center max-[700px]:absolute max-[700px]:top-1.5 max-[700px]:right-1.5">
                   <StatusDot dot={dot} />
                 </span>

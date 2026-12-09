@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { AnimatePresence, motion } from 'motion/react';
 import { CircleAlert } from 'lucide-react';
 import type { AccountPlan, AccountView, Blocker, BuildPlanRequest, LinkSet, MainProposal, Plan, ReadOnlyFile, UiError, VersionDetail } from '../api/types';
-import { readOnlyChoices } from '../logic/readOnlyChoices';
+import { readOnlyChoices, roKey } from '../logic/readOnlyChoices';
 import { ResetQuestion } from '../components/ResetQuestion';
 import { resetQuestions } from '../logic/resetQuestions';
 import { ActionNotice, ReadFailed } from '../components/Failure';
@@ -22,7 +22,7 @@ import { RadioCard } from '../components/RadioCard';
 import { SafePanel } from '../components/SafePanel';
 import { FlowStages, type Stage } from '../components/FlowStages';
 import { accountIsOld, compareAccountsByPlay, displayNames } from '../logic/accounts';
-import { beyondAddons, sameLink, summaryLine, thingOrder } from '../logic/loses';
+import { beyondAddons, sameLink, thingOrder } from '../logic/loses';
 import { groupByLogin, loginKey } from '../logic/groups';
 import { LinkedTag } from '../components/Status';
 import { labelOf } from '../logic/versions';
@@ -60,7 +60,16 @@ export function FirstRun({
   previewOnly,
   planChanged,
   rebuilt,
+  openedAt,
+  onlyOf,
+  onChangeMain,
 }: {
+  /** The page the flow was first opened at, kept across a run that came back (Back from the accounts goes there). */
+  openedAt?: FirstRunStep;
+  /** Opened from "Link all versions": its pages and button say it links this version only. */
+  onlyOf?: boolean;
+  /** A main is recorded and another account was picked: that is a change of main, its own flow. */
+  onChangeMain?: (accountId: string) => void;
   /** Back from a run whose plan went stale: say so calmly on "Choose what to copy". */
   planChanged?: boolean;
   /** The rebuilt plan a plan-changed refusal carried. */
@@ -149,6 +158,9 @@ export function FirstRun({
       previewOnly={!!previewOnly}
       planChanged={!!planChanged}
       rebuilt={rebuilt}
+      openedAt={openedAt ?? (initialStep === 'pick' && scope ? 'accounts' : initialStep)}
+      onlyOf={!!onlyOf}
+      onChangeMain={onChangeMain}
     />
   );
 }
@@ -171,7 +183,13 @@ function LinkOne({
   previewOnly,
   planChanged,
   rebuilt,
+  openedAt,
+  onlyOf,
+  onChangeMain,
 }: {
+  openedAt: FirstRunStep;
+  onlyOf: boolean;
+  onChangeMain?: (accountId: string) => void;
   detail: VersionDetail;
   proposal: MainProposal;
   initialMain: string;
@@ -202,8 +220,10 @@ function LinkOne({
   };
 
   const [plan, setPlan] = useState<Plan | null>(null);
-  // The switches the plan was built for: a plan for other switches is never the one "Link now" presses against.
-  const [planLink, setPlanLink] = useState<LinkSet | null>(null);
+  // What the plan was built for (the main, the switches, the read-only answers): a plan for anything
+  // else is never shown for this main, nor the one "Link now" presses against.
+  const [planFor, setPlanFor] = useState<{ main: string; link: LinkSet; ro: string } | null>(null);
+  const rereads = useRef(0);
   const [include, setInclude] = useState<Record<string, boolean>>({});
   // Which group a row sits in is decided once, when the first plan arrives: turning a
   // switch never moves the row under the pointer (DIRECTION ruling 7).
@@ -250,6 +270,8 @@ function LinkOne({
 
   // The plan for every account offered, built again whenever the switches on "Choose what to copy" change.
   useEffect(() => {
+    // A main other than the recorded one is a change of main, never a link request (the core refuses it).
+    if (detail.main && mainId !== detail.main && !lookOnly) return;
     let live = true;
     const preview = () => previewPlan(detail, mainId, link, now());
     // The rebuilt plan a refusal carried is shown as it is, once; any later change builds afresh.
@@ -277,7 +299,8 @@ function LinkOne({
         if (!live) return;
         setPlanError(null);
         setPlan(p);
-        setPlanLink(link);
+        setPlanFor({ main: mainId, link, ro: roKey(replaceRO) });
+        rereads.current = 0;
         const starts = (a: AccountView) => (scope ? true : p.accounts.find((x) => x.accountId === a.id)?.leftOutReason === null);
         if (startedFor.current !== mainId) {
           // First plan for this main: rows as the plan starts them, or as they were before a run came back here.
@@ -285,14 +308,25 @@ function LinkOne({
           const carriedOn = carriedInclude.current;
           carriedInclude.current = undefined;
           setInclude(Object.fromEntries(others.map((a) => [a.id, carriedOn ? carriedOn.includes(a.id) : starts(a)])));
-          setStartedOn(new Set(others.filter(starts).map((a) => a.id)));
+          // An account that is on is in the main list, never folded away (one switched on from "Not linking" before a run came back included).
+          setStartedOn(new Set(others.filter((a) => starts(a) || !!carriedOn?.includes(a.id)).map((a) => a.id)));
         } else {
           // A plan built again for other switches: every choice already made stands.
           setInclude((s) => ({ ...Object.fromEntries(others.map((a) => [a.id, starts(a)])), ...s }));
         }
         setBlockers(p.blockers);
       })
-      .catch((e) => live && setPlanError(toUiError(e)));
+      .catch((e) => {
+        if (!live) return;
+        const err = toUiError(e);
+        // Something in the WoW folder changed since it was read: read it again, once, and say so.
+        if (err.code === 'planChanged' && rereads.current === 0) {
+          rereads.current += 1;
+          setPlanAttempt((n) => n + 1);
+          return;
+        }
+        setPlanError(err);
+      });
     return () => {
       live = false;
     };
@@ -325,7 +359,7 @@ function LinkOne({
   const eyebrow = <VersionEyebrow code={detail.version.code} label={version} />;
   // From the accounts page, Back leaves the flow when it was opened there; from the first open, it goes to the pick.
   const leave = onCancel ?? onLater;
-  const backFromAccounts = scope || (initialStep !== 'pick' && onCancel) ? leave : () => go('pick');
+  const backFromAccounts = scope || (openedAt !== 'pick' && onCancel) ? leave : () => go('pick');
 
   const stages = <FlowStages current={stageOf[step]} />;
 
@@ -336,7 +370,7 @@ function LinkOne({
       picked={mainId}
       onPick={setMainId}
       notice={notice}
-      onContinue={() => go('accounts')}
+      onContinue={() => (detail.main && mainId !== detail.main && onChangeMain ? onChangeMain(mainId) : go('accounts'))}
       // Opened from Home: the way out is plainly Back, and nothing is put off.
       onBack={onCancel}
       onLater={async () => {
@@ -347,7 +381,9 @@ function LinkOne({
     />
   );
 
-  const planFailed = planError && !plan && (
+  // Only a plan built for this main is ever shown for it.
+  const shown = plan && planFor?.main === mainId ? plan : null;
+  const planFailed = planError && !shown && (
     <>
       <StepFooter>
         <Footer onEscape={backFromAccounts} companion={<Button onClick={backFromAccounts}>{t.back}</Button>} />
@@ -366,7 +402,7 @@ function LinkOne({
     </>
   );
 
-  const planOf = (id: string): AccountPlan | undefined => plan?.accounts.find((a) => a.accountId === id);
+  const planOf = (id: string): AccountPlan | undefined => shown?.accounts.find((a) => a.accountId === id);
   const on = others.filter((a) => include[a.id]);
   // Accounts already linked to the main: the summary and the button say so, never "linked" again.
   const alreadyOn = on.filter((a) => planOf(a.id)?.alreadyLinked).length;
@@ -374,7 +410,7 @@ function LinkOne({
   const hard = blockers.filter((b) => b.kind !== 'gameRunning' && b.kind !== 'battleNetUpdating');
   const soft = blockers.filter((b) => b.kind === 'gameRunning' || b.kind === 'battleNetUpdating');
   // The others are already linked to another main (by another tool), and a different one was picked.
-  const shared = plan?.questions.find((q): q is Extract<typeof q, { kind: 'othersUseAnotherMain' }> => q.kind === 'othersUseAnotherMain');
+  const shared = shown?.questions.find((q): q is Extract<typeof q, { kind: 'othersUseAnotherMain' }> => q.kind === 'othersUseAnotherMain');
   const sharedOpen = !!shared && !replaceShared;
   // Why the accounts page cannot go on: only what is about the accounts or the main.
   const accountsWhy = hard.length ? t.cantLinkHere : sharedOpen ? t.sharedFirst : on.length === 0 ? t.turnOnOne : null;
@@ -387,8 +423,9 @@ function LinkOne({
         allAlready && beyondAddons(link).length === 0
         ? t.nothingToCopy
         : null);
-  // A plan still being built for the switches just changed: nothing to press against yet.
-  const ready = !!plan && !!planLink && sameLink(planLink, link);
+  // A plan still being built for the main, the switches or the read-only answers on screen: nothing to press against yet.
+  const ready = !!shown && !!planFor && sameLink(planFor.link, link) && planFor.ro === roKey(replaceRO);
+  const onlyLine = onlyOf && <p className="mt-2 max-w-[60ch] text-small text-ink-2">{t.thisVersionOnly(version)}</p>;
 
   const blockerLines = [...hard, ...soft].map((b) => {
     const text = blockerLine(b, version);
@@ -474,7 +511,7 @@ function LinkOne({
   let body: ReactNode;
   if (step === 'pick') body = pickPage;
   else if (planFailed) body = planFailed;
-  else if (!plan) body = null;
+  else if (!shown) body = null;
   else if (step === 'accounts')
     body = (
       <AccountsPage
@@ -487,6 +524,7 @@ function LinkOne({
         eyebrow={eyebrow}
         top={
           <>
+            {onlyLine}
             {blockerLines}
             {/* Asked before going on, as carefully as "which settings win": the safe choice first. */}
             {shared && (
@@ -573,8 +611,9 @@ function LinkOne({
         )}
         <CopyPage
           eyebrow={eyebrow}
-          runs={[{ versionId: detail.version.id, label: version, plan, on: on.map((a) => a.id), nameOf, replaceRO }]}
-          summary={(sharedLoses) => [summaryLine(on.length, nameOf(mainId), link, lookOnly, alreadyOn), sharedLoses].filter(Boolean).join(' ')}
+          runs={[{ versionId: detail.version.id, label: version, plan: shown, on: on.map((a) => a.id), nameOf, replaceRO }]}
+          summary={t.copySummary(on.length - alreadyOn, alreadyOn, null, nameOf(mainId), lookOnly)}
+          only={onlyLine}
           onReadOnly={(a) =>
             setReplaceRO(a.replace ? [...replaceRO, { accountId: a.accountId, thing: a.thing }] : replaceRO.filter((r) => !(r.accountId === a.accountId && r.thing === a.thing)))
           }
@@ -600,7 +639,7 @@ function LinkOne({
               <BackupStatus b={backup} version={version} className="mt-4" />
             </>
           }
-          footer={
+          footer={(settled) => (
             <Footer
               onEscape={() => go('accounts')}
               left={
@@ -608,6 +647,9 @@ function LinkOne({
                   <FooterNote tone="answer" onClick={sharedOpen ? () => void start() : undefined}>
                     {copyWhy}
                   </FooterNote>
+                ) : lookOnly ? (
+                  // The switches above are still saved: the preview line says so, so it is not misread.
+                  <FooterNote tone="hint">{t.previewFooterKept}</FooterNote>
                 ) : (
                   safeNote
                 )
@@ -620,17 +662,17 @@ function LinkOne({
                     variant="primary"
                     main
                     busy={busy}
-                    aria-disabled={!!copyWhy || !armed || !ready}
-                    className={copyWhy || !armed || !ready ? 'faded-primary' : ''}
+                    aria-disabled={!!copyWhy || !armed || !ready || !settled}
+                    className={copyWhy || !armed || !ready || !settled ? 'faded-primary' : ''}
                     // Never runs on a press that began before the page showed the plan it would run.
-                    onClick={() => armed && void start()}
+                    onClick={() => armed && settled && void start()}
                   >
-                    {allAlready ? t.updateN(on.length) : t.linkNow}
+                    {onlyOf ? (allAlready ? t.updateOn(on.length, version) : t.linkVersionNow(version)) : allAlready ? t.updateN(on.length) : t.linkNow}
                   </Button>
                 )
               }
             />
-          }
+          )}
         />
       </>
     );
@@ -838,7 +880,7 @@ function AccountsPage({
         </div>
       ))}
       {offList.length > 0 && (
-        <Expander className="mt-5" label={t.notLinking(offList.length)} defaultOpen={offList.length <= 3}>
+        <Expander className="mt-5" label={t.notLinking(offList.length)} defaultOpen={offList.length <= 3 || offList.some((a) => include[a.id])}>
           {offGroups.map((g) => (
             <div key={g.key}>
               {g.kind === 'other' && <OtherLoginHeading count={g.items.length} className="mt-4" />}

@@ -15,7 +15,8 @@ export function previewPlan(detail: VersionDetail, mainId: string, link: LinkSet
       const leftOutReason =
         !a.include && a.reason
           ? a.reason
-          : a.loginGroup.kind !== 'yours'
+          : // As the core does: an account already linked to the main is offered whatever its login.
+            a.loginGroup.kind !== 'yours' && !alreadyLinked
             ? 'differentLogin'
             : accountIsOld(a, now)
               ? 'notPlayedForAYear'

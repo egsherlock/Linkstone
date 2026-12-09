@@ -164,15 +164,18 @@ states are plain lines, not cards.
    Linked tag, another login, an unexpected file, why it is left out). Accounts left out are
    a quiet group, folded behind "Not linking (n)" when there are more than three. Nothing
    about what is copied. Main button "Continue".
-4. **"Choose what to copy."** "Addon settings are always linked. These are copied from your
-   main as well.", one summary sentence (how many accounts, the main, what they will use,
-   and what is replaced and kept in a backup when that is the same for all), then
-   Settings' own rows with "Select all" (or "Clear all"). Under a thing, only when it
+4. **"Choose what to copy."** One sentence that counts the accounts linked or brought up to
+   date, "Addon settings are always linked. These are copied from your main as well.", "Kept
+   for next time. Also in Settings." with "Select all" (or "Clear all") for both lists, then
+   Settings' own rows. Under a thing, only when it
    applies, what is true of it on the accounts, naming them: changed more recently than
-   the main's, held back, read-only with "Replace anyway", what is replaced when it differs
-   between accounts, a count of game options that change. A switch here is the saved
+   the main's, held back, read-only with "Replace anyway", what is replaced (never for an
+   account it is held back for), a count of game options that change. A switch here is the saved
    setting. A quiet link "Back up everything first". Main button "Link now" (or "Update N
-   accounts"), off while the plan for the switches just changed is still being built.
+   accounts"), off for a moment as the page appears and while the plan for the main,
+   switches and read-only answers on screen is still being built. Opened from "Link all
+   versions" for one version, it says it links that version only, and its finished screen
+   offers "Link the other versions".
 5. **Linking.** Rows turn into progress: Waiting, Backing up, Linking, Checking, then a tick
    and Linked. Waiting screens carry Cancel and "Nothing has changed yet."
 6. **Linked.** The ticked rows stay as the proof, with the headline, the mark's closing
@@ -232,7 +235,8 @@ fresh press.
   found already linked that the copy switches can still bring into line). It opens the link
   flow for all of them: "Which account is your main?" for each version with no saved main,
   one after another (each can be skipped), then "Choose accounts to link" with a card per
-  version (its main, "Change" back to that version's main page, its own switch, its
+  version (its main, "Change" opening Change main for that version when a main is recorded
+  and its main page when none is, its own switch, its
   accounts as one version's accounts page shows them), then "Choose what to copy" once for
   all of them, naming the version beside an account when more than one is in the run. A
   version that needs an answer (a question its own flow asks), has no main yet, or is
@@ -416,10 +420,10 @@ The situation and the gist; the exact words are in `src/text/en.ts`. Refusals le
 | Game running | "Close World of Warcraft (Retail) to continue. This carries on by itself once it's closed." |
 | Battle.net updating (designed, not built) | "Battle.net is updating Retail. This carries on when it finishes." |
 | Only one account | "Only one account found for Retail, so there's nothing to link yet. Bought another licence? Log in on it once, then come back." |
-| What is replaced ("Choose what to copy") | Said once in the summary when it is the same for every account ("On each account, only macros are replaced, and kept in a backup."); otherwise under each thing ("Replaced on WoW2 and WoW3, and kept in a backup.") |
+| What is replaced ("Choose what to copy") | Under each thing, never for an account it is held back for ("Replaced on every account, and kept in a backup.", "Addon settings are replaced on WoW2 and WoW3, and kept in a backup.") |
 | Main looks wiped | "Your main's macros look reset (53 before, none now). Copy them to your other accounts anyway?" + "Skip macros this time", "Copy anyway" |
 | Main has far less on a first link | "Your main has 2 keybinds; WoW3 has 200. Copy your main's keybinds to it anyway?" |
-| Copy held back (under the thing, "Choose what to copy") | "Keybinds not copied to WoW3: your main has far fewer" (no name when it is every account) or "Macros not copied: your main's look reset" |
+| Copy held back (under the thing, "Choose what to copy") | "Keybinds not copied to WoW3: your main has far fewer." (no name when it is every account) or "Macros not copied: your main's macros look as if they were reset." |
 | Read-only file (under the thing, "Choose what to copy") | "WoW5's keybinds are read-only and will be left alone." + "Replace anyway" |
 | Read-only game options file | "Game options left alone: this account's game settings file is read-only." |
 | Options file can't be read as settings | Game options left alone, with the reason |

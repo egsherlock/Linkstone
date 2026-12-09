@@ -1,6 +1,6 @@
-import type { ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { CircleAlert } from 'lucide-react';
-import type { LinkThing } from '../api/types';
+import type { LinkSet, LinkThing } from '../api/types';
 import { useApp } from '../state/app';
 import { ScreenTitle, StepFooter } from '../components/Layout';
 import { TextButton } from '../components/Button';
@@ -15,6 +15,12 @@ import { t } from '../text/en';
 const switchable: LinkThing[] = [...fileThings, ...optionThings];
 
 /**
+ * How long "Link now" stays unpressable after the page appears, so a press meant for the page
+ * before (or a held key) never runs the change.
+ */
+export const COPY_SETTLE_MS = 400;
+
+/**
  * "Choose what to copy" (POLISH 8.6): the last page of the link flow, the same for one version
  * and for all of them. The rows are Settings' own, and a switch here writes the same saved
  * setting Settings writes, the same way, so there is one set of choices. Under a thing's row,
@@ -24,29 +30,62 @@ export function CopyPage({
   runs,
   summary,
   eyebrow,
+  only,
   top,
   bottom,
   footer,
   onReadOnly,
 }: {
   runs: CopyRun[];
-  /** The summary sentence, given what every account loses when that is the same for all (null otherwise). */
-  summary: (shared: string | null) => string;
+  /** How many accounts on which versions are linked or brought up to date: no more. */
+  summary: string;
   eyebrow?: ReactNode;
+  /** One version's flow opened from "Link all versions": it says it links that version only. */
+  only?: ReactNode;
   /** Above the list: the game being open, a plan that changed, a refusal. */
   top?: ReactNode;
   /** Under the list, close to the footer. */
   bottom?: ReactNode;
-  footer: ReactNode;
+  /** The footer, given whether the page has been on screen long enough for its main button to work. */
+  footer: (settled: boolean) => ReactNode;
   onReadOnly?: (answer: ReadOnlyAnswer) => void;
 }) {
   const { settings, setSettings } = useApp();
   const { save, error, setError } = useSavePreference();
   const link = settings.link;
+  const [settled, setSettled] = useState(false);
+  useEffect(() => {
+    const id = window.setTimeout(() => setSettled(true), COPY_SETTLE_MS);
+    return () => window.clearTimeout(id);
+  }, []);
+
+  // Each write builds on the one before it, even before that one has come back, so two quick
+  // presses never lose the first. Once nothing is on its way, the saved settings are the truth.
+  const latest = useRef(settings);
+  const pending = useRef(0);
+  useEffect(() => {
+    if (pending.current === 0) latest.current = settings;
+  }, [settings]);
+  const write = (change: Partial<LinkSet>) => {
+    const next = { ...latest.current, link: { ...latest.current.link, ...change, addonSettings: true } };
+    latest.current = next;
+    pending.current += 1;
+    void save(async () => {
+      try {
+        await setSettings(next);
+      } catch (e) {
+        // Not saved: start again from what is saved.
+        latest.current = settings;
+        throw e;
+      } finally {
+        pending.current -= 1;
+      }
+    });
+  };
+
   const notes = copyNotes(runs, link);
   const allOn = switchable.every((x) => link[x]);
-  const write = (next: typeof link) => void save(() => setSettings({ ...settings, link: next }));
-  const selectAll = () => write({ ...link, ...Object.fromEntries(switchable.map((x) => [x, !allOn])), addonSettings: true });
+  const selectAll = () => write(Object.fromEntries(switchable.map((x) => [x, !allOn])));
 
   const lines = (list: CopyNote[] | undefined) =>
     list?.map((n) => (
@@ -63,19 +102,27 @@ export function CopyPage({
 
   return (
     <>
-      <StepFooter>{footer}</StepFooter>
+      <StepFooter>{footer(settled)}</StepFooter>
       {eyebrow}
       <ScreenTitle>{t.copyTitle}</ScreenTitle>
-      <p className="mt-2 max-w-[60ch] text-lead text-ink-2">{t.copyIntro}</p>
-      <p className="mt-2 max-w-[62ch] text-body text-ink">{summary(notes.shared)}</p>
-      {notes.addon.length > 0 && <div className="mt-3 flex flex-col gap-2">{lines(notes.addon)}</div>}
-      {error && <ActionNotice plain className="mt-4" error={error} onDismiss={() => setError(null)} />}
+      <p className="mt-2 max-w-[60ch] text-lead text-ink">{summary}</p>
+      {only}
+      <p className="mt-2 max-w-[60ch] text-body text-ink-2">{t.copyIntro}</p>
+      {notes.addon.length > 0 && <div className="mt-2 flex flex-col gap-2">{lines(notes.addon)}</div>}
       {top}
-      <div className="mt-5">
+      {/* For the whole page: both lists. Said once that a choice here is kept. */}
+      <div className="mt-5 flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 text-small">
+        <p className="text-ink-3">{t.copyKept}</p>
+        <TextButton aria-label={allOn ? t.clearAllN(switchable.length) : t.selectAllN(switchable.length)} onClick={selectAll}>
+          {allOn ? t.clearAll : t.selectAll}
+        </TextButton>
+      </div>
+      {/* A save that failed is said where the switches are. */}
+      {error && <ActionNotice plain className="mt-3" error={error} onDismiss={() => setError(null)} />}
+      <div className="mt-3">
         <CopySwitches
           link={link}
-          onChange={(thing, on) => write({ ...link, [thing]: on })}
-          action={<TextButton onClick={selectAll}>{allOn ? t.clearAll : t.selectAll}</TextButton>}
+          onChange={(thing, on) => write({ [thing]: on })}
           under={under}
           optionsNote={notes.options.length > 0 ? lines(notes.options) : undefined}
         />

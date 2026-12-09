@@ -3,7 +3,7 @@ import type { AccountPlan, PlanNote } from '../api/types';
 import { copyNotes, type CopyRun } from './copyNotes';
 import { defaultLinkSet } from './loses';
 
-const account = (id: string, notes: PlanNote[] = [], loses: AccountPlan['loses'] = ['macros']): AccountPlan => ({
+const account = (id: string, notes: PlanNote[] = [], loses: AccountPlan['loses'] = []): AccountPlan => ({
   accountId: id,
   include: true,
   alreadyLinked: false,
@@ -39,14 +39,19 @@ describe('what is true of a copied thing, on "Choose what to copy"', () => {
     expect(texts(all.things.macros)).toEqual(["Macros on every account were changed more recently than your main's."]);
   });
 
-  it('says what is replaced once, in the summary, when it is the same for every account; otherwise under each thing', () => {
-    const same = copyNotes([run('Retail', [account('WoW2'), account('WoW3')])], defaultLinkSet);
-    expect(same.shared).toBe('On each account, only macros are replaced, and kept in a backup.');
-    expect(same.things.macros).toBeUndefined();
-    const differ = copyNotes([run('Retail', [account('WoW2'), account('WoW3', [], ['macros', 'keybinds'])])], defaultLinkSet);
-    expect(differ.shared).toBeNull();
+  it('says what is replaced under each thing, once for every account, and names addon settings', () => {
+    const same = copyNotes([run('Retail', [account('WoW2', [], ['macros']), account('WoW3', [], ['macros'])])], defaultLinkSet);
+    expect(texts(same.things.macros)).toEqual(['Replaced on every account, and kept in a backup.']);
+    expect(same.things.keybinds).toBeUndefined();
+    const differ = copyNotes([run('Retail', [account('WoW2', [], ['addonSettings', 'macros']), account('WoW3', [], ['addonSettings', 'macros', 'keybinds']), account('WoW4', [], [])])], defaultLinkSet);
     expect(texts(differ.things.keybinds)).toEqual(['Replaced on WoW3, and kept in a backup.']);
-    expect(texts(differ.things.macros)).toEqual(['Replaced on every account, and kept in a backup.']);
+    expect(texts(differ.addon)).toEqual(['Addon settings are replaced on WoW2 and WoW3, and kept in a backup.']);
+  });
+
+  it('never lists a thing held back for an account as replaced on it', () => {
+    const reset: PlanNote = { kind: 'heldBack', thing: 'macros', reason: 'mainLooksReset' };
+    const notes = copyNotes([run('Retail', [account('WoW2', [reset], ['macros']), account('WoW3', [], ['macros'])])], defaultLinkSet);
+    expect(texts(notes.things.macros)).toEqual(["Macros not copied: your main's macros look as if they were reset.", 'Replaced on WoW3, and kept in a backup.']);
   });
 
   it('says nothing under a thing that is switched off', () => {

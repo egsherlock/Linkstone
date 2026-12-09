@@ -125,7 +125,8 @@ export function Footer({
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || document.querySelector('dialog[open]')) return;
+      // A held key repeats: only a fresh press counts, so holding Enter never runs through a flow's pages.
+      if (e.defaultPrevented || e.repeat || document.querySelector('dialog[open]')) return;
       const active = document.activeElement;
       if (e.key === 'Enter') {
         if (isTyping(active) || (active && active.tagName === 'BUTTON') || (active as HTMLElement | null)?.getAttribute?.('role') === 'switch') return;
