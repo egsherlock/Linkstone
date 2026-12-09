@@ -148,14 +148,41 @@ fn a_chain_that_ends_outside() {
 }
 
 #[test]
-fn an_empty_link_cannot_exist_and_is_never_recreated() {
+fn an_empty_link_is_broken_removable_and_never_recreated() {
     let s = setup();
     let a = s.v.add_account_without_settings("100#2");
     let p = s.v.guard().check(&a.settings());
-    assert!(
-        symlink("", &p).is_err(),
-        "the OS refuses an empty link text"
-    );
+    let made = symlink("", &p);
+    // Observed: Linux refuses an empty link text (ENOENT); macOS makes one (first macOS
+    // CI run, 2026-12-09).
+    if cfg!(target_os = "linux") {
+        assert!(made.is_err(), "Linux refuses an empty link text");
+    }
+    if cfg!(target_os = "macos") {
+        made.as_ref().expect("macOS makes an empty link text");
+    }
+    if made.is_ok() {
+        // A link, with its empty text, that leads nowhere: broken (K6), never a file and
+        // never absent.
+        match n().inspect(&p).unwrap() {
+            Node::DirLink(l) => {
+                assert!(l.stored_target.is_empty());
+                assert!(l.resolves_to.is_err());
+                assert_eq!(l.target_path, None);
+            }
+            other => panic!("{other:?}"),
+        }
+        let c = classify(&n(), &n(), &p, &ctx(&s, &[])).unwrap();
+        assert_eq!(c.kind, Kind::Broken);
+        // Safe removal compares the empty text like any other.
+        assert!(matches!(
+            n().remove_dir_link(&p, OsStr::new("x")).unwrap_err().kind,
+            PlatformErrorKind::TargetMismatch { .. }
+        ));
+        n().remove_dir_link(&p, OsStr::new("")).unwrap();
+    }
+    assert_eq!(n().inspect(&p).unwrap(), Node::Absent);
+    // Linkstone never makes one: re-creating it is refused as unsupported.
     assert_eq!(
         n().recreate_dir_link(
             &p,

@@ -228,9 +228,16 @@ impl UnixPlatform {
             .map_err(|e| io_err("inspect", path, &e))?
             .into_os_string();
         let relative = !Path::new(&stored).is_absolute();
-        let (resolves_to, target_is_dir) = match std::fs::metadata(path) {
-            Ok(t) => (Ok(ident(&t)), Some(t.is_dir())),
-            Err(e) => (Err(e.raw_os_error().unwrap_or(libc::ENOENT)), None),
+        // An empty text leads nowhere. macOS lets one be made (Linux refuses); whatever
+        // the OS would answer when following it, it is a broken link (K6), so it is never
+        // followed.
+        let (resolves_to, target_is_dir) = if stored.is_empty() {
+            (Err(libc::ENOENT), None)
+        } else {
+            match std::fs::metadata(path) {
+                Ok(t) => (Ok(ident(&t)), Some(t.is_dir())),
+                Err(e) => (Err(e.raw_os_error().unwrap_or(libc::ENOENT)), None),
+            }
         };
         // Always a directory link: classify turns one that leads to a file into K6.
         Ok(Node::DirLink(LinkInfo {

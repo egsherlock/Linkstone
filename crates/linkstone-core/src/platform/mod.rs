@@ -362,7 +362,10 @@ pub trait LinkOps: Send + Sync {
     /// back identically. `temp` must not exist (A-04); never call it on the final name
     /// (I-5). Windows re-creates junctions only (a directory symbolic link needs
     /// Developer Mode and is replaced by a junction, EX-13); Unix re-creates symlinks
-    /// only; other kinds, and a junction to a volume root, are refused. The default, for
+    /// only; other kinds, and a junction to a volume root, are refused. An empty stored
+    /// text (a link macOS lets other tools make) is never re-created: refused as
+    /// [`PlatformErrorKind::Unsupported`] on Unix and [`PlatformErrorKind::BadPath`] on
+    /// Windows. The default, for
     /// implementations that cannot do it, is an [`PlatformErrorKind::Unsupported`] error.
     fn recreate_dir_link(
         &self,
