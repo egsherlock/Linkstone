@@ -268,6 +268,9 @@ pub struct BackupOutcome {
     /// A part-written copy left in the unfinished folder by the error that stopped the
     /// run, relative to the version folder.
     pub partial_file: Option<EncodedPath>,
+    /// Where the unfinished folder went when it was moved away during the run and a link
+    /// at its old place says (N3-6). `folder` is then its old place.
+    pub moved_to: Option<PathBuf>,
 }
 
 impl BackupOutcome {
@@ -282,6 +285,7 @@ impl BackupOutcome {
             files_not_copied: 0,
             removed_own_files: 0,
             partial_file: None,
+            moved_to: None,
         }
     }
     pub fn complete(&self) -> bool {
@@ -387,27 +391,7 @@ fn destination_blockers(
             return (out, None);
         }
     }
-    // Inside the game: compared on final paths (every link, 8.3 name and drive letter
-    // resolved by the OS) and on the paths as given, so only the destination, the version
-    // folder and the game folder themselves are read, never a folder above them.
-    let version = &request.version_folder;
-    let game: Vec<&Path> = [Some(version.as_path()), version.parent()]
-        .into_iter()
-        .flatten()
-        .collect();
-    let dest_forms = [Some(dest.clone()), parts.identity.final_path(dest).ok()];
-    let dest_id = parts.identity.identity(dest).ok();
-    let inside = game.iter().any(|g| {
-        let g_forms = [Some(g.to_path_buf()), parts.identity.final_path(g).ok()];
-        let same = dest_id.is_some() && parts.identity.identity(g).ok() == dest_id;
-        same || dest_forms.iter().flatten().any(|d| {
-            g_forms
-                .iter()
-                .flatten()
-                .any(|gf| walk::inside(d, gf).is_some() || walk::same_path(d, gf))
-        })
-    });
-    if inside {
+    if inside_game(parts, request) {
         out.push(Blocker::DestinationInsideGame);
     }
     let free = parts.volumes.free_space(dest).ok();
@@ -416,6 +400,111 @@ fn destination_blockers(
         _ => {}
     }
     (out, free)
+}
+
+/// The version folder and the game folder above it.
+fn game_folders(request: &Request) -> Vec<&Path> {
+    let version = request.version_folder.as_path();
+    [Some(version), version.parent()]
+        .into_iter()
+        .flatten()
+        .collect()
+}
+
+/// Is the destination the version folder, the game folder, or inside either (N3-5)?
+///
+/// 1. By identity: the destination and each of its own ancestors, from the destination
+///    upward, against the identities of the version folder and the game folder. Identity
+///    follows links, so a junction, an 8.3 name, a `\\?\` spelling or another drive letter
+///    for the same folder all match. Only the destination's own ancestors are read, and
+///    the walk stops at the first one that cannot be read (a fence, a share root): that
+///    is taken as "not the game folder" only because the path forms below are checked
+///    too.
+/// 2. By path form: the destination as given and its final path (every link and short
+///    name resolved by the OS), against the same two forms of the version and game
+///    folders, compared component by component without case.
+///
+/// A destination on a volume the platform reports as remote passes only when neither
+/// matches. Neither can see through a share that hands out other identities and spells
+/// the path differently (a loopback share to the same disk), so [`run`] checks again from
+/// the game's side once the new folder exists ([`made_inside_game`]).
+fn inside_game(parts: &Parts<'_>, request: &Request) -> bool {
+    let dest = &request.destination_parent;
+    let game = game_folders(request);
+    let protected: Vec<FileIdentity> = game
+        .iter()
+        .filter_map(|g| parts.identity.identity(g).ok())
+        .collect();
+    for a in dest.ancestors() {
+        match parts.identity.identity(a) {
+            Ok(id) if protected.contains(&id) => return true,
+            Ok(_) => {}
+            Err(_) => break,
+        }
+    }
+    let dest_forms = [Some(dest.clone()), parts.identity.final_path(dest).ok()];
+    game.iter().any(|g| {
+        let g_forms = [Some(g.to_path_buf()), parts.identity.final_path(g).ok()];
+        dest_forms.iter().flatten().any(|d| {
+            g_forms
+                .iter()
+                .flatten()
+                .any(|gf| walk::inside(d, gf).is_some() || walk::same_path(d, gf))
+        })
+    })
+}
+
+/// The second defence (N3-5), from the game's side, which no spelling of the destination
+/// can fool: after the new folder is made, look for its name under the game folder. The
+/// name is unique to this run ("Linkstone backup - ... (unfinished)"). The search reads
+/// only plain folders under the game folder, descending only into a folder whose name is
+/// one of the names on the destination's path (as given or final): the route the new
+/// folder would have taken if it is in there. Bounded to 32 levels. Read-only.
+fn made_inside_game(parts: &Parts<'_>, request: &Request, name: &std::ffi::OsStr) -> bool {
+    let fold = |s: &std::ffi::OsStr| s.to_string_lossy().to_lowercase();
+    let dest = &request.destination_parent;
+    let mut route: Vec<String> = Vec::new();
+    for form in [Some(dest.clone()), parts.identity.final_path(dest).ok()]
+        .into_iter()
+        .flatten()
+    {
+        route.extend(form.components().map(|c| fold(c.as_os_str())));
+    }
+    let wanted = fold(name);
+    let Some(root) = request.version_folder.parent() else {
+        return false;
+    };
+    fn descend(
+        parts: &Parts<'_>,
+        dir: &Path,
+        route: &[String],
+        wanted: &str,
+        fold: &dyn Fn(&std::ffi::OsStr) -> String,
+        depth: usize,
+    ) -> bool {
+        if depth > 32 {
+            return false;
+        }
+        let Ok(entries) = parts.fs.read_dir(dir) else {
+            return false;
+        };
+        for e in entries {
+            if e.kind != linkstone_core::platform::EntryKind::Directory {
+                continue;
+            }
+            let n = fold(&e.name);
+            if n == wanted {
+                return true;
+            }
+            if route.contains(&n)
+                && descend(parts, &dir.join(&e.name), route, wanted, fold, depth + 1)
+            {
+                return true;
+            }
+        }
+        false
+    }
+    descend(parts, root, &route, &wanted, &fold, 0)
 }
 
 // ---------------------------------------------------------------------------------------
@@ -430,6 +519,9 @@ enum Stop {
     Cancelled,
     #[error("the backup folder changed while it was being written")]
     Moved,
+    /// The unfinished folder is no longer the same plain folder at its path (N3-6).
+    #[error("the backup folder was moved away while it was being written")]
+    FolderMoved { to: Option<PathBuf> },
 }
 
 fn platform_stop(what: &str, e: &PlatformError) -> Stop {
@@ -459,6 +551,7 @@ impl Writer<'_, '_> {
         if names::too_long(&abs, rel) {
             return Ok(Err(SkipReason::PathTooLong));
         }
+        self.check_folder()?;
         let parent_rel = rel.parent().unwrap_or(Path::new(""));
         let Some(expected) = self.made.get(parent_rel) else {
             return Ok(Err(SkipReason::InsideSkippedFolder));
@@ -467,6 +560,17 @@ impl Writer<'_, '_> {
         match self.parts.identity.identity_no_follow(parent_abs) {
             Ok(id) if id == *expected => Ok(Ok(abs)),
             _ => Err(Stop::Moved),
+        }
+    }
+
+    /// N3-6: before anything is written, the unfinished folder must still be a plain
+    /// folder (not a link left in its place) with this run's identity, at its path.
+    fn check_folder(&self) -> Result<(), Stop> {
+        let expected = self.made.get(Path::new("")).copied();
+        match self.parts.links.inspect(&self.folder) {
+            Ok(Node::Directory { identity, .. }) if Some(identity) == expected => Ok(()),
+            Ok(Node::DirLink(l)) => Err(Stop::FolderMoved { to: l.target_path }),
+            _ => Err(Stop::FolderMoved { to: None }),
         }
     }
 
@@ -512,6 +616,7 @@ impl Writer<'_, '_> {
         };
         let fs = self.parts.fs;
         for _attempt in 0..2 {
+            self.check_folder()?;
             let before = match fs.file_info(src) {
                 Ok(i) => i,
                 Err(e) => {
@@ -535,6 +640,7 @@ impl Writer<'_, '_> {
                 && written == copied.digest;
             if stable {
                 if let Some(t) = before.modified {
+                    self.check_folder()?;
                     match self.parts.identity.identity_no_follow(&dst) {
                         Ok(id) if id == copied.identity => {}
                         _ => return Err(Stop::Moved),
@@ -664,6 +770,24 @@ pub fn run(
                 return o;
             }
         };
+    // The second defence against a destination inside the game (N3-5): look for the new
+    // folder from the game's side. Found: the empty folder this run just made is removed
+    // by its identity, and nothing is copied.
+    if let Some(name) = folder.file_name()
+        && made_inside_game(parts, req, name)
+    {
+        let mut o = BackupOutcome::new(End::Refused {
+            blockers: vec![Blocker::DestinationInsideGame],
+        });
+        if parts.fs.remove_own_empty_dir(&folder, root_id).is_err() {
+            o.end = End::Stopped {
+                what: "the backup folder turned out to be inside the game folder; it is empty"
+                    .into(),
+            };
+            o.folder = Some(folder);
+        }
+        return o;
+    }
     let mut w = Writer {
         parts,
         folder: folder.clone(),
@@ -686,6 +810,12 @@ pub fn run(
             w.outcome.links_recorded = plan.links.len() as u64;
         }
         Err(Stop::Cancelled) => w.outcome.end = End::Cancelled,
+        Err(Stop::FolderMoved { to }) => {
+            w.outcome.end = End::Stopped {
+                what: Stop::FolderMoved { to: None }.to_string(),
+            };
+            w.outcome.moved_to = to;
+        }
         Err(e) => {
             w.outcome.end = End::Stopped {
                 what: e.to_string(),
@@ -742,6 +872,7 @@ fn copy_all(
     // Folder times last, deepest first, each folder checked by identity.
     folders.sort_by_key(|(r, _)| std::cmp::Reverse(r.components().count()));
     for (r, t) in folders {
+        w.check_folder()?;
         let abs = w.folder.join(&r);
         let ok = matches!(
             (w.parts.identity.identity_no_follow(&abs), w.made.get(&r)),
@@ -780,6 +911,7 @@ fn finish(
             .write_new_file(&abs, &bytes)
             .map_err(|e| platform_stop("the manifest could not be written", &e))?;
     }
+    w.check_folder()?;
     names::finalise(
         w.parts,
         &plan.request.destination_parent,

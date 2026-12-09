@@ -272,6 +272,7 @@ fn main() -> ExitCode {
     println!("\n3. Rehearsal on the replica (game check: not running, except step i)");
     let mut summaries: Vec<String> = Vec::new();
     let mut surprises: Vec<String> = Vec::new();
+    let mut walk_reads = 0usize;
     for s in sources.iter().filter(|s| s.replica_ok) {
         if s.accounts < 2 {
             println!("  {}: skipped, fewer than two accounts", s.label);
@@ -301,9 +302,10 @@ fn main() -> ExitCode {
                 println!("        PROBLEM: {p}");
             }
         }
-        if run.steps.len() < 12 {
+        if run.steps.len() < steps::STEPS {
             failed = true;
         }
+        walk_reads += run.ancestor_reads;
         surprises.extend(run.surprises.iter().map(|x| format!("{}: {x}", run.label)));
         summaries.push(format!(
             "{}: {} of {} steps passed in {:.1} s{}",
@@ -311,14 +313,14 @@ fn main() -> ExitCode {
             passed,
             run.steps.len(),
             t.elapsed().as_secs_f64(),
-            if run.steps.len() < 12 {
+            if run.steps.len() < steps::STEPS {
                 " (stopped early)"
             } else {
                 ""
             }
         ));
     }
-    let outside_reads = replica.guarded.reads_outside();
+    let outside_reads = replica.guarded.reads_outside() - walk_reads;
 
     // -----------------------------------------------------------------------------------
     // 4. Source again.
@@ -345,7 +347,9 @@ fn main() -> ExitCode {
     }
     let refused = refusals.count();
     println!("  changing calls refused on the source platform: {refused}");
-    println!("  replica-platform reads refused outside the temp folder: {outside_reads}");
+    println!(
+        "  replica-platform reads refused outside the temp folder: {outside_reads} (plus {walk_reads} where the backup's ancestor walk met the fence and stopped)"
+    );
     if !source_unchanged || refused > 0 || outside_reads > 0 {
         failed = true;
     }

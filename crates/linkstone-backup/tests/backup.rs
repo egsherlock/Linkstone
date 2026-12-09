@@ -923,10 +923,10 @@ fn timing_a_120_mb_main() {
     assert_faithful(&fx.src_wtf(), &f.join("WTF"));
 }
 
-/// Planning and running read nothing above the test folder (the destination's and the
-/// game's ancestors included): containment is judged on final paths.
+/// Outside the test folder, planning and running read only the destination's own
+/// ancestors (the identity walk of N3-5, which stops at the first it cannot read).
 #[test]
-fn nothing_above_the_test_folder_is_read() {
+fn reads_outside_the_test_folder_are_only_the_destinations_ancestors() {
     use linkstone_core::platform::Identity;
     struct Seen {
         n: Native,
@@ -963,6 +963,205 @@ fn nothing_above_the_test_folder_is_read() {
     final_folder(&o);
     let root = fx.install.test_dir().path();
     for p in seen.paths.lock().unwrap().iter() {
-        assert!(p.starts_with(root), "read above the test folder: {p:?}");
+        assert!(
+            p.starts_with(root) || fx.dest.starts_with(p),
+            "read outside the test folder that is not an ancestor of the destination: {p:?}"
+        );
     }
+}
+
+/// `listing` with one folder's own modified time left out: making and removing an entry
+/// inside a folder moves that folder's time, which is not a change to anything in it.
+fn without_time_of(mut l: BTreeMap<PathBuf, Item>, folder: &Path) -> BTreeMap<PathBuf, Item> {
+    if let Some(Item::Dir { modified }) = l.get_mut(folder) {
+        *modified = None;
+    }
+    l
+}
+
+// ---------------------------------------------------------------------------------------
+// N3-5: every spelling of a destination inside the game is refused
+
+#[test]
+fn destination_spellings_inside_the_game_are_refused() {
+    let fx = Fx::simple();
+    let base = fx.request();
+    let refused = |dest: PathBuf| {
+        let mut r = base.clone();
+        r.destination_parent = dest.clone();
+        let b = blockers_for(&fx, r);
+        assert!(
+            b.contains(&Blocker::DestinationInsideGame),
+            "{dest:?}: {b:?}"
+        );
+    };
+    // A junction outside the game that leads to a folder inside it, at several depths.
+    let link = fx.install.test_dir().join("Shortcut");
+    junction(fx.install.guard(), &link, &fx.v.accounts_dir());
+    refused(link.join("123456789#1"));
+    refused(link.join("123456789#1").join("SavedVariables"));
+    // `\\?\` spelling and a different case.
+    let verbatim = linkstone_core::platform::windows::verbatim_path(&fx.v.accounts_dir()).unwrap();
+    refused(verbatim);
+    refused(PathBuf::from(
+        fx.v.accounts_dir().to_string_lossy().to_uppercase(),
+    ));
+    // An 8.3 short name, where the volume makes them.
+    match linkstone_testkit::raw::short_path(&fx.v.path().join("WTF")) {
+        Some(short) => refused(short),
+        None => println!("this volume makes no 8.3 names; that spelling is not tested"),
+    }
+}
+
+/// A share that hands out other identities, a remote volume and no final path: the plan
+/// cannot tell, so the run looks from the game's side once its folder exists, finds it,
+/// removes that empty folder by identity and copies nothing.
+#[test]
+fn a_remote_spelling_the_plan_cannot_see_through_is_caught_from_the_games_side() {
+    use linkstone_core::platform::{CloudProvider, Identity};
+    let fx = Fx::simple();
+    let share = fx.install.test_dir().join("Share");
+    junction(fx.install.guard(), &share, fx.install.root());
+    struct Remote {
+        n: Native,
+        share: PathBuf,
+    }
+    impl Remote {
+        fn made_up(&self, p: &Path) -> Option<FileIdentity> {
+            p.starts_with(&self.share).then_some(FileIdentity {
+                volume: 0xDEAD,
+                file: p.as_os_str().len() as u128,
+            })
+        }
+    }
+    impl Identity for Remote {
+        fn identity(&self, p: &Path) -> Result<FileIdentity, PlatformError> {
+            self.made_up(p).map_or_else(|| self.n.identity(p), Ok)
+        }
+        fn identity_no_follow(&self, p: &Path) -> Result<FileIdentity, PlatformError> {
+            self.made_up(p)
+                .map_or_else(|| self.n.identity_no_follow(p), Ok)
+        }
+        fn require_real_components(&self, p: &Path, from: &Path) -> Result<(), PlatformError> {
+            self.n.require_real_components(p, from)
+        }
+        fn final_path(&self, p: &Path) -> Result<PathBuf, PlatformError> {
+            if p.starts_with(&self.share) {
+                Err(PlatformError::new(
+                    "final_path",
+                    Some(p),
+                    PlatformErrorKind::Unsupported,
+                    None,
+                ))
+            } else {
+                self.n.final_path(p)
+            }
+        }
+    }
+    impl VolumeProbe for Remote {
+        fn volume(&self, p: &Path) -> Result<VolumeInfo, PlatformError> {
+            let mut v = self.n.volume(p)?;
+            v.is_remote = p.starts_with(&self.share);
+            Ok(v)
+        }
+        fn free_space(&self, p: &Path) -> Result<u64, PlatformError> {
+            self.n.free_space(p)
+        }
+        fn cloud_sync(&self, _p: &Path) -> Option<CloudProvider> {
+            None
+        }
+    }
+    let remote = Remote {
+        n: Native::default(),
+        share: share.clone(),
+    };
+    let env = Env::new();
+    let mut parts = env.parts();
+    parts.identity = &remote;
+    parts.volumes = &remote;
+    let mut req = fx.request();
+    req.destination_parent = share.join("_retail_").join("WTF").join("Account");
+    let p = plan(&parts, &req);
+    assert!(
+        p.can_run(),
+        "the plan was expected not to see it: {:?}",
+        p.blockers
+    );
+    let before = listing(fx.install.root());
+    let o = run(&parts, &p, &mut |_| {}, &|| false);
+    assert_eq!(
+        o.end,
+        End::Refused {
+            blockers: vec![Blocker::DestinationInsideGame]
+        }
+    );
+    assert!(o.folder.is_none());
+    assert_eq!(o.files_copied, 0);
+    // Through the share the empty folder was made, found and removed: only the Account
+    // folder's own time moved.
+    let account = Path::new("_retail_").join("WTF").join("Account");
+    assert_eq!(
+        without_time_of(listing(fx.install.root()), &account),
+        without_time_of(before, &account),
+        "the game folder changed"
+    );
+}
+
+// ---------------------------------------------------------------------------------------
+// N3-6: the unfinished folder moved during the run
+
+#[test]
+fn an_unfinished_folder_moved_into_the_game_mid_run_receives_nothing_more() {
+    let fx = Fx::simple();
+    let moved_to = fx.v.accounts_dir().join("moved here");
+    let spy = Spy::new(fx.install.root());
+    let copies = AtomicUsize::new(0);
+    let dest = fx.dest.clone();
+    let guard = fx.install.guard().clone();
+    let to = moved_to.clone();
+    let count_at_move = Arc::new(Mutex::new(0usize));
+    let at_move = count_at_move.clone();
+    *spy.after_copy.lock().unwrap() = Some(Box::new(move |_from: &Path| {
+        if copies.fetch_add(1, Ordering::SeqCst) + 1 != 3 {
+            return;
+        }
+        let n = Native::default();
+        let name = n
+            .read_dir(&dest)
+            .unwrap()
+            .into_iter()
+            .find(|e| e.name.to_string_lossy().ends_with("(unfinished)"))
+            .unwrap()
+            .name;
+        let old = dest.join(&name);
+        n.move_exclusive(&guard.check(&old), &guard.check(&to))
+            .unwrap();
+        junction(&guard, &old, &to);
+        *at_move.lock().unwrap() = listing(&to).len();
+    }));
+    let before_game: BTreeMap<PathBuf, Item> = listing(fx.install.root());
+    let o = run_with_spy(&fx, &spy);
+    assert!(matches!(o.end, End::Stopped { .. }), "{o:?}");
+    let reported = o.moved_to.clone().expect("where it went");
+    assert_eq!(
+        std::fs::canonicalize(&reported).unwrap(),
+        std::fs::canonicalize(&moved_to).unwrap()
+    );
+    assert_eq!(
+        listing(&moved_to).len(),
+        *count_at_move.lock().unwrap(),
+        "entries were written after the folder moved"
+    );
+    // Nothing else in the game changed: everything outside the moved folder is as it was.
+    let mut after = listing(fx.install.root());
+    let rel = moved_to
+        .strip_prefix(fx.install.root())
+        .unwrap()
+        .to_path_buf();
+    after.retain(|k, _| !k.starts_with(&rel));
+    let account = rel.parent().unwrap().to_path_buf();
+    assert_eq!(
+        without_time_of(after, &account),
+        without_time_of(before_game, &account)
+    );
 }

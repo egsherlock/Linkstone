@@ -16,7 +16,8 @@ use linkstone_engine::settings::{SETTINGS_FILE, group_count, group_digest};
 use linkstone_engine::{
     Action, Answers, Blocker, Change, EngineError, ExecOptions, ExecReport, GameCheck, Loss,
     NotUndoable, NullSink, OpKind, Plan, ProcessGameCheck, Request, RequestKind, SettingGroups,
-    SettingsGroup, VersionInput, Winner, current_main, exec, history, plan, recover,
+    SettingsGroup, VersionInput, Winner, before_linking, current_main, exec, history, plan,
+    recover,
 };
 use linkstone_scan::checks::{self, CheckOptions, Checks, FixedSession, Session};
 use linkstone_scan::detect::Version;
@@ -29,6 +30,9 @@ use crate::crash::{self, Outcome};
 use crate::replica::Replica;
 
 const SETTINGS: &str = "SavedVariables";
+
+/// Steps in a full run of one version.
+pub const STEPS: usize = 16;
 
 /// One step's result, without names.
 pub struct StepOutcome {
@@ -87,6 +91,10 @@ pub struct VersionRun<'a> {
     labels: BTreeMap<AccountId, String>,
     pub surprises: Vec<String>,
     pub accounts: usize,
+    /// The version folder as step a found it, for "byte for byte as before".
+    start: Snapshot,
+    /// Reads the fence refused at the top of the backup's ancestor walk (step 0).
+    pub ancestor_reads: usize,
     /// The settings switches, as the app keeps them: on from step e2, sent with every
     /// link, fix and update afterwards.
     settings: SettingGroups,
@@ -125,6 +133,8 @@ impl<'a> VersionRun<'a> {
             label,
             prefs: Preferences::default(),
             base: Snapshot::default(),
+            start: Snapshot::default(),
+            ancestor_reads: 0,
             main_content: None,
             steps: Vec::new(),
             ops: Vec::new(),
@@ -429,11 +439,13 @@ impl<'a> VersionRun<'a> {
 
     /// Every step in order. Returns early only when the version cannot be read at all.
     pub fn run_all(&mut self) {
+        self.step_backup();
         if !self.step_a() {
             return;
         }
         self.step_b();
         self.step_c();
+        self.step_before_linking();
         self.step_d();
         self.step_e();
         self.step_e_settings();
@@ -443,7 +455,289 @@ impl<'a> VersionRun<'a> {
         self.step_i();
         self.step_j();
         self.step_j_link_again();
+        self.step_unlink_one();
         self.step_k();
+    }
+
+    /// "Put back what it had before linking" for one account Linkstone itself linked:
+    /// the engine's `before_linking` names the operation, a bring back for that account
+    /// alone runs, and its addon settings must be byte for byte what step a saw. Then it
+    /// is linked again so the later steps start from a linked version.
+    fn step_before_linking(&mut self) {
+        let t = Instant::now();
+        let mut out = StepOutcome::new("c2. put back what one account had before linking");
+        let Some((v, st, _)) = self.evaluate() else {
+            return;
+        };
+        let input = self.input(&v, &st, None);
+        let list = match before_linking(&self.platform, &input) {
+            Ok(l) => l,
+            Err(e) => {
+                out.fail(format!("before_linking refused: {}", engine_error_text(&e)));
+                self.finish(out, t);
+                return;
+            }
+        };
+        let Some(entry) = list.first().cloned() else {
+            out.fact(
+                "no account had its own addon settings set aside by Linkstone (every link was adopted); nothing to put back",
+            );
+            self.finish(out, t);
+            return;
+        };
+        out.fact(format!(
+            "{} of {} accounts have what they had before linking kept; putting back {}",
+            list.len(),
+            input.accounts.len().saturating_sub(1),
+            self.label(&entry.account)
+        ));
+        let Some(acc) = v.account(&entry.account.0) else {
+            out.fail("the account is no longer found");
+            self.finish(out, t);
+            return;
+        };
+        let p_rel = settings_rel(&acc.folder_name);
+        let had = self.start.subtree(&p_rel);
+        let req = Request::new(RequestKind::BringBack { from: entry.op })
+            .with_accounts([entry.account.clone()]);
+        if let Some(p) = self.plan_of(&mut out, &v, &input, &req) {
+            let others = p
+                .accounts
+                .iter()
+                .filter(|a| a.account != entry.account && a.change == Change::BringBack)
+                .count();
+            if others > 0 {
+                out.fail(format!("the plan brings back {others} other accounts too"));
+            }
+            self.run(&mut out, &v, &input, &p);
+        }
+        if let Some((v, st, _)) = self.after(&mut out) {
+            let now = self.snap().subtree(&p_rel);
+            match self.platform.links.inspect(&acc.path.join(SETTINGS)) {
+                Ok(Node::Directory { .. }) if now.entries == had.entries => out.fact(format!(
+                    "its addon settings are byte for byte what it had before linking ({} entries)",
+                    had.entries.len()
+                )),
+                Ok(Node::Directory { .. }) => out.fail(format!(
+                    "its addon settings differ from before linking: {} entries",
+                    had.diff(&now).len()
+                )),
+                _ => out.fail("its addon settings folder is not a real folder"),
+            }
+            for r in st
+                .rows
+                .iter()
+                .filter(|r| !r.is_main && r.account != entry.account)
+            {
+                if r.status != Status::Linked {
+                    out.fail(format!(
+                        "{} is {:?}, expected linked",
+                        self.label(&r.account),
+                        r.status
+                    ));
+                }
+            }
+            // Linked again, so the later steps start from a fully linked version.
+            let input = self.input(&v, &st, None);
+            let req = Request::new(RequestKind::Link)
+                .with_settings(self.settings)
+                .with_accounts([entry.account.clone()]);
+            if let Some(p) = self.plan_of(&mut out, &v, &input, &req) {
+                self.run(&mut out, &v, &input, &p);
+            }
+            if let Some((_, st, _)) = self.after(&mut out) {
+                self.expect_all_linked(&mut out, &st);
+            }
+        }
+        self.finish(out, t);
+    }
+
+    /// Unlink one account only: History's newest entry names that account alone, and the
+    /// others stay linked.
+    fn step_unlink_one(&mut self) {
+        let t = Instant::now();
+        let mut out = StepOutcome::new("l. unlink one account only");
+        let Some((v, st, _)) = self.evaluate() else {
+            return;
+        };
+        let input = self.input(&v, &st, None);
+        let Some(one) = self.others(&input).last().cloned() else {
+            out.fail("no account to unlink");
+            self.finish(out, t);
+            return;
+        };
+        out.fact(format!("unlinking {}", self.label(&one)));
+        let req = Request::new(RequestKind::UnlinkAll).with_accounts([one.clone()]);
+        let op = self
+            .plan_of(&mut out, &v, &input, &req)
+            .and_then(|p| {
+                out.fact(format!(
+                    "plan: {}",
+                    counts(p.accounts.iter().map(|a| &a.change))
+                ));
+                self.run(&mut out, &v, &input, &p)
+            })
+            .map(|r| r.op);
+        if let Some((v, st, _)) = self.after(&mut out) {
+            for r in st.rows.iter().filter(|r| !r.is_main) {
+                let linked = r.status == Status::Linked;
+                if r.account == one && linked {
+                    out.fail("the unlinked account still shows linked");
+                }
+                if r.account != one && !linked {
+                    out.fail(format!(
+                        "{} is {:?}, expected linked",
+                        self.label(&r.account),
+                        r.status
+                    ));
+                }
+            }
+            if let Some(a) = v.account(&one.0)
+                && !matches!(
+                    self.platform.links.inspect(&a.path.join(SETTINGS)),
+                    Ok(Node::Directory { .. })
+                )
+            {
+                out.fail("the unlinked account has no real folder");
+            }
+            let input = self.input(&v, &st, None);
+            match history(&self.platform, &input) {
+                Ok(h) => match h.entries.first() {
+                    Some(e) if Some(e.op) == op && e.accounts == vec![one.clone()] => {
+                        out.fact("History's newest entry names that account alone")
+                    }
+                    Some(e) => out.fail(format!(
+                        "History's newest entry ({:?}) names {} accounts",
+                        e.kind,
+                        e.accounts.len()
+                    )),
+                    None => out.fail("History is empty"),
+                },
+                Err(e) => out.fail(format!("history refused: {}", engine_error_text(&e))),
+            }
+        }
+        self.finish(out, t);
+    }
+
+    /// "Back up everything now" on the replica, through the replica's guarded platform,
+    /// into a folder beside it in the same temp folder; the backup is then compared with
+    /// a fresh listing of the replica's `WTF`, entry by entry.
+    fn step_backup(&mut self) {
+        use crate::source::{self, Kind};
+        let t = Instant::now();
+        let mut out = StepOutcome::new("0. back up everything, verify against the source listing");
+        struct GuardedTimes<'g>(&'g crate::replica::GuardedPlatform);
+        impl linkstone_backup::SetTimes for GuardedTimes<'_> {
+            fn set_modified(
+                &self,
+                p: &Path,
+                t: Timestamp,
+            ) -> Result<(), linkstone_core::platform::PlatformError> {
+                self.0.write_check(p);
+                linkstone_backup::NativeTimes.set_modified(p, t)
+            }
+        }
+        let version = self.path();
+        let reader = source::ReadOnlySource::new();
+        let before = source::list_tree(&reader, &version.join("WTF"));
+        let dest = self.replica.dir.join("Backups");
+        if !matches!(
+            self.platform.links.inspect(&dest),
+            Ok(Node::Directory { .. })
+        ) && let Err(e) = self.platform.fs.create_dir(&dest)
+        {
+            out.fail(format!("the backup folder could not be made: {:?}", e.kind));
+            self.finish(out, t);
+            return;
+        }
+        let times = GuardedTimes(&self.replica.guarded);
+        let parts = linkstone_backup::Parts::new(&self.platform, &times);
+        let req = linkstone_backup::Request {
+            version_folder: version.clone(),
+            destination_parent: dest,
+            label: self.label.clone(),
+            game_running: false,
+            account_labels: Vec::new(),
+        };
+        let refused_before = self.replica.guarded.reads_outside();
+        let p = linkstone_backup::plan(&parts, &req);
+        out.fact(format!(
+            "plan: {} folders, {} files ({:.1} MB), {} links, {} skipped, blockers {:?}",
+            p.folders,
+            p.files,
+            p.bytes as f64 / 1_048_576.0,
+            p.links.len(),
+            p.skipped.len(),
+            p.blockers
+        ));
+        let o = linkstone_backup::run(&parts, &p, &mut |_| {}, &|| false);
+        // The backup's identity walk goes up the destination's own ancestors until one
+        // cannot be read (N3-5); here the test fence refuses the first one above the temp
+        // folder. Those refused reads are the walk's end, not a stray read: counted apart.
+        self.ancestor_reads = self.replica.guarded.reads_outside() - refused_before;
+        out.fact(format!(
+            "the backup's ancestor walk stopped at the temp folder's edge ({} refused reads)",
+            self.ancestor_reads
+        ));
+        out.fact(format!(
+            "outcome {:?}: {} files ({:.1} MB) copied and verified, {} links recorded, {} files not copied",
+            o.end,
+            o.files_copied,
+            o.bytes_copied as f64 / 1_048_576.0,
+            o.links_recorded,
+            o.files_not_copied
+        ));
+        if !o.complete() || o.files_not_copied > 0 {
+            out.fail("the backup did not complete in full");
+        }
+        if let Some(folder) = o.folder.as_ref().filter(|_| o.complete()) {
+            let copy = source::list_tree(&reader, &folder.join("WTF"));
+            let linked: BTreeSet<PathBuf> = p.links.iter().map(|l| l.path.to_path_buf()).collect();
+            let mut problems: BTreeMap<&str, usize> = BTreeMap::new();
+            for (rel, e) in &before.entries {
+                let got = copy.entries.get(rel);
+                let problem = match (&e.kind, got) {
+                    (Kind::Link { .. }, None) if linked.contains(rel) => None,
+                    (Kind::Link { .. }, None) => Some("link not in the manifest"),
+                    (Kind::Link { .. }, Some(_)) => Some("link copied"),
+                    (Kind::Other { .. }, _) => None,
+                    (_, None) => Some("missing from the backup"),
+                    (k, Some(c)) if c.kind != *k => Some("size, content or kind differs"),
+                    (_, Some(c)) if c.modified != e.modified => Some("modified time differs"),
+                    _ => None,
+                };
+                if let Some(p) = problem {
+                    *problems.entry(p).or_default() += 1;
+                }
+            }
+            let extra = copy
+                .entries
+                .keys()
+                .filter(|k| !before.entries.contains_key(*k))
+                .count();
+            if extra > 0 {
+                *problems.entry("extra entry in the backup").or_default() += extra;
+            }
+            if problems.is_empty() {
+                out.fact(format!(
+                    "the backup matches the source listing: {} entries compared",
+                    before.entries.len()
+                ));
+            } else {
+                for (p, n) in problems {
+                    out.fail(format!("{p} ({n})"));
+                }
+            }
+        }
+        let after = source::list_tree(&reader, &version.join("WTF"));
+        let diffs = source::compare(&before, &after);
+        if !diffs.is_empty() {
+            out.fail(format!(
+                "the backup changed its source: {}",
+                source::summarise(&diffs)
+            ));
+        }
+        self.finish(out, t);
     }
 
     fn step_a(&mut self) -> bool {
@@ -502,6 +796,7 @@ impl<'a> VersionRun<'a> {
             out.fail(format!("look-only at the start: {:?}", st.card));
         }
         self.base = self.snap();
+        self.start = self.base.clone();
         if let Some(f) = main
             .as_ref()
             .and_then(|m| v.account(&m.0))
