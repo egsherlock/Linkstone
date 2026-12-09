@@ -2,10 +2,12 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } fro
 import { MotionConfig } from 'motion/react';
 import { FolderSearch, RefreshCw } from 'lucide-react';
 import type { Backend } from './api/backend';
-import type { AccountView, AppInfo, RecoveryReport, ScanResult, Settings, VersionDetail } from './api/types';
-import { AppContext, useApp, type AppCtx } from './state/app';
+import type { AccountView, AppInfo, RecoveryReport, ScanResult, Settings, UiError, VersionDetail } from './api/types';
+import { AppContext, BackendContext, useApp, type AppCtx } from './state/app';
+import { ActionNotice, ReadFailed } from './components/Failure';
+import { toUiError } from './logic/failure';
 import { Footer, FocusedLayout, ScreenTitle, VersionEyebrow } from './components/Layout';
-import { BigMark } from './components/AppMark';
+import { BigMark, Wordmark } from './components/AppMark';
 import { Button } from './components/Button';
 import { InlineNote } from './components/Notice';
 import { Spinner } from './components/Spinner';
@@ -33,7 +35,18 @@ type View =
   | { name: 'notFound' }
   | { name: 'onlyOne'; versionId: string }
   | { name: 'tidyWait'; versionId: string }
-  | { name: 'firstRun'; versionId: string; step?: FirstRunStep; scope?: string[]; takeOver?: string[]; back?: View }
+  | { name: 'readFailed'; error: UiError }
+  | {
+      name: 'firstRun';
+      versionId: string;
+      step?: FirstRunStep;
+      scope?: string[];
+      takeOver?: string[];
+      back?: View;
+      /** Coming back from a run the look-only build could not do: the pick is kept and a quiet note shows. */
+      main?: string;
+      previewOnly?: boolean;
+    }
   | { name: 'working'; job: Job; back: View }
   | { name: 'changeMain'; versionId: string; preselect?: string; step?: 'pick' | 'confirm' }
   | { name: 'shell'; versionId: string; section: Section; openAccount?: string; autoConfirm?: boolean; autoOpen?: 'unlinkAll' | 'safe' }
@@ -225,12 +238,9 @@ export function App({ backend, now = () => new Date() }: { backend: Backend; now
     return true;
   };
 
-  // Start: app info, recovery before anything else, settings, then the scan.
-  useEffect(() => {
-    if (booted.current) return;
-    booted.current = true;
-    if (devParams().screen === 'icons') return;
-    void (async () => {
+  /** Start, or start again after a read was rejected. */
+  const boot = async () => {
+    try {
       const i = await backend.appInfo();
       setTextPlatform(i.platform);
       setInfo(i);
@@ -250,7 +260,17 @@ export function App({ backend, now = () => new Date() }: { backend: Backend; now
       if (r) b.unshift(r);
       setBanners(b);
       if (!(await applyDevJump(s, st))) route(s);
-    })();
+    } catch (e) {
+      setView({ name: 'readFailed', error: toUiError(e) });
+    }
+  };
+
+  // Start: app info, recovery before anything else, settings, then the scan.
+  useEffect(() => {
+    if (booted.current) return;
+    booted.current = true;
+    if (devParams().screen === 'icons') return;
+    void Promise.resolve().then(boot);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -260,9 +280,12 @@ export function App({ backend, now = () => new Date() }: { backend: Backend; now
       if (Date.now() - lastFocusCheck.current < 2000) return;
       if (view.name !== 'shell' && view.name !== 'onlyOne') return;
       lastFocusCheck.current = Date.now();
-      void refreshScan().then((s) => {
-        if (view.name === 'onlyOne' && s.versions.some((v) => v.playedAccountCount >= 2)) route(s);
-      });
+      void refreshScan()
+        .then((s) => {
+          if (view.name === 'onlyOne' && s.versions.some((v) => v.playedAccountCount >= 2)) route(s);
+        })
+        // A quiet background check: a failure here leaves the screen as it was.
+        .catch(() => undefined);
     };
     window.addEventListener('focus', onFocus);
     return () => window.removeEventListener('focus', onFocus);
@@ -272,7 +295,8 @@ export function App({ backend, now = () => new Date() }: { backend: Backend; now
   useEffect(() => {
     if (view.name !== 'tidyWait') return;
     const id = window.setInterval(async () => {
-      const report = await backend.recoverPending();
+      const report = await backend.recoverPending().catch(() => null);
+      if (!report) return;
       if (report.waitingForGame.length) return;
       window.clearInterval(id);
       const r = await recoveryBanner(report);
@@ -287,10 +311,27 @@ export function App({ backend, now = () => new Date() }: { backend: Backend; now
     [backend, info, settings, setSettings, scan, refreshScan, now],
   );
 
-  return <MotionConfig reducedMotion="user">{renderTop()}</MotionConfig>;
+  return (
+    <BackendContext.Provider value={backend}>
+      <MotionConfig reducedMotion="user">{renderTop()}</MotionConfig>
+    </BackendContext.Provider>
+  );
 
   function renderTop() {
     if (view.name === 'runFromZip') return <RunFromZip />;
+    if (view.name === 'readFailed')
+      return (
+        <FocusedLayout center>
+          <ReadFailed
+            what={t.readWhat.scan}
+            error={view.error}
+            onRetry={async () => {
+              setView({ name: 'loading' });
+              await boot();
+            }}
+          />
+        </FocusedLayout>
+      );
     if (view.name === 'icons' && IconGallery)
       return (
         <Suspense fallback={null}>
@@ -317,12 +358,14 @@ export function App({ backend, now = () => new Date() }: { backend: Backend; now
         const recovered = banners.find((b) => b.id === 'recovered');
         return (
           <FirstRun
-            key={`${view.versionId}-${view.scope?.join() ?? ''}`}
+            key={`${view.versionId}-${view.scope?.join() ?? ''}-${view.previewOnly ? 'p' : ''}`}
             versionId={view.versionId}
             initialStep={view.step}
             scope={view.scope}
             takeOver={view.takeOver}
             notice={recovered && !back ? { text: recovered.text, onDismiss: () => setBanners((b) => b.filter((x) => x.id !== 'recovered')) } : null}
+            initialMain={view.main}
+            previewOnly={view.previewOnly}
             onStart={(job) => start(job, view)}
             onLater={async () => goHome(await refreshScan(), view.versionId)}
             onCancel={back ? () => setView(back) : undefined}
@@ -337,6 +380,18 @@ export function App({ backend, now = () => new Date() }: { backend: Backend; now
             onUndo={(job) => start(job, { name: 'shell', versionId: job.versionId, section: 'version' })}
             onNext={(versionId) => setView({ name: 'firstRun', versionId })}
             onCancelled={() => setView(view.back)}
+            onPreviewOnly={() => {
+              // The look-only build cannot change anything: back to where the button was, with a quiet note.
+              const back = view.back;
+              if (back.name === 'firstRun') {
+                const job = view.job;
+                setView({ ...back, step: 'review', main: job.kind !== 'undo' ? (job.req.main ?? undefined) : undefined, previewOnly: true });
+              } else {
+                setBanners((b) => [...b.filter((x) => x.id !== 'preview'), { id: 'preview', tone: 'info', text: t.previewOnly, dismissible: true }]);
+                setView(back);
+              }
+            }}
+            onHistory={() => setView({ name: 'shell', versionId: view.job.versionId, section: 'history' })}
             onDone={async () => {
               const r = await refreshScan();
               goHome(r, view.job.versionId);
@@ -355,6 +410,7 @@ export function App({ backend, now = () => new Date() }: { backend: Backend; now
             onHistory={() => setView({ name: 'shell', versionId: view.versionId, section: 'history' })}
             onFixFirst={async () => {
               const req = { versionId: view.versionId, kind: 'repair' as const, include: [], link: ctx!.settings.link };
+              // A rejection here is shown by Change main itself.
               start({ versionId: view.versionId, kind: 'repair', plan: await backend.buildPlan(req), req }, view);
             }}
           />
@@ -406,7 +462,7 @@ function Starting() {
   return (
     <div className="flex h-full flex-col items-center justify-center gap-5 bg-canvas pb-10">
       <BigMark />
-      <span className="font-display text-[22px] font-semibold tracking-[0.1em] text-ink">{t.appName}</span>
+      <Wordmark className="text-[22px] tracking-[0.1em]" />
       <p role="status" className={`flex h-6 items-center gap-2.5 text-[14px] text-ink-2 transition-opacity duration-200 ${slow ? 'opacity-100' : 'opacity-0'}`}>
         <Spinner size={16} className="text-ink-2" />
         {t.lookingForWow}
@@ -450,6 +506,7 @@ function NotFound({ onFound }: { onFound: (s: ScanResult) => void }) {
   const { backend, refreshScan } = useApp();
   const [busy, setBusy] = useState<'find' | 'look' | null>(null);
   const [notWow, setNotWow] = useState(false);
+  const [error, setError] = useState<UiError | null>(null);
   return (
     <FocusedLayout
       center
@@ -461,9 +518,15 @@ function NotFound({ onFound }: { onFound: (s: ScanResult) => void }) {
               icon={<RefreshCw size={16} />}
               onClick={async () => {
                 setBusy('look');
-                const r = await refreshScan();
-                setBusy(null);
-                if (!r.notFound) onFound(r);
+                setError(null);
+                try {
+                  const r = await refreshScan();
+                  if (!r.notFound) onFound(r);
+                } catch (e) {
+                  setError(toUiError(e));
+                } finally {
+                  setBusy(null);
+                }
               }}
             >
               {t.lookAgain}
@@ -477,10 +540,16 @@ function NotFound({ onFound }: { onFound: (s: ScanResult) => void }) {
               icon={<FolderSearch size={16} />}
               onClick={async () => {
                 setBusy('find');
-                const r = await backend.pickFolder();
-                setBusy(null);
-                if (r.result === 'notWow') setNotWow(true);
-                if (r.result === 'root') onFound(await refreshScan());
+                setError(null);
+                try {
+                  const r = await backend.pickFolder();
+                  if (r.result === 'notWow') setNotWow(true);
+                  if (r.result === 'root') onFound(await refreshScan());
+                } catch (e) {
+                  setError(toUiError(e));
+                } finally {
+                  setBusy(null);
+                }
               }}
             >
               {t.findItMyself}
@@ -498,6 +567,7 @@ function NotFound({ onFound }: { onFound: (s: ScanResult) => void }) {
             {t.notWowFolder}
           </InlineNote>
         )}
+        {error && <ActionNotice plain className="mt-5 text-left" error={error} onDismiss={() => setError(null)} />}
       </div>
     </FocusedLayout>
   );
@@ -508,8 +578,9 @@ function OnlyOne({ versionId, onFound }: { versionId: string; onFound: (s: ScanR
   const { backend, refreshScan, now } = useApp();
   const [detail, setDetail] = useState<VersionDetail | null>(null);
   const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<UiError | null>(null);
   useEffect(() => {
-    void backend.versionDetail({ versionId }).then(setDetail);
+    backend.versionDetail({ versionId }).then(setDetail, (e) => setError(toUiError(e)));
   }, [backend, versionId]);
   const one = detail?.accounts[0];
   return (
@@ -525,9 +596,15 @@ function OnlyOne({ versionId, onFound }: { versionId: string; onFound: (s: ScanR
               icon={<RefreshCw size={16} />}
               onClick={async () => {
                 setBusy(true);
-                const r = await refreshScan();
-                setBusy(false);
-                if (r.versions.some((v) => v.playedAccountCount >= 2)) onFound(r);
+                setError(null);
+                try {
+                  const r = await refreshScan();
+                  if (r.versions.some((v) => v.playedAccountCount >= 2)) onFound(r);
+                } catch (e) {
+                  setError(toUiError(e));
+                } finally {
+                  setBusy(false);
+                }
               }}
             >
               {t.lookAgain}
@@ -541,6 +618,7 @@ function OnlyOne({ versionId, onFound }: { versionId: string; onFound: (s: ScanR
           <VersionEyebrow code={detail.version.code} label={labelOf(detail.version)} />
           <ScreenTitle>{t.onlyOneTitle}</ScreenTitle>
           <p className="mt-3 text-[15px] leading-relaxed text-ink-2">{t.onlyOneBody}</p>
+          {error && <ActionNotice plain className="mt-5" error={error} onDismiss={() => setError(null)} />}
           {one && (
             <div className="mt-6 flex h-14 items-center rounded-[var(--radius-card)] border border-line bg-surface px-4">
               <AccountRowText account={one} name={displayNames(detail.accounts).get(one.id) ?? one.licenceName} now={now()} />

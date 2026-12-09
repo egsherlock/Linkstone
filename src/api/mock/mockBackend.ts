@@ -10,6 +10,7 @@ import type {
   ApplyResult,
   Blocker,
   Character,
+  ErrorCode,
   FinishNote,
   FirstRunState,
   HistoryEntry,
@@ -50,6 +51,23 @@ interface MockHistory extends HistoryEntry {
 }
 
 const clone = <T>(x: T): T => structuredClone(x);
+
+/** A command made to reject: `?fail=applyPlan:notAvailableYet,history:unknown:once` in the URL, or `opts.fail` in tests. */
+export interface MockFailure {
+  command: keyof Backend;
+  code: ErrorCode;
+  /** Only the first call fails; "Try again" then works. */
+  once?: boolean;
+}
+
+export function failuresFromUrl(search = typeof window === 'undefined' ? '' : window.location.search): MockFailure[] {
+  const raw = new URLSearchParams(search).get('fail');
+  if (!raw) return [];
+  return raw.split(',').map((part) => {
+    const [command, code = 'unknown', once] = part.split(':');
+    return { command: command as keyof Backend, code: code as ErrorCode, once: once === 'once' };
+  });
+}
 const placeKey = (c: Character) => (c.place ? JSON.stringify(c.place) : null);
 
 export class MockBackend implements Backend {
@@ -66,7 +84,7 @@ export class MockBackend implements Backend {
 
   readonly scenario: ScenarioName;
 
-  constructor(scenario: ScenarioName, opts: { speed?: number } = {}) {
+  constructor(scenario: ScenarioName, opts: { speed?: number; fail?: MockFailure[] } = {}) {
     this.scenario = scenario;
     this.w = scenarios[scenario]();
     this.speed = opts.speed ?? 1;
@@ -95,6 +113,20 @@ export class MockBackend implements Backend {
         snapshot: seed.kind === 'backup' ? null : this.guessSnapshot(v, seed.kind, seed.accountIds),
       });
     }
+    // Any command can be made to reject with a chosen code, to see and test the failure paths.
+    for (const f of [...(this.w.fail ?? []), ...(opts.fail ?? failuresFromUrl())]) this.failWith(f);
+  }
+
+  private failWith({ command, code, once }: MockFailure) {
+    const real = (this as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>)[command];
+    if (typeof real !== 'function') return;
+    let left = once ? 1 : Infinity;
+    (this as unknown as Record<string, unknown>)[command] = async (...args: unknown[]) => {
+      if (left <= 0) return real.apply(this, args);
+      left -= 1;
+      await this.delay(120);
+      throw { code, detail: `mock: ${command} rejected with ${code}` } satisfies UiError;
+    };
   }
 
   // ---- helpers
@@ -148,7 +180,7 @@ export class MockBackend implements Backend {
   private lastPlayedOf(a: MockAccount): LastPlayed {
     const pool = a.characters.filter((c) => c.listed).length ? a.characters.filter((c) => c.listed) : a.characters;
     const top = sortCharacters(pool)[0];
-    if (!top) return { kind: 'notOnThisPc' };
+    if (!top) return a.playedAt ? { kind: 'at', when: a.playedAt } : { kind: 'notOnThisPc' };
     return top.lastPlayed;
   }
 

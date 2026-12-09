@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react';
-import type { BackupState, HistoryEntry, UndoPreview, VersionDetail } from '../api/types';
+import type { BackupState, HistoryEntry, UiError, UndoPreview, VersionDetail } from '../api/types';
+import { ReadFailed } from '../components/Failure';
+import { toUiError } from '../logic/failure';
 import { useApp } from '../state/app';
 import { displayNames } from '../logic/accounts';
 import { dayAndTime } from '../logic/time';
@@ -24,19 +26,37 @@ export function UndoConfirmBody({
   const { backend, now } = useApp();
   const [preview, setPreview] = useState<UndoPreview | null>(null);
   const [detail, setDetail] = useState<VersionDetail | null>(null);
+  const [error, setError] = useState<UiError | null>(null);
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     let live = true;
-    void Promise.all([backend.previewUndo({ historyId }), backend.versionDetail({ versionId })]).then(([p, d]) => {
-      if (!live) return;
-      setPreview(p);
-      setDetail(d);
-    });
+    Promise.all([backend.previewUndo({ historyId }), backend.versionDetail({ versionId })]).then(
+      ([p, d]) => {
+        if (!live) return;
+        setPreview(p);
+        setDetail(d);
+      },
+      (e) => live && setError(toUiError(e)),
+    );
     return () => {
       live = false;
     };
-  }, [backend, historyId, versionId]);
+  }, [backend, historyId, versionId, attempt]);
 
+  if (error)
+    return (
+      <ReadFailed
+        quiet
+        className="mt-3"
+        what={t.readWhat.undo}
+        error={error}
+        onRetry={() => {
+          setError(null);
+          setAttempt((n) => n + 1);
+        }}
+      />
+    );
   if (!preview || !detail) return <div className="h-[96px]" />;
   const names = displayNames(detail.accounts);
   const nameOf = (id: string) => names.get(id) ?? id;

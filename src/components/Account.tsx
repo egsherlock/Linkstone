@@ -1,8 +1,8 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import type { AccountView } from '../api/types';
-import { accountIsOld, cardLines, fitRowLine, rowLineInput, titleParts, type RowLineInput } from '../logic/accounts';
+import { accountIsOld, cardLines, fitRowLine, isEmptyAccount, rowLineInput, titleParts, type RowLineInput } from '../logic/accounts';
 import { playedWords } from '../logic/time';
-import { joinList, plural, t } from '../text/en';
+import { joinList, t } from '../text/en';
 
 let canvas: HTMLCanvasElement | null = null;
 function measurer(font: string): ((s: string) => number) | null {
@@ -59,7 +59,14 @@ export function AccountTitle({ account, name, old, className = '' }: { account: 
   );
 }
 
-/** Row size (FLOW 4.7): two lines, title then characters · realm · played. */
+/** The words beside an empty account's title: when it was played, or that it never was here. */
+const emptyWords = (a: AccountView, now: Date) => (a.lastPlayed.kind === 'notOnThisPc' ? t.notPlayedHere() : `${t.noCharactersYet} · ${playedWords(a.lastPlayed, now)}`);
+
+/**
+ * Row size (FLOW 4.7): two lines, title then characters · realm · played. An
+ * account with nothing to show is a single line: its title, then "Not played
+ * on this PC" in muted text, so a list with several reads as quiet, not empty.
+ */
 export function AccountRowText({
   account,
   name,
@@ -72,6 +79,14 @@ export function AccountRowText({
   withPlayed?: boolean;
 }) {
   const old = accountIsOld(account, now);
+  if (isEmptyAccount(account)) {
+    return (
+      <span className="flex min-w-0 flex-1 items-baseline gap-2.5">
+        <AccountTitle account={account} name={name} old={old} className="text-[14px] leading-5 font-medium" />
+        <span className="truncate text-[13px] leading-5 text-ink-3">{emptyWords(account, now)}</span>
+      </span>
+    );
+  }
   return (
     <span className="flex min-w-0 flex-1 flex-col">
       <AccountTitle account={account} name={name} old={old} className="text-[14px] leading-5 font-medium" />
@@ -98,7 +113,7 @@ export function CharacterLine({ account, now, className = '' }: { account: Accou
     </span>
   );
   if (c.empty) return <p className={`${quiet} ${className}`}>{t.noCharactersYet}</p>;
-  if (c.lines.length === 0) return <p className={`${quiet} ${className}`}>{plural(account.characterCount, 'character', 'characters')}</p>;
+  if (c.lines.length === 0) return <p className={`${quiet} ${className}`}>{account.lastPlayed.kind === 'notOnThisPc' ? t.charactersCount(account.characterCount) : t.charactersNotHere(account.characterCount)}</p>;
   const many = c.lines.some((l) => l.place);
   if (!many) {
     const names = c.lines.map((l) => l.name);
@@ -171,7 +186,7 @@ export function AccountCard({
           <span className={`shrink-0 text-[13px] leading-[22px] whitespace-nowrap ${old ? 'text-ink-3' : 'text-ink-2'}`}>{playedWords(account.lastPlayed, now)}</span>
           {right && <span className="ml-auto flex shrink-0 items-center pl-3">{right}</span>}
         </div>
-        <CharacterLine account={account} now={now} className="text-[13px] leading-5" />
+        {!isEmptyAccount(account) && <CharacterLine account={account} now={now} className="text-[13px] leading-5" />}
         {under}
       </div>
     </div>

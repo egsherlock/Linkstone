@@ -1,4 +1,4 @@
-import { useId } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { motion, useReducedMotion } from 'motion/react';
 import markUrl from '../assets/linkstone-mark.svg';
 import { t } from '../text/en';
@@ -13,7 +13,37 @@ export function AppMark({ withName = true }: { withName?: boolean }) {
   return (
     <span className="inline-flex items-center gap-2">
       <img src={markUrl} width={24} height={24} alt="" aria-hidden="true" draggable={false} className="block select-none" />
-      {withName && <span className="font-display text-[15px] font-semibold tracking-[0.08em] text-ink">{t.appName}</span>}
+      {withName && <Wordmark className="text-[15px] tracking-[0.08em]" />}
+    </span>
+  );
+}
+
+const DISPLAY_FONT = '600 16px "Cinzel Variable"';
+const fontReady = () => typeof document === 'undefined' || !document.fonts || document.fonts.check(DISPLAY_FONT);
+// Ask for the display font as soon as this module loads, so it is usually in by the first paint.
+if (typeof document !== 'undefined' && document.fonts && !fontReady()) void document.fonts.load(DISPLAY_FONT).catch(() => undefined);
+
+/**
+ * "Linkstone" in the display font. Until the font is in, the word holds its
+ * place unseen rather than flashing in a stand-in font; it fades in when the
+ * font arrives, or after 400 ms whatever happens. Nothing else waits for it.
+ */
+export function Wordmark({ className = '' }: { className?: string }) {
+  const [ready, setReady] = useState(fontReady);
+  useEffect(() => {
+    if (ready) return;
+    let live = true;
+    const show = () => live && setReady(true);
+    const id = window.setTimeout(show, 400);
+    document.fonts.load(DISPLAY_FONT).then(show, show);
+    return () => {
+      live = false;
+      window.clearTimeout(id);
+    };
+  }, [ready]);
+  return (
+    <span className={`font-display font-semibold text-ink transition-opacity duration-150 ${ready ? 'opacity-100' : 'opacity-0'} ${className}`}>
+      {t.appName}
     </span>
   );
 }

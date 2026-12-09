@@ -67,6 +67,9 @@ const shots = [
   ['39-home-forever', 'scenario=linked&version=wowf', 1500],
   ['40-home-found-linked', 'scenario=foundLinked', 1500],
   ['41-home-not-linked-yet', 'scenario=testVersions&version=wowt', 1500],
+  ['42-home-real-machine', 'scenario=realMachine', 1500],
+  ['43-real-machine-classic-era', 'scenario=realMachine&version=wow_classic_era', 1500],
+  ['44-real-machine-pick', 'scenario=realMachine&screen=pick', 1500],
   // Details
   ['45-details-64', 'scenario=linked&screen=details&account=314159265%231', 1800],
   ['46-details-140', 'scenario=linked&screen=details&account=314159265%232', 1800],
@@ -109,6 +112,15 @@ const shots = [
   ['87-preferences', 'scenario=preferencesReadOnly', 1500],
   ['88-run-from-zip', 'scenario=runFromZip', 1200],
   ['89-icons', 'screen=icons', 1200],
+  // Rejected commands (MockBackend ?fail=command:code)
+  ['91-fail-read-scan', 'scenario=linked&fail=scan:unknown', 1500],
+  ['91-fail-read-version', 'scenario=linked&fail=versionDetail:unknown', 1500],
+  ['91-fail-read-history', 'scenario=linked&screen=history&fail=history:unknown', 1500],
+  ['91-fail-read-characters', 'scenario=linked&screen=details&account=314159265%232&fail=listCharacters:unknown', 1800],
+  ['91-fail-preview-review', 'scenario=firstRun&screen=working&fail=applyPlan:notAvailableYet', 2600],
+  ['91-fail-preview-home', 'scenario=patchUnlinked&screen=working&fail=applyPlan:notAvailableYet', 2000],
+  ['91-fail-stopped', 'scenario=patchUnlinked&screen=working&fail=applyPlan:unknown', 2000],
+  ['91-fail-settings', 'scenario=linked&screen=settings&fail=setSettings:unknown', 1500],
   ...[
     'safeMode', 'otherWindowsUser', 'movedByAnotherTool', 'restorePointsMoved', 'otherWindow', 'historyDamaged', 'newerHistory',
     'programFiles', 'mainKeptOutside', 'mainFolderMissing', 'twoMains', 'unsupportedDrive', 'cloudFolder', 'waitingToTidy',

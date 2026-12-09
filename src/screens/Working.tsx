@@ -16,6 +16,7 @@ import { initialProgress, nothingStarted, progressReducer } from '../logic/progr
 import { present, type Phase } from '../logic/presenter';
 import { displayNames } from '../logic/accounts';
 import { errorText, needsReport } from '../logic/errors';
+import { actionOutcome, errorReport, toUiError } from '../logic/failure';
 import { labelOf } from '../logic/versions';
 import { joinList, reasonText, t, thingName } from '../text/en';
 import { Modal } from '../components/Dialog';
@@ -65,7 +66,12 @@ export function Working({
   onUndo,
   onNext,
   onCancelled,
+  onPreviewOnly,
+  onHistory,
 }: {
+  /** The look-only build cannot run this: back to the button's screen, with a quiet note. */
+  onPreviewOnly: () => void;
+  onHistory: () => void;
   job: Job;
   onDone: () => void;
   onUndo: (job: Job) => void;
@@ -93,6 +99,7 @@ export function Working({
   const [confirmUndo, setConfirmUndo] = useState(false);
   const [resumed, setResumed] = useState<number | null>(null);
   const [offer, setOffer] = useState<'show' | 'on' | 'hidden'>(() => (job.kind === 'link' && !settings.updateNoticeOffered ? 'show' : 'hidden'));
+  const [offerError, setOfferError] = useState<UiError | null>(null);
   const started = useRef(false);
   const planIdRef = useRef(job.kind === 'undo' ? job.historyId : job.plan.planId);
   const rowRefs = useRef<Record<string, HTMLLIElement | null>>({});
@@ -109,13 +116,22 @@ export function Working({
     async (only?: string[]) => {
       setRefused(null);
       let res: ApplyResult;
-      if (job.kind === 'undo') {
-        res = await backend.undo({ historyId: job.historyId, acceptPartial: job.acceptPartial }, onProgress);
-      } else {
-        let plan = job.plan;
-        if (only) plan = await backend.buildPlan({ ...job.req, include: only });
-        planIdRef.current = plan.planId;
-        res = await backend.applyPlan({ planId: plan.planId }, onProgress);
+      try {
+        if (job.kind === 'undo') {
+          res = await backend.undo({ historyId: job.historyId, acceptPartial: job.acceptPartial }, onProgress);
+        } else {
+          let plan = job.plan;
+          if (only) plan = await backend.buildPlan({ ...job.req, include: only });
+          planIdRef.current = plan.planId;
+          res = await backend.applyPlan({ planId: plan.planId }, onProgress);
+        }
+      } catch (e) {
+        // The whole command was rejected (FLOW: refusals lead with "Nothing was changed.";
+        // a code the interface does not know promises nothing).
+        const error = toUiError(e);
+        if (actionOutcome(error) === 'preview') onPreviewOnly();
+        else setRefused(error);
+        return;
       }
       if (res.cancelled) {
         onCancelled();
@@ -128,15 +144,16 @@ export function Working({
       setResult(res);
       if (res.historyId) setHistoryId((h) => h ?? res.historyId);
       if (res.notes.length) setNotes((n) => [...n, ...res.notes]);
-      void backend.versionDetail({ versionId: job.versionId }).then(setAfter);
+      backend.versionDetail({ versionId: job.versionId }).then(setAfter, () => undefined);
     },
-    [backend, job, onProgress, onCancelled],
+    [backend, job, onProgress, onCancelled, onPreviewOnly],
   );
 
   useEffect(() => {
     if (started.current) return;
     started.current = true;
-    void backend.versionDetail({ versionId: job.versionId }).then(setDetail);
+    // Names for the rows; if this read fails the rows keep what they were given.
+    backend.versionDetail({ versionId: job.versionId }).then(setDetail, () => undefined);
     void run();
   }, [backend, job.versionId, run]);
 
@@ -272,14 +289,32 @@ export function Working({
 
   // ---- footer, by state (FLOW 5.4)
   let footer: ReactNode;
-  if (refused) {
+  const stopped = refused !== null && actionOutcome(refused) === 'stopped';
+  if (refused && stopped) {
+    footer = (
+      <Footer
+        onEscape={onDone}
+        left={
+          <Button variant="quiet" className="-ml-3" onClick={onDone}>
+            {t.done}
+          </Button>
+        }
+        companion={<CopyReportButton size="md" extra={errorReport(refused)} />}
+        main={
+          <Button variant="primary" main onClick={onHistory}>
+            {t.openHistory}
+          </Button>
+        }
+      />
+    );
+  } else if (refused) {
     footer = (
       <Footer
         onEscape={onDone}
         companion={<Button onClick={onDone}>{t.cancel}</Button>}
         main={
           needsReport(refused) ? (
-            <CopyReportButton variant="primary" size="md" main />
+            <CopyReportButton variant="primary" size="md" main extra={errorReport(refused)} />
           ) : (
             <Button variant="primary" main onClick={() => void run()}>
               {t.tryAgain}
@@ -347,16 +382,21 @@ export function Working({
       <div onWheel={() => (lastUserScroll.current = Date.now())}>
         <div className="h-9">{code && <VersionEyebrow code={code} label={version} />}</div>
 
-        {refused ? (
+        {refused && stopped ? (
+          <div className="rise-in">
+            <h1 className="text-[24px] leading-tight font-semibold tracking-[-0.012em] text-ink">{t.stoppedTitle}</h1>
+            <p className="mt-3 max-w-[60ch] text-[15px] leading-relaxed text-ink-2">{t.stoppedBody}</p>
+          </div>
+        ) : refused ? (
           <div className="rise-in">
             <h1 className="text-[24px] leading-tight font-semibold tracking-[-0.012em] text-ink">{t.nothingWasChanged}</h1>
             <p className="mt-3 max-w-[60ch] text-[15px] leading-relaxed text-ink-2">
-              {refused.code === 'ransomwareProtection' ? t.ransomware : errorText(refused, nameOf(ids[0] ?? ''), verb)}
+              {refused.code === 'ransomwareProtection' ? t.ransomware : errorText(refused, nameOf(ids[0] ?? ''), verb, version)}
             </p>
             {refused.code === 'ransomwareProtection' && (
               <>
                 <p className="mt-2 max-w-[60ch] text-[14px] leading-relaxed text-ink-2">{t.ransomwareHow}</p>
-                <Button className="mt-5" onClick={() => void backend.openSystemSettings({ page: 'ransomwareProtection' })}>
+                <Button className="mt-5" onClick={() => void backend.openSystemSettings({ page: 'ransomwareProtection' }).catch(() => undefined)}>
                   {t.openWindowsSecurity}
                 </Button>
               </>
@@ -501,15 +541,19 @@ export function Working({
                 <BellRing size={16} className="shrink-0 text-ink-3" aria-hidden="true" />
                 <p className="min-w-0 flex-1 text-[13px] leading-5 text-ink-2">
                   <span className="text-ink">{t.offerTitle}</span>
-                  <span className="block">{offer === 'on' ? t.offerOn : t.offerBody()}</span>
+                  <span className="block">{offerError ? (actionOutcome(offerError) === 'preview' ? t.previewOnly : t.notSaved) : offer === 'on' ? t.offerOn : t.offerBody()}</span>
                 </p>
                 {offer === 'show' && (
                   <Button
                     size="sm"
                     onClick={async () => {
-                      await backend.setUpdateNotice({ on: true });
-                      await setSettings({ ...settings, tellMeAfterUpdate: true, updateNoticeOffered: true });
-                      setOffer('on');
+                      try {
+                        await backend.setUpdateNotice({ on: true });
+                        await setSettings({ ...settings, tellMeAfterUpdate: true, updateNoticeOffered: true });
+                        setOffer('on');
+                      } catch (e) {
+                        setOfferError(toUiError(e));
+                      }
                     }}
                   >
                     {t.turnOn}

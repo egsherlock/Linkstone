@@ -105,7 +105,11 @@ export function rowLineInput(a: AccountView, now: Date, withPlayed = true): RowL
 export function fitRowLine(input: RowLineInput, fits: (text: string) => boolean): string {
   const tail = (withPlace: boolean) => [withPlace ? input.place : '', input.played ?? ''].filter(Boolean);
   if (input.count === 0) return [t.noCharactersYet, ...tail(true)].join(' · ');
-  if (input.names.length === 0) return [plural(input.count), ...tail(true)].join(' · ');
+  if (input.names.length === 0) {
+    // "none on this PC" only when the line does not already say it was never played here.
+    const count = input.played === t.notPlayedHere() ? t.charactersCount(input.count) : t.charactersNotHere(input.count);
+    return [count, ...tail(true)].join(' · ');
+  }
   let last = '';
   for (let k = input.names.length; k >= 1; k--) {
     last = [namesText(input.names.slice(0, k), input.count - k), ...tail(true)].join(' · ');
@@ -115,7 +119,6 @@ export function fitRowLine(input: RowLineInput, fits: (text: string) => boolean)
   return fits(bare) ? bare : last.length < bare.length ? last : bare;
 }
 
-const plural = (n: number) => (n === 1 ? '1 character' : `${n} characters`); // new wording, owner has not reviewed
 
 // ------------------------------------------------------------- card size
 
@@ -136,6 +139,9 @@ export function cardLines(a: AccountView, now: Date): CardLines {
     empty: a.characterCount === 0,
   };
 }
+
+/** Nothing to show yet: no characters on this PC. Such an account is one quiet line, not two. */
+export const isEmptyAccount = (a: Pick<AccountView, 'characterCount'>) => a.characterCount === 0;
 
 /** The whole account reads as old: newest play over a year ago (FLOW 4.5). */
 export function accountIsOld(a: Pick<AccountView, 'lastPlayed'>, now: Date): boolean {

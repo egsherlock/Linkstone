@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Archive, FolderOpen, HardDrive } from 'lucide-react';
-import type { HistoryEntry, HistoryResult, VersionDetail, VersionSummary } from '../api/types';
+import type { HistoryEntry, HistoryResult, UiError, VersionDetail, VersionSummary } from '../api/types';
+import { ActionNotice, ReadFailed } from '../components/Failure';
+import { toUiError } from '../logic/failure';
 import { useApp } from '../state/app';
 import { Button, TextButton } from '../components/Button';
 import { Modal } from '../components/Dialog';
@@ -31,6 +33,8 @@ export function HistoryPage({
   const [backingUp, setBackingUp] = useState(false);
   const [backedUp, setBackedUp] = useState<{ bytes: number; path?: string } | null>(null);
   const [fresh, setFresh] = useState<Set<string>>(new Set());
+  const [readError, setReadError] = useState<UiError | null>(null);
+  const [actionError, setActionError] = useState<UiError | null>(null);
 
   const load = useCallback(
     () =>
@@ -44,13 +48,34 @@ export function HistoryPage({
       }),
     [backend, versionId],
   );
+  const loadOrSay = useCallback(
+    () =>
+      load().then(
+        (r) => {
+          setReadError(null);
+          return r;
+        },
+        (e) => {
+          setReadError(toUiError(e));
+          return null;
+        },
+      ),
+    [load],
+  );
   useEffect(() => {
-    void load().then((r) => {
-      if (autoConfirm) setConfirming(r.entries.find((e) => e.undoable && e.backup.kind === 'ok') ?? null);
+    void loadOrSay().then((r) => {
+      if (r && autoConfirm) setConfirming(r.entries.find((e) => e.undoable && e.backup.kind === 'ok') ?? null);
     });
-  }, [load, autoConfirm]);
+  }, [loadOrSay, autoConfirm]);
   const names = useMemo(() => displayNames(detail?.accounts ?? []), [detail]);
 
+  if (readError && (!result || !detail))
+    return (
+      <div className="fade-in">
+        <h1 className="text-[24px] leading-tight font-semibold tracking-[-0.012em] text-ink">{t.history}</h1>
+        <ReadFailed className="mt-6" what={t.readWhat.history} error={readError} onRetry={loadOrSay} />
+      </div>
+    );
   if (!result || !detail) return <div className="h-[200px]" />;
   const nameOf = (id: string) => names.get(id) ?? id;
   const stored = result.entries.reduce((sum, e) => sum + (e.backup.kind === 'missing' ? 0 : e.restorePointBytes), 0);
@@ -71,16 +96,23 @@ export function HistoryPage({
           icon={<Archive size={16} />}
           onClick={async () => {
             setBackingUp(true);
-            const r = await backend.backupEverything({ versionId }, () => {});
-            setBackingUp(false);
-            setBackedUp(r);
-            await load();
+            setActionError(null);
+            try {
+              const r = await backend.backupEverything({ versionId }, () => {});
+              setBackedUp(r);
+              await loadOrSay();
+            } catch (e) {
+              setActionError(toUiError(e));
+            } finally {
+              setBackingUp(false);
+            }
           }}
         >
           {backingUp ? t.backingUp : t.backUpEverything}
         </Button>
       </div>
 
+      {actionError && <ActionNotice className="mt-4" error={actionError} version={label} onDismiss={() => setActionError(null)} />}
       {backedUp && (
         <p role="status" className="rise-in mt-3 text-right text-[13px] text-ink-2">
           {t.backedUpTo(formatBytes(backedUp.bytes), backedUp.path ?? '')}
@@ -93,7 +125,7 @@ export function HistoryPage({
         <ul className="mt-6 overflow-hidden rounded-[var(--radius-card)] border border-line">
           {result.entries.map((e, i) => (
             <li key={e.id} className={`bg-surface ${i > 0 ? 'border-t border-line' : ''} ${fresh.has(e.id) ? 'highlight' : ''}`}>
-              <HistoryLine entry={e} code={version} nameOf={nameOf} now={now()} onAsk={() => setConfirming(e)} onShow={() => void backend.openRestorePoint({ historyId: e.id })} />
+              <HistoryLine entry={e} code={version} nameOf={nameOf} now={now()} onAsk={() => setConfirming(e)} onShow={() => void backend.openRestorePoint({ historyId: e.id }).catch((err) => setActionError(toUiError(err)))} />
             </li>
           ))}
         </ul>
@@ -114,7 +146,7 @@ export function HistoryPage({
           </h2>
           <div className="flex items-center gap-4 rounded-[var(--radius-card)] border border-line bg-surface px-4 py-3 text-[13px] text-ink-2">
             <p className="min-w-0 flex-1">{t.olderBackups(result.olderBackups)}</p>
-            <Button size="sm" icon={<FolderOpen size={14} />} onClick={() => void backend.revealVersionFolder({ versionId })}>
+            <Button size="sm" icon={<FolderOpen size={14} />} onClick={() => void backend.revealVersionFolder({ versionId }).catch((err) => setActionError(toUiError(err)))}>
               {t.show}
             </Button>
           </div>

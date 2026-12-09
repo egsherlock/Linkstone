@@ -301,6 +301,25 @@ export const t = {
   busy: 'Linkstone is still finishing something. Try again in a moment.',
   unknownError: (name: string, verb = 'link') => `Couldn't ${verb} ${name}. It was put back as it was. Press Try again, or copy the report.`,
 
+  // A command that was rejected (new wording, owner has not reviewed).
+  readFailed: (what: string) => `Linkstone couldn't read ${what}`,
+  readFailedBody: 'Nothing was changed. Try again, or copy the report for whoever helps you.',
+  readWhat: {
+    scan: 'your World of Warcraft folders',
+    version: 'this version',
+    plan: 'what would change',
+    characters: 'the characters',
+    history: 'History',
+    undo: 'what this undo would bring back',
+  },
+  previewOnly: 'This preview can only look. Linking arrives in the next build.',
+  stoppedTitle: 'Linkstone stopped before finishing',
+  stoppedBody: 'Some changes may have been made. History shows what changed and can undo it. Copy the report for whoever helps you.',
+  openHistory: 'Open History',
+  gameRunningRefused: (version: string) => `World of Warcraft (${version}) is open. Close it, then press Try again.`,
+  otherWindowRefused: 'Linkstone is already working in another window. Finish there, then press Try again.',
+  notSaved: "Linkstone couldn't save that. Try again, or copy the report.",
+
   // ---------------------------------------------------------------- home
   history: 'History',
   settings: 'Settings',
@@ -508,6 +527,9 @@ export const t = {
   // ---------------------------------------------------------------- accounts
   andMore: (n: number) => `and ${n} more`,
   noCharactersYet: 'No characters yet',
+  charactersCount: (n: number) => plural(n, 'character', 'characters'), // new wording, owner has not reviewed
+  // The game's list counts them, but none has a folder on this PC, so no names can be shown.
+  charactersNotHere: (n: number) => `${plural(n, 'character', 'characters')}, none on this ${pc()}`, // new wording, owner has not reviewed
   notPlayedHere: () => `Not played on this ${pc()}`, // docs/CHARACTERS.md
   timeUnknown: 'Unknown', // docs/CHARACTERS.md
   played: (when: string) => `Played ${when}`,
@@ -607,6 +629,9 @@ export const t = {
 
   // ---------------------------------------------------------------- settings (FLOW 7.5)
   alsoUse: "Also use your main's",
+  alwaysLinked: "Linked accounts always use your main's addon settings, keybinds, macros and HUD layout.", // new wording, owner has not reviewed
+  groupHelp: 'Help', // new wording, owner has not reviewed
+  mainIs: (name: string) => `Main: ${name}`, // new wording, owner has not reviewed
   changeMain: 'Change main',
   changeMainHint: (main: string) => `Now: ${main}`, // CLARITY fix 17
   testRealmAddons: "Use Retail's addons on its test realm",

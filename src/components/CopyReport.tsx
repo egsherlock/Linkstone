@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Check, ClipboardCopy } from 'lucide-react';
-import { useApp } from '../state/app';
+import { useBackend } from '../state/app';
 import { t } from '../text/en';
 import { Button, type ButtonVariant } from './Button';
 
@@ -8,8 +8,19 @@ import { Button, type ButtonVariant } from './Button';
  * "Copy report": the label crossfades to "Copied" for 1.6 s, the button keeps
  * its width, and screen readers hear "Report copied" once (MOTION.md 4).
  */
-export function CopyReportButton({ variant = 'secondary', size = 'sm', main }: { variant?: ButtonVariant; size?: 'sm' | 'md'; main?: boolean }) {
-  const { backend } = useApp();
+export function CopyReportButton({
+  variant = 'secondary',
+  size = 'sm',
+  main,
+  extra,
+}: {
+  variant?: ButtonVariant;
+  size?: 'sm' | 'md';
+  main?: boolean;
+  /** A line added to the report: the error that was just shown. */
+  extra?: string;
+}) {
+  const backend = useBackend();
   const [state, setState] = useState<'idle' | 'copied' | 'failed'>('idle');
   const timer = useRef<number | undefined>(undefined);
   useEffect(() => () => window.clearTimeout(timer.current), []);
@@ -23,7 +34,8 @@ export function CopyReportButton({ variant = 'secondary', size = 'sm', main }: {
       onClick={async () => {
         let ok = true;
         try {
-          await navigator.clipboard.writeText(await backend.copyReport());
+          const report = await backend.copyReport().catch(() => '');
+          await navigator.clipboard.writeText([report, extra].filter(Boolean).join('\n\n'));
         } catch {
           ok = false;
         }

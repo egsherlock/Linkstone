@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { CircleAlert, Info } from 'lucide-react';
-import type { AccountPlan, AccountView, Blocker, LinkSet, MainProposal, Plan, VersionDetail } from '../api/types';
+import type { AccountPlan, AccountView, Blocker, LinkSet, MainProposal, Plan, UiError, VersionDetail } from '../api/types';
+import { ActionNotice, ReadFailed } from '../components/Failure';
+import { toUiError } from '../logic/failure';
 import { useApp } from '../state/app';
 import { Footer, FooterNote, FocusedLayout, ScreenTitle, StepFooter, VersionEyebrow } from '../components/Layout';
 import { Button, TextButton } from '../components/Button';
@@ -36,8 +38,14 @@ export function FirstRun({
   onStart,
   onLater,
   onCancel,
+  initialMain,
+  previewOnly,
 }: {
   versionId: string;
+  /** The main picked before a run the look-only build could not do. */
+  initialMain?: string;
+  /** Back from that run: say so quietly on the review. */
+  previewOnly?: boolean;
   initialStep?: FirstRunStep;
   /** Review only these accounts (and skip the pick step). */
   scope?: string[];
@@ -55,25 +63,54 @@ export function FirstRun({
   const [mainId, setMainId] = useState<string | null>(null);
   const [step, setStep] = useState<'pick' | 'review'>(initialStep === 'pick' && !scope ? 'pick' : 'review');
   const [dir, setDir] = useState(1);
+  const [readError, setReadError] = useState<UiError | null>(null);
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     let live = true;
-    void Promise.all([backend.versionDetail({ versionId }), backend.proposeMain({ versionId })]).then(([d, p]) => {
-      if (!live) return;
-      setDetail(d);
-      setProposal(p);
-      setMainId(d.main ?? p.accountId);
-    });
+    Promise.all([backend.versionDetail({ versionId }), backend.proposeMain({ versionId })]).then(
+      ([d, p]) => {
+        if (!live) return;
+        setDetail(d);
+        setProposal(p);
+        setMainId(initialMain && d.accounts.some((a) => a.id === initialMain) ? initialMain : (d.main ?? p.accountId));
+      },
+      (e) => live && setReadError(toUiError(e)),
+    );
     return () => {
       live = false;
     };
-  }, [backend, versionId]);
+  }, [backend, versionId, initialMain, attempt]);
 
   const go = (next: 'pick' | 'review') => {
     setDir(next === 'review' ? 1 : -1);
     setStep(next);
   };
 
+  if (readError)
+    return (
+      <FocusedLayout
+        footer={
+          <Footer
+            left={
+              <Button variant="quiet" className="-ml-3" onClick={onCancel ?? onLater}>
+                {onCancel ? t.cancel : t.doThisLater}
+              </Button>
+            }
+          />
+        }
+      >
+        <ReadFailed
+          className="mt-6"
+          what={t.readWhat.version}
+          error={readError}
+          onRetry={() => {
+            setReadError(null);
+            setAttempt((n) => n + 1);
+          }}
+        />
+      </FocusedLayout>
+    );
   if (!detail || !proposal || !mainId) return <FocusedLayout>{null}</FocusedLayout>;
 
   return (
@@ -87,7 +124,8 @@ export function FirstRun({
           notice={notice ?? null}
           onContinue={() => go('review')}
           onLater={async () => {
-            await backend.putOffFirstRun({ versionId });
+            // Putting it off is only a preference: if it cannot be saved, Home still opens.
+            await backend.putOffFirstRun({ versionId }).catch(() => undefined);
             onLater();
           }}
         />
@@ -101,6 +139,7 @@ export function FirstRun({
           onBack={scope ? (onCancel ?? onLater) : () => go('pick')}
           backLabel={scope ? t.cancel : t.back}
           onStart={onStart}
+          previewOnly={!!previewOnly}
         />
       )}
     </FocusedLayout>
@@ -291,7 +330,9 @@ function Review({
   onBack,
   backLabel,
   onStart,
+  previewOnly,
 }: {
+  previewOnly: boolean;
   detail: VersionDetail;
   mainId: string;
   scope?: string[];
@@ -313,6 +354,9 @@ function Review({
   const [blockers, setBlockers] = useState<Blocker[]>([]);
   const [busy, setBusy] = useState(false);
   const [showChange, setShowChange] = useState(openChange);
+  const [planError, setPlanError] = useState<UiError | null>(null);
+  const [planAttempt, setPlanAttempt] = useState(0);
+  const [actionError, setActionError] = useState<UiError | null>(previewOnly ? { code: 'notAvailableYet' } : null);
   const questionRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const names = useMemo(() => displayNames(detail.accounts), [detail.accounts]);
   const nameOf = (id: string) => names.get(id) ?? id;
@@ -324,31 +368,54 @@ function Review({
 
   useEffect(() => {
     let live = true;
-    void backend
+    backend
       .buildPlan({ versionId: detail.version.id, kind: 'link', include: others.map((a) => a.id), link: settings.link, main: mainId, takeOver })
       .then((p) => {
         if (!live) return;
+        setPlanError(null);
         setPlan(p);
         const first = Object.fromEntries(others.map((a) => [a.id, scope ? true : p.accounts.find((x) => x.accountId === a.id)?.leftOutReason === null]));
         setInclude(first);
         setStartedOn(new Set(others.filter((a) => first[a.id]).map((a) => a.id)));
         setBlockers(p.blockers);
-      });
+      })
+      .catch((e) => live && setPlanError(toUiError(e)));
     return () => {
       live = false;
     };
-  }, [backend, detail.version.id, others, settings.link, mainId, takeOver, scope]);
+  }, [backend, detail.version.id, others, settings.link, mainId, takeOver, scope, planAttempt]);
 
   // The game may be opened or closed while the review is shown.
   useEffect(() => {
     const id = window.setInterval(() => {
-      void backend.blockers({ versionId: detail.version.id }).then((b) =>
-        setBlockers((old) => [...old.filter((x) => x.kind !== 'gameRunning' && x.kind !== 'battleNetUpdating'), ...b]),
-      );
+      backend
+        .blockers({ versionId: detail.version.id })
+        .then((b) => setBlockers((old) => [...old.filter((x) => x.kind !== 'gameRunning' && x.kind !== 'battleNetUpdating'), ...b]))
+        // A background check: if it fails, the last answer stands.
+        .catch(() => undefined);
     }, 2000);
     return () => window.clearInterval(id);
   }, [backend, detail.version.id]);
 
+  if (planError && !plan)
+    return (
+      <>
+        <StepFooter>
+          <Footer onEscape={onBack} companion={<Button onClick={onBack}>{backLabel}</Button>} />
+        </StepFooter>
+        <VersionEyebrow code={detail.version.code} label={labelOf(detail.version)} />
+        <ScreenTitle>{t.reviewTitle}</ScreenTitle>
+        <ReadFailed
+          className="mt-6"
+          what={t.readWhat.plan}
+          error={planError}
+          onRetry={() => {
+            setPlanError(null);
+            setPlanAttempt((n) => n + 1);
+          }}
+        />
+      </>
+    );
   if (!plan) return null;
   const planOf = (id: string): AccountPlan | undefined => plan.accounts.find((a) => a.accountId === id);
   const on = others.filter((a) => include[a.id]);
@@ -374,6 +441,7 @@ function Review({
       return;
     }
     setBusy(true);
+    setActionError(null);
     const req = {
       versionId: detail.version.id,
       kind: 'link' as const,
@@ -385,7 +453,14 @@ function Review({
         .map(([k]) => k),
       takeOver,
     };
-    const final = await backend.buildPlan(req);
+    let final: Plan;
+    try {
+      final = await backend.buildPlan(req);
+    } catch (e) {
+      setBusy(false);
+      setActionError(toUiError(e));
+      return;
+    }
     // The run carries on from this list (MOTION.md 2): it starts where these rows are now.
     const top = listRef.current?.getBoundingClientRect().top;
     onStart({ versionId: detail.version.id, kind: 'link', plan: final, req, firstRun: !scope, continued: top === undefined ? undefined : { listTop: top, dropped: firstList.filter((a) => !include[a.id]).map((a) => a.id), detail } });
@@ -455,6 +530,9 @@ function Review({
         ) : null;
       })}
 
+      {actionError && (
+        <ActionNotice className="mt-4" error={actionError} version={version} onDismiss={() => setActionError(null)} />
+      )}
       {firstList.length > 0 && (
         <ul ref={listRef} className="mt-5 overflow-hidden rounded-[var(--radius-card)] border border-line bg-surface">
           {firstList.map((a, i) => (

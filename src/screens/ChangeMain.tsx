@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
-import type { AccountView, Plan, VersionDetail } from '../api/types';
+import type { AccountView, Plan, UiError, VersionDetail } from '../api/types';
+import { ActionNotice, ReadFailed } from '../components/Failure';
+import { toUiError } from '../logic/failure';
 import { useApp } from '../state/app';
 import { Footer, FooterNote, FocusedLayout, ScreenTitle, StepFooter, VersionEyebrow } from '../components/Layout';
 import { Button, TextButton } from '../components/Button';
@@ -30,7 +32,7 @@ export function ChangeMain({
   onCancel: () => void;
   onStart: (job: Job) => void;
   onHistory: () => void;
-  onFixFirst: (accountId: string) => void;
+  onFixFirst: (accountId: string) => Promise<void> | void;
 }) {
   const { backend, settings, now } = useApp();
   const [detail, setDetail] = useState<VersionDetail | null>(null);
@@ -39,21 +41,46 @@ export function ChangeMain({
   const [winner, setWinner] = useState<'current' | 'newMainsOwn'>('current');
   const [step, setStep] = useState<'pick' | 'confirm'>(preselect ? initialStep : 'pick');
   const [dir, setDir] = useState(1);
+  const [readError, setReadError] = useState<{ what: string; error: UiError } | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  const [actionError, setActionError] = useState<UiError | null>(null);
+  const fixFirst = (id: string) => {
+    setActionError(null);
+    void Promise.resolve(onFixFirst(id)).catch((e) => setActionError(toUiError(e)));
+  };
 
   useEffect(() => {
-    void backend.versionDetail({ versionId }).then(setDetail);
-  }, [backend, versionId]);
+    backend.versionDetail({ versionId }).then(setDetail, (e) => setReadError({ what: t.readWhat.version, error: toUiError(e) }));
+  }, [backend, versionId, attempt]);
 
   useEffect(() => {
     if (!pick) return;
     let live = true;
-    void backend.buildPlan({ versionId, kind: 'changeMain', include: [], link: settings.link, newMain: pick }).then((p) => live && setPlan(p));
+    backend.buildPlan({ versionId, kind: 'changeMain', include: [], link: settings.link, newMain: pick }).then(
+      (p) => live && setPlan(p),
+      (e) => live && setReadError({ what: t.readWhat.plan, error: toUiError(e) }),
+    );
     return () => {
       live = false;
     };
-  }, [backend, versionId, pick, settings.link]);
+  }, [backend, versionId, pick, settings.link, attempt]);
 
   const names = useMemo(() => displayNames(detail?.accounts ?? []), [detail]);
+  if (readError)
+    return (
+      <FocusedLayout footer={<Footer onEscape={onCancel} companion={<Button onClick={onCancel}>{t.cancel}</Button>} />}>
+        <ScreenTitle>{t.changeMainTitle}</ScreenTitle>
+        <ReadFailed
+          className="mt-6"
+          what={readError.what}
+          error={readError.error}
+          onRetry={() => {
+            setReadError(null);
+            setAttempt((n) => n + 1);
+          }}
+        />
+      </FocusedLayout>
+    );
   if (!detail) return <FocusedLayout>{null}</FocusedLayout>;
   const nameOf = (id: string) => names.get(id) ?? id;
   const state = versionState(detail.card, detail.main);
@@ -84,7 +111,7 @@ export function ChangeMain({
         ) : needsFixing ? (
           <FooterNote tone="answer">
             {t.changeMainRefused(name)}{' '}
-            <TextButton onClick={() => onFixFirst(picked.id)}>{t.fixFirst(name)}</TextButton>
+            <TextButton onClick={() => fixFirst(picked.id)}>{t.fixFirst(name)}</TextButton>
           </FooterNote>
         ) : undefined
       }
@@ -141,11 +168,12 @@ export function ChangeMain({
                 <InlineNote tone="warn" className="flex-1">
                   {t.changeMainRefused(name)}
                 </InlineNote>
-                <Button size="sm" onClick={() => onFixFirst(picked.id)}>
+                <Button size="sm" onClick={() => fixFirst(picked.id)}>
                   {t.fixFirst(name)}
                 </Button>
               </div>
             )}
+            {actionError && <ActionNotice className="mt-4" error={actionError} name={name} version={version} onDismiss={() => setActionError(null)} onHistory={onHistory} />}
           </>
         ) : (
           <>

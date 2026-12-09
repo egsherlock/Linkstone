@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { motion } from 'motion/react';
 import { Check, ChevronRight, CircleAlert, CircleDashed, History as HistoryIcon, Info, OctagonAlert, Settings as SettingsIcon } from 'lucide-react';
-import type { AccountView, VersionDetail, VersionSummary } from '../api/types';
+import type { AccountView, UiError, VersionDetail, VersionSummary } from '../api/types';
+import { ActionNotice, ReadFailed } from '../components/Failure';
+import { toUiError } from '../logic/failure';
 import { useApp } from '../state/app';
 import { AppMark } from '../components/AppMark';
 import { Button, TextButton } from '../components/Button';
@@ -13,7 +15,7 @@ import { CopyReportButton } from '../components/CopyReport';
 import { Expander } from '../components/Expander';
 import { Spinner } from '../components/Spinner';
 import { summaryCard, type CardAction } from '../logic/card';
-import { displayNames } from '../logic/accounts';
+import { displayNames, isEmptyAccount } from '../logic/accounts';
 import { groupAccounts } from '../logic/groups';
 import { accountStatus, versionDot, versionState, type Tone } from '../logic/status';
 import { checkedWords } from '../logic/time';
@@ -242,12 +244,38 @@ export function VersionPage({
   const [busy, setBusy] = useState<CardAction | null>(null);
   const [checking, setChecking] = useState(false);
 
-  const load = useCallback(() => backend.versionDetail({ versionId }).then(setDetail), [backend, versionId]);
+  const [readError, setReadError] = useState<UiError | null>(null);
+  const [actionError, setActionError] = useState<UiError | null>(null);
+  const load = useCallback(
+    () =>
+      backend.versionDetail({ versionId }).then(
+        (d) => {
+          setReadError(null);
+          setDetail(d);
+        },
+        (e) => setReadError(toUiError(e)),
+      ),
+    [backend, versionId],
+  );
   useEffect(() => {
     void load();
   }, [load, scan]);
   const names = useMemo(() => displayNames(detail?.accounts ?? []), [detail]);
 
+  if (readError && (!detail || detail.version.id !== versionId)) {
+    const summary = scan.versions.find((x) => x.id === versionId);
+    return (
+      <div className="fade-in">
+        {summary && (
+          <header className="flex items-center gap-4">
+            <VersionIcon code={summary.code} size={40} />
+            <h1 className="text-[20px] leading-tight font-semibold tracking-[-0.01em] text-ink">{labelOf(summary)}</h1>
+          </header>
+        )}
+        <ReadFailed className="mt-5" what={t.readWhat.version} error={readError} onRetry={load} />
+      </div>
+    );
+  }
   if (!detail || detail.version.id !== versionId) return <div className="h-[200px]" />;
   const v = detail.version;
   const nameOf = (id: string) => names.get(id) ?? id;
@@ -263,10 +291,15 @@ export function VersionPage({
   const stacked = !!card.how || head.length + (rest?.length ?? 0) + (card.meta?.length ?? 0) > (card.secondary ? 90 : 140);
 
   const act = async (action: CardAction, accountId?: string) => {
+    setActionError(null);
     if (action === 'checkAgain') {
       setChecking(true);
       const started = Date.now();
-      await refreshScan();
+      try {
+        await refreshScan();
+      } catch (e) {
+        setReadError(toUiError(e));
+      }
       await load();
       // "Checking…" only shows if the check runs past 400 ms (MOTION.md 5).
       window.setTimeout(() => setChecking(false), Math.max(0, 400 - (Date.now() - started)));
@@ -275,6 +308,10 @@ export function VersionPage({
     setBusy(action);
     try {
       await onAction(action, detail, accountId);
+    } catch (e) {
+      // Shown under the version card; a panel that asked for it closes so the answer is seen.
+      setOpen(null);
+      setActionError(toUiError(e));
     } finally {
       setBusy(null);
     }
@@ -287,7 +324,15 @@ export function VersionPage({
   const notLinked = detail.accounts.filter((a) => !a.isMain && !isLinkedPart(a));
   const needsUser = notLinked.some((a) => a.isNew || (detail.card.kind === 'accountQuestion' && detail.card.accountId === a.id) || (a.include && detail.main !== null));
   const row = (a: AccountView) => (
-    <AccountRow account={a} name={nameOf(a.id)} status={statusOf(a)} active={open === a.id} onOpen={() => setOpen(a.id)} />
+    <AccountRow
+      account={a}
+      name={nameOf(a.id)}
+      status={statusOf(a)}
+      // Before a main is chosen every row would say "Not linked", which the card above already says once.
+      quietStatus={detail.main === null && statusOf(a) === 'notLinked'}
+      active={open === a.id}
+      onOpen={() => setOpen(a.id)}
+    />
   );
 
   return (
@@ -307,7 +352,7 @@ export function VersionPage({
             size="sm"
             variant="quiet"
             onClick={async () => {
-              await backend.dismissFoundLinked({ versionId });
+              await backend.dismissFoundLinked({ versionId }).catch(() => undefined);
               await load();
             }}
           >
@@ -371,6 +416,17 @@ export function VersionPage({
         </div>
       </section>
 
+      {readError && <ReadFailed quiet className="mt-3" what={t.readWhat.version} error={readError} onRetry={load} />}
+      {actionError && (
+        <ActionNotice
+          className="mt-3"
+          error={actionError}
+          version={labelOf(v)}
+          onDismiss={() => setActionError(null)}
+          onHistory={() => onAction('history', detail)}
+        />
+      )}
+
       {detail.accounts.length > 0 && (
         <div className="mt-8 flex flex-col gap-7">
           {main.length > 0 && (
@@ -429,12 +485,14 @@ function AccountRow({
   account,
   name,
   status,
+  quietStatus,
   active,
   onOpen,
 }: {
   account: AccountView;
   name: string;
   status: ReturnType<typeof accountStatus>;
+  quietStatus?: boolean;
   active: boolean;
   onOpen: () => void;
 }) {
@@ -445,12 +503,14 @@ function AccountRow({
       type="button"
       onClick={onOpen}
       aria-haspopup="dialog"
-      className={`group press flex h-14 w-full items-center gap-4 px-4 text-left active:bg-press ${active ? 'bg-hover' : 'bg-surface hover:bg-hover'} ${account.isNew ? 'highlight' : ''}`}
+      className={`group press flex ${isEmptyAccount(account) && !reason ? 'h-11' : 'h-14'} w-full items-center gap-4 px-4 text-left active:bg-press ${active ? 'bg-hover' : 'bg-surface hover:bg-hover'} ${account.isNew ? 'highlight' : ''}`}
     >
       <AccountRowText account={account} name={name} now={now()} />
-      <span className="flex max-w-[45%] shrink-0 justify-end">
-        <StatusLabel status={status} reason={reason} />
-      </span>
+      {!(quietStatus && !reason) && (
+        <span className="flex max-w-[45%] shrink-0 justify-end">
+          <StatusLabel status={status} reason={reason} />
+        </span>
+      )}
       <ChevronRight size={16} className="nudge shrink-0 text-ink-3 group-hover:text-ink-2" aria-hidden="true" />
     </button>
   );

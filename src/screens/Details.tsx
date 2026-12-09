@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Search } from 'lucide-react';
-import type { AccountStatus, AccountView, Character, VersionDetail } from '../api/types';
+import type { AccountStatus, AccountView, Character, UiError, VersionDetail } from '../api/types';
+import { ActionNotice, ReadFailed } from '../components/Failure';
+import { toUiError } from '../logic/failure';
 import { useApp } from '../state/app';
 import { Sheet } from '../components/Dialog';
 import { Button } from '../components/Button';
@@ -40,6 +42,7 @@ export function Details({
   const [saved, setSaved] = useState(false);
   const [saving, setSaving] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [prefError, setPrefError] = useState<UiError | null>(null);
   const p = titleParts(account, name);
   const locked = account.reason === 'setUpByAnotherTool' || account.reason === 'managedByAnotherProgram' || account.reason === 'unsupportedFolderSetting';
   const lookOnly = detail.card.kind === 'lookOnly';
@@ -123,6 +126,8 @@ export function Details({
   );
 
   const bottom = !account.isMain ? (
+    <div>
+      {prefError && <ActionNotice plain className="mb-3" error={prefError} onDismiss={() => setPrefError(null)} />}
     <div className="flex items-center justify-end gap-4">
       <p className="min-w-0 flex-1 text-[13px] leading-snug text-ink-3">{locked ? t.lockedHint : account.include ? t.linkOnHint : t.linkOffHint}</p>
       <label className={`flex shrink-0 items-center gap-3 text-[14px] ${locked || lookOnly ? 'text-ink-3' : 'cursor-pointer text-ink'}`}>
@@ -133,12 +138,20 @@ export function Details({
           checked={account.include}
           disabled={locked || lookOnly}
           onChange={async (on) => {
-            await backend.setAccountPrefs({ versionId: detail.version.id, accountId: account.id, include: on });
-            await onChanged();
+            setPrefError(null);
+            try {
+              await backend.setAccountPrefs({ versionId: detail.version.id, accountId: account.id, include: on });
+              await onChanged();
+            } catch (e) {
+              setPrefError(toUiError(e));
+            }
           }}
         />
       </label>
     </div>
+    </div>
+  ) : prefError ? (
+    <ActionNotice plain error={prefError} onDismiss={() => setPrefError(null)} />
   ) : undefined;
 
   const loginWord = account.loginGroup.kind === 'yours' ? t.loginThis : account.loginGroup.kind === 'legacy' ? t.loginOlder : t.loginAnother;
@@ -175,11 +188,17 @@ export function Details({
           onSubmit={async (e) => {
             e.preventDefault();
             setSaving(true);
-            await backend.setAccountPrefs({ versionId: detail.version.id, accountId: account.id, nickname: nick });
-            await onChanged();
-            setSaving(false);
-            setSaved(true);
-            window.setTimeout(() => setSaved(false), 1200);
+            setPrefError(null);
+            try {
+              await backend.setAccountPrefs({ versionId: detail.version.id, accountId: account.id, nickname: nick });
+              await onChanged();
+              setSaved(true);
+              window.setTimeout(() => setSaved(false), 1200);
+            } catch (err) {
+              setPrefError(toUiError(err));
+            } finally {
+              setSaving(false);
+            }
           }}
         >
           <label htmlFor="nickname" className="mb-1.5 block text-[13px] font-semibold text-ink-2">
@@ -230,22 +249,46 @@ function Characters({ account, name, versionId, playstyles }: { account: Account
   const [list, setList] = useState<Character[] | null>(null);
   const [slow, setSlow] = useState(false);
   const [query, setQuery] = useState('');
+  const [error, setError] = useState<UiError | null>(null);
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     let live = true;
     const id = window.setTimeout(() => live && setSlow(true), 300);
-    void backend.listCharacters({ versionId, accountId: account.id }).then((c) => {
-      if (!live) return;
-      window.clearTimeout(id);
-      setList(c);
-    });
+    backend.listCharacters({ versionId, accountId: account.id }).then(
+      (c) => {
+        if (!live) return;
+        window.clearTimeout(id);
+        setList(c);
+      },
+      (e) => {
+        if (!live) return;
+        window.clearTimeout(id);
+        setError(toUiError(e));
+      },
+    );
     return () => {
       live = false;
       window.clearTimeout(id);
     };
-  }, [backend, versionId, account.id]);
+  }, [backend, versionId, account.id, attempt]);
   const groups = useMemo(() => (list ? characterGroups(list, now(), query) : []), [list, query, now]);
   const heading = account.characterCountSource === 'folders' ? t.charactersOnPcHeading(account.characterCount) : t.charactersHeading(account.characterCount);
 
+  if (error) {
+    return (
+      <section className="px-6 py-5">
+        <ReadFailed
+          quiet
+          what={t.readWhat.characters}
+          error={error}
+          onRetry={() => {
+            setError(null);
+            setAttempt((n) => n + 1);
+          }}
+        />
+      </section>
+    );
+  }
   if (account.characterCount === 0 && (!list || list.length === 0)) {
     return (
       <section className="px-6 py-5">

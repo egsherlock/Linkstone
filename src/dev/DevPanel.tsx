@@ -4,6 +4,10 @@ import { useState } from 'react';
 import { FlaskConical, X } from 'lucide-react';
 import { scenarioFromUrl, scenarioGroups } from '../api/mock/scenarios';
 
+// Any command can be made to reject (MockBackend reads ?fail=command:code).
+const failCommands = ['', 'scan', 'versionDetail', 'listCharacters', 'history', 'buildPlan', 'applyPlan', 'undo', 'backupEverything', 'setSettings', 'setAccountPrefs', 'previewUndo'];
+const failCodes = ['notAvailableYet', 'unknown', 'fileInUse', 'accessDenied', 'ransomwareProtection', 'notEnoughSpace', 'gameRunning', 'otherWindow', 'busy'];
+
 const screens = ['', 'pick', 'review', 'change', 'working', 'details', 'history', 'undo', 'settings', 'unlinkAll', 'safe', 'changeMain', 'changeMainConfirm', 'icons'];
 
 export function DevPanel() {
@@ -12,6 +16,13 @@ export function DevPanel() {
   if (params.has('shots')) return null;
   const current = scenarioFromUrl();
   const href = (scenario: string, screen = '') => `?scenario=${scenario}${screen ? `&screen=${screen}` : ''}`;
+  const [failCmd, failCode = 'notAvailableYet'] = (params.get('fail') ?? '').split(':');
+  const withFail = (cmd: string, code: string) => {
+    const p = new URLSearchParams(window.location.search);
+    if (cmd) p.set('fail', `${cmd}:${code}`);
+    else p.delete('fail');
+    window.location.search = p.toString();
+  };
   return (
     <div className="fixed right-3 bottom-3 z-50 text-[12px]">
       {open ? (
@@ -33,6 +44,23 @@ export function DevPanel() {
                 {screens.map((s) => (
                   <option key={s} value={s}>
                     {s || 'start'}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="mb-2 flex items-center gap-2 text-ink-2">
+              Fail
+              <select className="h-7 min-w-0 flex-1 rounded border border-line-strong bg-canvas px-1 text-ink" value={failCmd} onChange={(e) => withFail(e.target.value, failCode)}>
+                {failCommands.map((c) => (
+                  <option key={c} value={c}>
+                    {c || 'nothing'}
+                  </option>
+                ))}
+              </select>
+              <select className="h-7 min-w-0 flex-1 rounded border border-line-strong bg-canvas px-1 text-ink" value={failCode} disabled={!failCmd} onChange={(e) => withFail(failCmd, e.target.value)}>
+                {failCodes.map((c) => (
+                  <option key={c} value={c}>
+                    {c}
                   </option>
                 ))}
               </select>

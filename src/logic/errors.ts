@@ -3,7 +3,7 @@ import { t } from '../text/en';
 import { formatBytes } from './time';
 
 /** The plain-words reason for a failed account or a refused run. */
-export function errorText(error: UiError, name: string, verb: 'link' | 'update' | 'fix' | 'change' = 'link'): string {
+export function errorText(error: UiError, name: string, verb: 'link' | 'update' | 'fix' | 'change' = 'link', version = 'Retail'): string {
   switch (error.code) {
     case 'fileInUse':
       return error.program ? t.fileInUseKnown(name, error.program, verb) : t.fileInUseUnknown(name, verb);
@@ -17,6 +17,12 @@ export function errorText(error: UiError, name: string, verb: 'link' | 'update' 
       return t.notEnoughSpace(error.drive ?? 'C:', formatBytes(error.neededBytes ?? 0), formatBytes(error.freeBytes ?? 0));
     case 'busy':
       return t.busy;
+    case 'gameRunning':
+      return t.gameRunningRefused(version);
+    case 'otherWindow':
+      return t.otherWindowRefused;
+    case 'notAvailableYet':
+      return t.previewOnly;
     default:
       return t.unknownError(name, verb);
   }

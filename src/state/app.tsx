@@ -20,3 +20,12 @@ export function useApp(): AppCtx {
   if (!ctx) throw new Error('useApp outside AppContext');
   return ctx;
 }
+
+/** The backend alone, available from the first frame (before the scan), for "Copy report" on a failed start. */
+export const BackendContext = createContext<Backend | null>(null);
+
+export function useBackend(): Backend {
+  const b = useContext(BackendContext);
+  if (!b) throw new Error('useBackend outside BackendContext');
+  return b;
+}

@@ -18,7 +18,8 @@ import type {
   UiError,
   VersionCode,
 } from '../types';
-import { makeCharacters, REALMS, realm, style, type CharacterPlan } from './characters';
+import { daysAgo, makeCharacters, REALMS, realm, style, type CharacterPlan } from './characters';
+import type { MockFailure } from './mockBackend';
 
 export interface MockAccount {
   id: string;
@@ -32,6 +33,8 @@ export interface MockAccount {
   countSource: 'gameList' | 'folders';
   /** A game-list count with no character folders at all (docs/CHARACTERS.md). */
   listOnlyCount?: number;
+  /** When the licence was last played, for an account with no character folders to tell. */
+  playedAt?: string;
   include: boolean;
   isNew: boolean;
   conditions: AccountCondition[];
@@ -102,6 +105,8 @@ export interface ScenarioData {
   unlinkSpace: { need: number; free: number } | null;
   mainSettingsMissing: boolean;
   scanSeconds: number;
+  /** Commands that always reject, as in the look-only build (added to any in the URL). */
+  fail?: MockFailure[];
 }
 
 const MB = 1024 ** 2;
@@ -120,6 +125,7 @@ interface Seed {
   chars: CharacterPlan | null;
   countSource?: 'gameList' | 'folders';
   listOnlyCount?: number;
+  playedDaysAgo?: number;
   own?: LinkThing[];
   data?: 'none' | 'little' | 'normal';
   notes?: AccountNote[];
@@ -152,6 +158,7 @@ function account(seed: Seed, s: State = {}): MockAccount {
     characters,
     countSource: seed.countSource ?? 'gameList',
     listOnlyCount: seed.listOnlyCount,
+    playedAt: seed.playedDaysAgo === undefined ? undefined : daysAgo(seed.playedDaysAgo),
     include: s.include ?? true,
     isNew: s.isNew ?? false,
     conditions: s.conditions ?? (s.linked ? [] : ['notLinked']),
@@ -256,6 +263,31 @@ const L1: Seed = {
   own: ['addonSettings', 'macros'],
   chars: { seed: 111, names: ['Quenwyn'], realms: ['Argent Dawn'], old: 1 },
 };
+
+// Shaped like a real install seen on 2026-12-09 (every name invented): an old-style
+// account in capitals, WoW2 to WoW7, five of nine accounts with nothing to show, one
+// whose game list counts 19 characters but has no character folders here, and a
+// second Battle.net login in the middle of the list.
+const M1: Seed = {
+  n: 1,
+  legacyName: 'DRAKEWARDEN',
+  own: ALL,
+  chars: { seed: 401, names: ['Velmorra', 'Sorrowind', 'Kettlebrand'], realms: ['Argent Dawn', 'Silvermoon', 'Argent Dawn'], recent: [1, 3], earlier: 9, old: 22, notHere: 31 },
+};
+const M2: Seed = { n: 2, own: ['addonSettings', 'macros'], chars: { seed: 402, names: ['Ashgrove', 'Liriel'], realms: ['Argent Dawn'], recent: [6], earlier: 1 } };
+const M3: Seed = { n: 3, chars: null, data: 'none' };
+const M4: Seed = { n: 4, chars: null, data: 'none' };
+const M5: Seed = { n: 5, chars: null, listOnlyCount: 19, playedDaysAgo: 300, own: ['addonSettings'], data: 'little' };
+const M6: Seed = { n: 6, chars: null, data: 'none' };
+const M7: Seed = { n: 7, chars: null, data: 'none' };
+const MB1: Seed = {
+  n: 1,
+  login: OTHER_LOGIN,
+  group: other1,
+  own: ['addonSettings', 'keybinds'],
+  chars: { seed: 411, names: ['Brindlepaw'], realms: ['Kazzak'], earlier: 1, notHere: 3 },
+};
+const MB2: Seed = { n: 2, login: OTHER_LOGIN, group: other1, chars: null, data: 'none' };
 
 // Forever: playstyles, two-word names, one playstyle unknown.
 const F1: Seed = {
@@ -566,6 +598,17 @@ export const scenarios = {
       ],
     }),
 
+  realMachine: () =>
+    base({
+      history: [],
+      versions: [
+        retailNew([fresh(M1), fresh(M2), fresh(M3), fresh(M4), fresh(M5), fresh(M6), fresh(M7), fresh(MB1), fresh(MB2)], { putOff: true }),
+        version('wow_classic_era', 'wow_classic_era', [fresh(C1), fresh(C2)], { putOff: true }),
+      ],
+      // The look-only build: every command that would change the game says "not yet".
+      fail: (['applyPlan', 'undo', 'backupEverything', 'setMain'] as const).map((command) => ({ command, code: 'notAvailableYet' as const })),
+    }),
+
   // ---- Waiting and failures
   gameRunning: () =>
     base({
@@ -694,7 +737,7 @@ export const scenarioGroups: { title: string; names: ScenarioName[] }[] = [
     names: [
       'linked', 'patchUnlinked', 'linkBroke', 'smallFix', 'playedWhileUnlinked', 'unpluggedDrive', 'outsideFolder', 'settingsReset',
       'mainChanged', 'newAccount', 'someNotLinked', 'neverPlayed', 'oldInstall', 'testVersions', 'allVersions', 'classicNoExpansion',
-      'twoBattleNet', 'otherTools', 'eightLinked',
+      'twoBattleNet', 'otherTools', 'eightLinked', 'realMachine',
     ],
   },
   {
