@@ -110,18 +110,34 @@ To build next (the owner has agreed the shape of 1; the rest are drawn or asked 
    bundling them needs the owner's yes); an Appearance section (theme System, Dark or
    Light; accent colour; class icons on or off; `appearance.png`), not yet agreed.
 2. **Backups: agreed by the owner, design in `docs/DECISIONS.md` ("full backups (the
-   design)"), build in flight.** A Rust builder is on its steps 1 and 2 (the ledger and
-   manifest in the backup crate; the record, the remembered folder and the new commands in
-   the app, with no removal, no before-a-change backup and no schedule yet). Its work is
-   uncommitted and unreviewed until the overseer has run the gates and read it. After it:
-   the Backups page (interface), then before-a-change, the schedule, the background
-   switch and removal, the last three each needing an independent review. Put to the
-   owner and not answered: the default folder (his picture said Documents; the design
-   says the user folder, because of OneDrive and iCloud), and what to call full backups
-   on screen now that restore points are already called backups.
-   Also drawn and waiting for his pick: three step indicators (`options-steps.png`) and
-   the old install shown greyed in the version list with Hide and a per-version switch
-   in Settings (`options-old.png`).
+   design)"). Steps 1 and 2 are built and committed:** every backup returns a ledger of
+   exactly what it created; the record of backups lives in its own file in the app data
+   folder (older records are moved out of the settings file, even one over its size
+   cap); a remembered backup folder (default "Linkstone backups" in the user folder,
+   made on first use) with refusals and warnings; the commands `backups_overview`,
+   `back_up_now`, `set_backup_settings`, `change_backup_folder`,
+   `reveal_backup_folder`; a backup and a change can no longer run at once; a backup
+   stops if the game is opened part-way. The overseer re-ran every gate and read the code
+   that writes. `cargo deny` is not installed on this PC, so it was not run (no
+   dependency changed). No independent review yet; nothing run in the real window or on
+   a real install; the new code is not type-checked for macOS or Linux locally.
+   **Stored but acted on by nothing yet:** `beforeChange`, `scheduled`, `howOften`,
+   `keep`, `background`. The interface must not show a switch for any of them until
+   the app acts on it. Nothing in the interface uses the new commands yet.
+   **Next:** the Backups page (interface: Back up now, the folder and Change, the list),
+   then before-a-change (app and interface, reviewed), the schedule, the background
+   switch (reviewed) and removal (reviewed, crash tests at every step).
+   **For whoever builds the schedule:** start-up recovery returns an empty report without
+   marking itself run if a backup holds the lock; harmless today, must be settled then.
+   **For whoever builds removal:** file identities may not be stable on FAT or exFAT;
+   removal must fail safe there (keep the backup).
+   Put to the owner and not answered: the default folder (his picture said Documents),
+   and what to call full backups on screen now that restore points are already called
+   backups.
+   Also drawn and waiting for his word: three step indicators (`options-steps.png`),
+   and versions hidden from the list: shown greyed with Hide, then under a "Hidden" line
+   at the bottom of the versions that opens as a drawer (`options-hidden-drawer.png`,
+   his own direction; any version can be hidden; needs a per-version setting in Rust).
 3. **The per-account keybinds and macros choice** (engine): "keep its own" and "use this
    account's for everyone", shown under the thing on "What to copy". The engine plan is
    summarised in `DECISIONS.md` (top section, items 4 to 8). Needs a fifth independent

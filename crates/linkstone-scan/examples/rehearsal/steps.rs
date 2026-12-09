@@ -658,6 +658,8 @@ impl<'a> VersionRun<'a> {
             label: self.label.clone(),
             game_running: false,
             account_labels: Vec::new(),
+            backup_id: "backup-rehearsal".into(),
+            reason: linkstone_backup::Reason::ByHand,
         };
         let refused_before = self.replica.guarded.reads_outside();
         let p = linkstone_backup::plan(&parts, &req);

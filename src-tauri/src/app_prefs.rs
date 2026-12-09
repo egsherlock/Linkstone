@@ -1,10 +1,15 @@
 //! The app's own preferences that the detection crate's `preferences.json` has no field
-//! for: the link switches, "Show hidden versions", "Include old accounts" and the
-//! dismissed "already linked" note. Answered account questions moved to
+//! for: the link switches, "Show hidden versions", "Include old accounts", the
+//! dismissed "already linked" note and the full backups' settings. Answered account questions moved to
 //! `preferences.json`; older files that still hold some are read once and moved. One small JSON file beside
 //! `preferences.json` in the app data folder, written atomically through [`ScopedFs`]
 //! (a fresh temp file, then the one deliberate replace). A missing or damaged file means
 //! defaults; it never stops the app.
+//!
+//! The record of backups used to be kept here (`backups`) and is now in its own file
+//! (`crate::backups`). Older files that still hold records are read once, even over the
+//! size cap (years of records could pass it), and the records moved out; the settings in
+//! such a file are kept.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -15,11 +20,14 @@ use linkstone_scan::settings::Preferences;
 use linkstone_scan::status::AccountQuestion;
 use serde::{Deserialize, Serialize};
 
-use crate::wire::LinkSet;
+use crate::wire::{HowOften, LinkSet};
 
 pub const FILE_NAME: &str = "app-settings.json";
 const SCHEMA: u32 = 1;
 const MAX_BYTES: usize = 1024 * 1024;
+/// An older file over [`MAX_BYTES`] is still read when that is because of the backup
+/// records it holds, up to this size, so they can be moved out and nothing is lost.
+const MIGRATE_MAX_BYTES: usize = 64 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -73,11 +81,57 @@ pub struct AppPrefs {
     pub dismissed_questions: BTreeMap<String, Vec<DismissedQuestion>>,
     /// Version ids whose "already linked" note got "Got it".
     pub found_linked_dismissed: BTreeSet<String>,
-    /// Every "Back up everything now" made, finished or not, oldest first. Never removed.
+    /// Older files only: the record of backups, moved into `backups.json` at start
+    /// (`crate::backups`) and never written here again.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub backups: Vec<BackupRecord>,
+    /// The full backups' settings. Kept out of the `Settings` that `set_settings` writes
+    /// whole, so a stale write of those can never change these.
+    pub backup_settings: StoredBackupSettings,
 }
 
-/// One "Back up everything now", as History lists it.
+/// The full backups' settings as stored. Only `folder` is acted on today; the others are
+/// stored and returned for the Backups page and nothing reads them yet (no backup before
+/// a change, no schedule, no removal, no background start).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct StoredBackupSettings {
+    pub before_change: bool,
+    pub scheduled: bool,
+    pub how_often: HowOften,
+    /// 3, 5 or 10; anything else reads as 5.
+    pub keep: u8,
+    /// The folder the person chose; `None`: "Linkstone backups" in their user folder.
+    pub folder: Option<linkstone_core::model::EncodedPath>,
+    pub background: bool,
+}
+
+impl Default for StoredBackupSettings {
+    fn default() -> Self {
+        StoredBackupSettings {
+            before_change: true,
+            scheduled: false,
+            how_often: HowOften::Weekly,
+            keep: 5,
+            folder: None,
+            background: false,
+        }
+    }
+}
+
+impl StoredBackupSettings {
+    /// The number kept, as one of the three allowed.
+    pub fn keep(&self) -> u8 {
+        if matches!(self.keep, 3 | 5 | 10) {
+            self.keep
+        } else {
+            5
+        }
+    }
+}
+
+/// One "Back up everything now" as older versions recorded it in this file. Read only to
+/// be moved into `backups.json`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BackupRecord {
@@ -104,6 +158,7 @@ impl Default for AppPrefs {
             dismissed_questions: BTreeMap::new(),
             found_linked_dismissed: BTreeSet::new(),
             backups: Vec::new(),
+            backup_settings: StoredBackupSettings::default(),
         }
     }
 }
@@ -134,6 +189,23 @@ pub fn load(fs: &dyn Fs, dir: &Path) -> AppPrefs {
                 AppPrefs::default()
             }
         },
+        // Over the cap: an older file grown by its backup records is read once so they
+        // can be moved out (`crate::backups`); anything else over it means defaults.
+        Ok(bytes) if bytes.len() <= MIGRATE_MAX_BYTES => {
+            match serde_json::from_slice::<AppPrefs>(&bytes) {
+                Ok(p) if !p.backups.is_empty() => {
+                    log::info!(
+                        "{FILE_NAME} is over its size because of {} backup records; they move out",
+                        p.backups.len()
+                    );
+                    p
+                }
+                _ => {
+                    log::warn!("{FILE_NAME} is too large, using defaults");
+                    AppPrefs::default()
+                }
+            }
+        }
         Ok(_) => {
             log::warn!("{FILE_NAME} is too large, using defaults");
             AppPrefs::default()
@@ -150,17 +222,29 @@ pub fn load(fs: &dyn Fs, dir: &Path) -> AppPrefs {
 ///
 /// [`ScopedFs`]: crate::guard::ScopedFs
 pub fn save(fs: &dyn Fs, dir: &Path, prefs: &AppPrefs) -> Result<(), PlatformError> {
-    create_dirs(fs, dir)?;
-    linkstone_scan::settings::check_own_place(fs, dir, FILE_NAME)?;
     let bytes = serde_json::to_vec_pretty(prefs).map_err(|_| {
         PlatformError::new("encode", Some(dir), PlatformErrorKind::InvalidName, None)
     })?;
+    write_atomic(fs, dir, FILE_NAME, &bytes)
+}
+
+/// Writes `<dir>/<name>` atomically: a fresh temp file beside it, then the one deliberate
+/// replace. Never through a link at the folder or the name (N3-8). `fs` must be the app's
+/// [`ScopedFs`](crate::guard::ScopedFs).
+pub fn write_atomic(
+    fs: &dyn Fs,
+    dir: &Path,
+    name: &str,
+    bytes: &[u8],
+) -> Result<(), PlatformError> {
+    create_dirs(fs, dir)?;
+    linkstone_scan::settings::check_own_place(fs, dir, name)?;
     let stamp = jiff::Timestamp::now()
         .as_nanosecond()
         .rem_euclid(1_000_000_000_000);
-    let temp = dir.join(format!(".{FILE_NAME}.{stamp}.tmp"));
-    let id = fs.write_new_file(&temp, &bytes)?;
-    if let Err(e) = fs.replace_file(&temp, &dir.join(FILE_NAME)) {
+    let temp = dir.join(format!(".{name}.{stamp}.tmp"));
+    let id = fs.write_new_file(&temp, bytes)?;
+    if let Err(e) = fs.replace_file(&temp, &dir.join(name)) {
         let _ = fs.remove_own_file(&temp, id);
         return Err(e);
     }

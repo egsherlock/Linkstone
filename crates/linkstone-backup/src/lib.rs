@@ -23,6 +23,7 @@
 //! reported; a later run never reuses it.
 
 mod describe;
+mod ledger;
 mod names;
 mod times;
 mod walk;
@@ -35,11 +36,14 @@ use jiff::Timestamp;
 use linkstone_core::model::EncodedPath;
 use linkstone_core::platform::{
     Clock, FileDigest, FileIdentity, Fs, Identity, LinkOps, Node, Platform, PlatformError,
-    PlatformErrorKind, VolumeProbe,
+    PlatformErrorKind, VolumeProbe, digest_of,
 };
 use serde::{Deserialize, Serialize};
 
-pub use describe::{HOW_TO_FILE, MANIFEST_FILE, Manifest, ManifestFile, ManifestSource};
+pub use describe::{
+    HOW_TO_FILE, MANIFEST_FILE, MANIFEST_FORMAT_VERSION, Manifest, ManifestFile, ManifestSource,
+};
+pub use ledger::{Ledger, LedgerFile, LedgerFolder, LedgerPartial};
 pub use times::{NativeTimes, SetTimes};
 
 /// The platform calls a backup uses. Built from the app's [`Platform`] with
@@ -83,6 +87,20 @@ pub struct Request {
     /// Account folder names and the names the interface uses for them ("WoW2"), for the
     /// note. Accounts not listed are named by their folder.
     pub account_labels: Vec<(OsString, String)>,
+    /// The caller's id for this backup, written into the manifest (`backupId`).
+    pub backup_id: String,
+    /// Why it was made, written into the manifest.
+    pub reason: Reason,
+}
+
+/// Why a backup was made. Only `ByHand` is made today; the others are for the backup
+/// before a change and the schedule (`docs/DECISIONS.md`, "full backups").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Reason {
+    ByHand,
+    BeforeChange,
+    Scheduled,
 }
 
 /// Why a backup cannot start.
@@ -276,6 +294,10 @@ pub struct BackupOutcome {
     /// Where the unfinished folder went when it was moved away during the run and a link
     /// at its old place says (N3-6). `folder` is then its old place.
     pub moved_to: Option<PathBuf>,
+    /// Everything this run made inside the backup folder, however it ended.
+    pub ledger: Ledger,
+    /// The SHA-256 of the manifest file as written; `None` when none was written.
+    pub manifest_sha256: Option<String>,
 }
 
 impl BackupOutcome {
@@ -291,6 +313,8 @@ impl BackupOutcome {
             removed_own_files: 0,
             partial_file: None,
             moved_to: None,
+            ledger: Ledger::default(),
+            manifest_sha256: None,
         }
     }
     pub fn complete(&self) -> bool {
@@ -434,8 +458,14 @@ fn game_folders(request: &Request) -> Vec<&Path> {
 /// the path differently (a loopback share to the same disk), so [`run`] checks again from
 /// the game's side once the new folder exists ([`made_inside_game`]).
 fn inside_game(parts: &Parts<'_>, request: &Request) -> bool {
-    let dest = &request.destination_parent;
-    let game = game_folders(request);
+    inside_any(parts, &request.destination_parent, &game_folders(request))
+}
+
+/// Is `dest` one of `protected` or inside one, by identity and by path form, as
+/// [`inside_game`] checks a destination against the game? For the app's own checks of a
+/// backup folder (every install, every version, its own data folder). Reads only.
+pub fn inside_any(parts: &Parts<'_>, dest: &Path, protected: &[&Path]) -> bool {
+    let game = protected;
     let protected: Vec<FileIdentity> = game
         .iter()
         .filter_map(|g| parts.identity.identity(g).ok())
@@ -447,7 +477,10 @@ fn inside_game(parts: &Parts<'_>, request: &Request) -> bool {
             Err(_) => break,
         }
     }
-    let dest_forms = [Some(dest.clone()), parts.identity.final_path(dest).ok()];
+    let dest_forms = [
+        Some(dest.to_path_buf()),
+        parts.identity.final_path(dest).ok(),
+    ];
     game.iter().any(|g| {
         let g_forms = [Some(g.to_path_buf()), parts.identity.final_path(g).ok()];
         dest_forms.iter().flatten().any(|d| {
@@ -600,6 +633,7 @@ impl Writer<'_, '_> {
         match self.parts.fs.create_dir(&abs) {
             Ok(id) => {
                 self.made.insert(rel.to_path_buf(), id);
+                self.outcome.ledger.folder(rel, id);
                 Ok(Some(id))
             }
             Err(e) if e.kind == PlatformErrorKind::InvalidName => {
@@ -633,6 +667,14 @@ impl Writer<'_, '_> {
                 Ok(c) => c,
                 Err(e) => return self.copy_failed(src, &dst, rel, &e),
             };
+            // In the ledger from the moment it exists, so a run that stops below still
+            // describes it; taken out again only once removed.
+            self.outcome.ledger.file(
+                rel,
+                copied.identity,
+                copied.digest.len,
+                &copied.digest.sha256,
+            );
             let after = fs.file_info(src).ok();
             let again = fs.hash_file(src).ok();
             let written = fs
@@ -660,6 +702,7 @@ impl Writer<'_, '_> {
             }
             fs.remove_own_file(&dst, copied.identity)
                 .map_err(|e| platform_stop("a changed copy could not be removed", &e))?;
+            self.outcome.ledger.forget_file(copied.identity);
             self.outcome.removed_own_files += 1;
         }
         self.skip(strip_wtf(rel), SkipReason::ChangedWhileCopying, true);
@@ -696,18 +739,19 @@ impl Writer<'_, '_> {
         match reason {
             Some(r) => {
                 if let Some(id) = partial {
-                    self.parts
-                        .fs
-                        .remove_own_file(dst, id)
-                        .map_err(|e| platform_stop("a part copy could not be removed", &e))?;
+                    if let Err(e) = self.parts.fs.remove_own_file(dst, id) {
+                        self.outcome.ledger.partial(rel, id);
+                        return Err(platform_stop("a part copy could not be removed", &e));
+                    }
                     self.outcome.removed_own_files += 1;
                 }
                 self.skip(strip_wtf(rel), r, true);
                 Ok(())
             }
             None => {
-                if partial.is_some() {
+                if let Some(id) = partial {
                     self.outcome.partial_file = Some(EncodedPath::from(rel));
+                    self.outcome.ledger.partial(rel, id);
                 }
                 Err(platform_stop("a file could not be copied", e))
             }
@@ -789,6 +833,8 @@ pub fn run(
                 what: "the backup folder turned out to be inside the game folder; it is empty"
                     .into(),
             };
+            o.ledger.folder_identity = Some(root_id);
+            o.ledger.folder_name = folder.file_name().map(EncodedPath::from);
             o.folder = Some(folder);
         }
         return o;
@@ -801,6 +847,8 @@ pub fn run(
         manifest_files: Vec::new(),
     };
     w.outcome.folder = Some(folder.clone());
+    w.outcome.ledger.folder_identity = Some(root_id);
+    w.outcome.ledger.folder_name = folder.file_name().map(EncodedPath::from);
     w.outcome.skipped = plan.skipped.clone();
     w.outcome.files_not_copied = plan
         .skipped
@@ -816,6 +864,7 @@ pub fn run(
         copy_all(&mut w, plan, progress, cancel).and_then(|()| finish(&mut w, plan, &final_name));
     match result {
         Ok(final_path) => {
+            w.outcome.ledger.folder_name = final_path.file_name().map(EncodedPath::from);
             w.outcome.folder = Some(final_path);
             w.outcome.links_recorded = plan.links.len() as u64;
         }
@@ -908,18 +957,32 @@ fn finish(
     let manifest = describe::manifest(plan, &w.manifest_files, &w.outcome.skipped);
     let json = serde_json::to_vec_pretty(&manifest)
         .map_err(|e| Stop::Platform(format!("the manifest could not be written: {e}")))?;
+    let manifest_digest = digest_of(&json);
     for (name, bytes) in [
         (MANIFEST_FILE, json),
         (HOW_TO_FILE, describe::how_to(plan, &w.outcome).into_bytes()),
     ] {
-        let abs = match w.target(Path::new(name))? {
+        let rel = Path::new(name);
+        let abs = match w.target(rel)? {
             Ok(a) => a,
             Err(_) => return Err(Stop::Platform("the manifest path was refused".into())),
         };
-        w.parts
-            .fs
-            .write_new_file(&abs, &bytes)
-            .map_err(|e| platform_stop("the manifest could not be written", &e))?;
+        match w.parts.fs.write_new_file(&abs, &bytes) {
+            Ok(id) => {
+                let d = digest_of(&bytes);
+                w.outcome.ledger.file(rel, id, d.len, &d.sha256);
+                if name == MANIFEST_FILE {
+                    w.outcome.manifest_sha256 = Some(manifest_digest.sha256.clone());
+                }
+            }
+            Err(e) => {
+                // A write that failed part-way can leave the new file behind.
+                if let Ok(Node::File { identity, .. }) = w.parts.links.inspect(&abs) {
+                    w.outcome.ledger.partial(rel, identity);
+                }
+                return Err(platform_stop("the manifest could not be written", &e));
+            }
+        }
     }
     // Every folder this run made, deepest first, then the new folder itself: the names in
     // them reach the disk before the rename (a no-op on Windows, where creation is

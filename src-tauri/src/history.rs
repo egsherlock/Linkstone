@@ -207,6 +207,8 @@ pub fn entries(
             main_then: (e.not_undoable == Some(ENot::MainChangedSince))
                 .then(|| f.and_then(|f| f.main.clone()))
                 .flatten(),
+            reason: None,
+            first: None,
         });
     }
     (out, h.older_backups.len() as u32, h.stored_bytes)

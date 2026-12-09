@@ -8,6 +8,7 @@
 //! that change game files, one at a time.
 
 mod backup;
+mod backup_page;
 mod changes;
 
 pub use changes::{BringBackAnswers, bring_back_answers, replace_shared_taken, request_answers};
@@ -31,6 +32,7 @@ use linkstone_scan::view::{
 use linkstone_scan::{Locations, ScanOptions};
 
 use crate::app_prefs::{self, AppPrefs};
+use crate::backups;
 use crate::guard::{ReadOnlyFs, ReadOnlyLinks, ScopedFs};
 use crate::history;
 use crate::wire::{
@@ -65,6 +67,8 @@ struct State {
     scan: Option<Arc<Scan>>,
     /// The last save of preferences failed.
     prefs_read_only: bool,
+    /// The record of full backups (`backups.json`).
+    backups: backups::Store,
 }
 
 pub struct AppCore {
@@ -173,6 +177,29 @@ impl AppCore {
         };
         let prefs_read_only =
             prefs_locked || app_prefs::create_dirs(&prefs_fs, &config.app_dir).is_err();
+        // The record of backups, in its own file. Records still in app-settings.json (an
+        // older Linkstone) move there once; they leave app-settings.json only after
+        // backups.json holding them is safely written (BK-06).
+        let mut store = backups::load(
+            &prefs_fs,
+            &config.app_dir,
+            prefs_locked,
+            platform.clock.now(),
+        );
+        if !app.backups.is_empty() {
+            let moved = backups::migrate(&app.backups, &mut store);
+            let saved = !prefs_read_only
+                && backups::save(&prefs_fs, &config.app_dir, &store)
+                    .map_err(|e| log::warn!("the record of backups could not be moved: {e}"))
+                    .is_ok();
+            if saved {
+                app.backups.clear();
+                if let Err(e) = app_prefs::save(&prefs_fs, &config.app_dir, &app) {
+                    log::warn!("app settings could not be saved after moving backups: {e}");
+                }
+                log::info!("moved {moved} backup records to {}", backups::FILE_NAME);
+            }
+        }
         if moved && !prefs_read_only {
             let saved = settings::save(&prefs_fs, &config.app_dir, &prefs)
                 .map_err(|e| e.to_string())
@@ -199,6 +226,7 @@ impl AppCore {
                 app,
                 scan: None,
                 prefs_read_only,
+                backups: store,
             }),
             scanning: Mutex::new(()),
             write_platform,
@@ -743,7 +771,7 @@ impl AppCore {
                 on(l.nameplates),
                 on(l.chat_options),
                 on(l.gameplay_options),
-                st.app.backups.len()
+                st.backups.records.len()
             ));
         }
         if lock(&self.state).prefs_read_only {

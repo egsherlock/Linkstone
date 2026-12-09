@@ -5,6 +5,11 @@
 import type { Backend, BuildPlanRequest, OnProgress } from '../backend';
 import type {
   BackupResult,
+  BackupSettings,
+  BackupSettingsChange,
+  BackupsOverview,
+  BackUpNowResult,
+  BackupFolderChange,
   BackupState,
   PartialCounts,
   AccountId,
@@ -1001,6 +1006,39 @@ export class MockBackend implements Backend {
       ...(this.backupCancelled ? { cancelled: true } : {}),
     };
   }
+
+  // ------------------------------------------------------------ the Backups page (minimal: the page is not built yet)
+
+  private backupSettings: BackupSettings = { beforeChange: true, scheduled: false, howOften: 'weekly', keep: 5, background: false };
+
+  async backupsOverview(): Promise<BackupsOverview> {
+    await this.delay(50);
+    return {
+      settings: clone(this.backupSettings),
+      folder: { path: ['C:', 'Users', 'Player', 'Linkstone backups'].join(String.fromCharCode(92)), state: 'ok', isDefault: true, willBeMade: true, warnings: [] },
+      record: 'ok',
+      sets: [],
+      elsewhere: [],
+      background: { on: false, registered: false },
+    };
+  }
+
+  async backUpNow({ versionIds }: { versionIds?: string[] }, onProgress: OnProgress): Promise<BackUpNowResult> {
+    void onProgress;
+    await this.delay(50);
+    return { setId: 'set-mock', versions: (versionIds ?? []).map((versionId) => ({ versionId, error: { code: 'notAvailableYet' } })) };
+  }
+
+  async setBackupSettings(change: BackupSettingsChange): Promise<BackupsOverview> {
+    this.backupSettings = { ...this.backupSettings, ...change };
+    return this.backupsOverview();
+  }
+
+  async changeBackupFolder(): Promise<BackupFolderChange> {
+    return { changed: false, folder: (await this.backupsOverview()).folder };
+  }
+
+  async revealBackupFolder() {}
 
   async getSettings() {
     return clone(this.settings);

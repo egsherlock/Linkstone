@@ -4,8 +4,8 @@
 //!
 //! The commands that change game files are real only in the `changes` build; the
 //! look-only build answers `notAvailableYet` from them, and `recover_pending` reports
-//! nothing to do. `backup_everything` and `cancel_backup` work in every build (a backup
-//! never writes under a game folder). `set_update_notice` is not offered yet: it answers
+//! nothing to do. `backup_everything`, `back_up_now`, `cancel_backup` and the Backups
+//! page's commands work in every build (a backup never writes under a game folder). `set_update_notice` is not offered yet: it answers
 //! `notAvailableYet` in every build.
 
 use std::sync::Arc;
@@ -21,8 +21,9 @@ use tauri_plugin_opener::OpenerExt;
 use crate::core::{AppCore, BringBackAnswers};
 use crate::wire::PartialCounts;
 use crate::wire::{
-    AppInfo, ApplyResult, BackupResult, BuildPlanRequest, HistoryResult, PickFolderResult,
-    PickOutcome, Plan, ProgressEvent, RecoveryReport, Settings, SystemPage, UiError, UndoPreview,
+    AppInfo, ApplyResult, BackUpNowResult, BackupFolderChange, BackupResult, BackupSettingsChange,
+    BackupsOverview, BuildPlanRequest, HistoryResult, PickFolderResult, PickOutcome, Plan,
+    ProgressEvent, RecoveryReport, Settings, SystemPage, UiError, UndoPreview,
 };
 
 type Res<T> = Result<T, UiError>;
@@ -349,6 +350,61 @@ pub async fn cancel_backup(core: Core<'_>) -> Res<()> {
     blocking(core, |c| {
         c.cancel_backup();
         Ok(())
+    })
+    .await
+}
+
+// ---------------------------------------------------------------------------------------
+// The Backups page (every build)
+
+#[tauri::command]
+pub async fn backups_overview(core: Core<'_>) -> Res<BackupsOverview> {
+    blocking(core, |c| Ok(c.backups_overview())).await
+}
+
+/// "Back up now": every version on the rail (or `versionIds`) into the backup folder, no
+/// picker, one set. Progress as `backupProgress` with `versionId`; `cancel_backup` stops it.
+#[tauri::command]
+pub async fn back_up_now(
+    core: Core<'_>,
+    version_ids: Option<Vec<String>>,
+    on_progress: Channel<ProgressEvent>,
+) -> Res<BackUpNowResult> {
+    blocking(core, move |c| {
+        c.back_up_now(version_ids, &forward(on_progress))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn set_backup_settings(
+    core: Core<'_>,
+    settings: BackupSettingsChange,
+) -> Res<BackupsOverview> {
+    blocking(core, move |c| c.set_backup_settings(settings)).await
+}
+
+/// "Change folder": the native folder picker, opened from Rust, then the checks.
+#[tauri::command]
+pub async fn change_backup_folder(app: AppHandle, core: Core<'_>) -> Res<BackupFolderChange> {
+    blocking(core, move |c| {
+        let picked = app
+            .dialog()
+            .file()
+            .blocking_pick_folder()
+            .and_then(|p| p.into_path().ok());
+        c.change_backup_folder(picked)
+    })
+    .await
+}
+
+/// "Show in File Explorer" for the backup folder. One backup's folder is
+/// `open_restore_point` with its id.
+#[tauri::command]
+pub async fn reveal_backup_folder(app: AppHandle, core: Core<'_>) -> Res<()> {
+    blocking(core, move |c| {
+        let path = c.backup_root_folder()?;
+        open_folder(&app, &path)
     })
     .await
 }

@@ -5,10 +5,13 @@ use std::ffi::OsStr;
 use linkstone_core::model::EncodedPath;
 use serde::{Deserialize, Serialize};
 
-use crate::{BackupOutcome, BackupPlan, LinkRecord, LinkRole, SkipReason, Skipped, WTF};
+use crate::{BackupOutcome, BackupPlan, LinkRecord, LinkRole, Reason, SkipReason, Skipped, WTF};
 
 pub const MANIFEST_FILE: &str = "Linkstone backup.json";
 pub const HOW_TO_FILE: &str = "How to put this back.txt";
+/// The manifest format written now. Version 2 added `backupId` and `reason`; a version 1
+/// manifest (without them) still reads, with both absent.
+pub const MANIFEST_FORMAT_VERSION: u32 = 2;
 
 /// `Linkstone backup.json`. Every path in it is relative to the copied `WTF` folder.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -16,6 +19,12 @@ pub const HOW_TO_FILE: &str = "How to put this back.txt";
 pub struct Manifest {
     pub format: String,
     pub format_version: u32,
+    /// Version 2: the app's id for this backup. Absent in version 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup_id: Option<String>,
+    /// Version 2: why it was made. Absent in version 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<Reason>,
     pub label: String,
     /// UTC, RFC 3339.
     pub made_at: String,
@@ -50,7 +59,9 @@ pub(crate) fn manifest(plan: &BackupPlan, files: &[ManifestFile], skipped: &[Ski
     let v = &plan.request.version_folder;
     Manifest {
         format: "linkstone-backup".into(),
-        format_version: 1,
+        format_version: MANIFEST_FORMAT_VERSION,
+        backup_id: Some(plan.request.backup_id.clone()),
+        reason: Some(plan.request.reason),
         label: plan.request.label.clone(),
         made_at: plan.planned_at.to_string(),
         source: ManifestSource {

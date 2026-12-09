@@ -54,6 +54,11 @@ describe('TauriBackend', () => {
     await b.setUpdateNotice({ on: true });
     await b.dismissQuestion({ versionId: 'v' });
     await b.dismissFoundLinked({ versionId: 'v' });
+    await b.backupsOverview();
+    await b.backUpNow({ versionIds: ['v'] }, progress);
+    await b.setBackupSettings({ beforeChange: true, scheduled: false, howOften: 'weekly', keep: 5 });
+    await b.changeBackupFolder();
+    await b.revealBackupFolder();
 
     expect(calls.map((c) => c.cmd)).toEqual([...COMMANDS]);
     const args = Object.fromEntries(calls.map((c) => [c.cmd, c.args]));
@@ -64,9 +69,11 @@ describe('TauriBackend', () => {
     expect(args.set_settings).toHaveProperty('settings.link', link);
     expect(args.set_account_prefs).toEqual({ versionId: 'v', accountId: 'a', include: true });
     expect(args.undo).toMatchObject({ historyId: 'h', acceptPartial: { have: 3, total: 5 } });
-    for (const cmd of ['apply_plan', 'undo', 'backup_everything']) {
+    for (const cmd of ['apply_plan', 'undo', 'backup_everything', 'back_up_now']) {
       expect(args[cmd]).toHaveProperty('onProgress');
     }
+    expect(args.back_up_now).toMatchObject({ versionIds: ['v'] });
+    expect(args.set_backup_settings).toEqual({ settings: { beforeChange: true, scheduled: false, howOften: 'weekly', keep: 5 } });
   });
 
   it('sends a cleared nickname as blank, and leaves an absent one out', async () => {

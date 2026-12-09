@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 use jiff::Timestamp;
 use linkstone_backup::{
     BackupOutcome, BackupPlan, Blocker, End, HOW_TO_FILE, LinkRole, MANIFEST_FILE, Manifest,
-    NativeTimes, Parts, Request, SetTimes, SkipReason, plan, run,
+    NativeTimes, Parts, Reason, Request, SetTimes, SkipReason, plan, run,
 };
 use linkstone_core::platform::{
     CopiedFile, CreatedLink, DirEntry, FileDigest, FileIdentity, FileInfo, FileLock, Fs, LinkKind,
@@ -63,6 +63,8 @@ impl Fx {
                 ("123456789#1".into(), "WoW1".into()),
                 ("123456789#2".into(), "WoW2".into()),
             ],
+            backup_id: "backup-test-1".into(),
+            reason: Reason::ByHand,
         }
     }
 
@@ -230,6 +232,79 @@ fn manifest_of(folder: &Path) -> Manifest {
     serde_json::from_slice(&std::fs::read(folder.join(MANIFEST_FILE)).unwrap()).unwrap()
 }
 
+/// The ledger names exactly what is in the folder the run made: every folder and file
+/// with its identity, every whole file with its length and SHA-256, the part-written file
+/// (if any) by identity; no more and no less. With no folder made, the ledger is empty.
+fn assert_ledger_exact(o: &BackupOutcome) {
+    use linkstone_core::platform::Identity;
+    let l = &o.ledger;
+    let Some(folder) = &o.folder else {
+        assert!(l.is_empty(), "no folder, yet a ledger: {l:?}");
+        return;
+    };
+    let n = Native::default();
+    assert_eq!(
+        Some(n.identity_no_follow(folder).unwrap()),
+        l.folder_identity,
+        "the folder's identity"
+    );
+    assert_eq!(
+        l.folder_name.as_ref().map(|x| x.as_os_str().to_os_string()),
+        folder.file_name().map(OsStr::to_os_string),
+        "the folder's name"
+    );
+    let mut dirs: BTreeMap<PathBuf, FileIdentity> = BTreeMap::new();
+    let mut files: BTreeMap<PathBuf, (FileIdentity, u64, String)> = BTreeMap::new();
+    fn walk(
+        n: &Native,
+        dir: &Path,
+        rel: PathBuf,
+        dirs: &mut BTreeMap<PathBuf, FileIdentity>,
+        files: &mut BTreeMap<PathBuf, (FileIdentity, u64, String)>,
+    ) {
+        for e in n.read_dir(dir).unwrap() {
+            let p = dir.join(&e.name);
+            let r = rel.join(&e.name);
+            match n.inspect(&p).unwrap() {
+                Node::Directory { identity, .. } => {
+                    dirs.insert(r.clone(), identity);
+                    walk(n, &p, r, dirs, files);
+                }
+                Node::File { identity, len, .. } => {
+                    files.insert(r, (identity, len, n.hash_file(&p).unwrap().sha256));
+                }
+                other => panic!("{r:?} in the backup is {other:?}"),
+            }
+        }
+    }
+    walk(&n, folder, PathBuf::new(), &mut dirs, &mut files);
+    let ledger_dirs: BTreeMap<PathBuf, FileIdentity> = l
+        .folders
+        .iter()
+        .map(|f| (f.path.to_path_buf(), f.identity))
+        .collect();
+    assert_eq!(ledger_dirs.len(), l.folders.len(), "a folder listed twice");
+    assert_eq!(ledger_dirs, dirs, "folders");
+    let mut ledger_files: BTreeMap<PathBuf, (FileIdentity, u64, String)> = l
+        .files
+        .iter()
+        .map(|f| (f.path.to_path_buf(), (f.identity, f.len, f.sha256.clone())))
+        .collect();
+    assert_eq!(ledger_files.len(), l.files.len(), "a file listed twice");
+    if let Some(p) = &l.partial {
+        let (id, _, _) = files
+            .remove(&p.path.to_path_buf())
+            .unwrap_or_else(|| panic!("the partial file {:?} is not there", p.path));
+        assert_eq!(id, p.identity, "the partial file's identity");
+        assert!(!ledger_files.contains_key(&p.path.to_path_buf()));
+    }
+    assert_eq!(
+        std::mem::take(&mut ledger_files),
+        files,
+        "files (identity, length, SHA-256)"
+    );
+}
+
 fn final_folder(o: &BackupOutcome) -> PathBuf {
     assert_eq!(o.end, End::Complete, "outcome: {o:?}");
     let f = o.folder.clone().unwrap();
@@ -286,6 +361,30 @@ fn a_faithful_copy_with_manifest_and_note() {
         ]
     );
     assert_eq!(fx.dest_names().len(), 1);
+    assert_ledger_exact(&o);
+    // Every copied file, the manifest and the note are in the ledger; the manifest's
+    // fingerprint is the one returned.
+    assert_eq!(o.ledger.files.len() as u64, o.files_copied + 2);
+    assert!(o.ledger.partial.is_none());
+    assert_eq!(
+        Some(
+            Native::default()
+                .hash_file(&f.join(MANIFEST_FILE))
+                .unwrap()
+                .sha256
+        ),
+        o.manifest_sha256
+    );
+    for mf in &m.files {
+        let rel = Path::new("WTF").join(mf.path.as_path());
+        let lf = o
+            .ledger
+            .files
+            .iter()
+            .find(|x| x.path.as_path() == rel)
+            .unwrap_or_else(|| panic!("{rel:?} not in the ledger"));
+        assert_eq!((lf.len, &lf.sha256), (mf.bytes, &mf.sha256));
+    }
 }
 
 #[test]
@@ -408,6 +507,8 @@ fn blockers_for(fx: &Fx, req: Request) -> Vec<Blocker> {
     let o = run(&env.parts(), &p, &mut |_| {}, &|| false);
     assert!(matches!(o.end, End::Refused { .. }), "{o:?}");
     assert!(o.folder.is_none());
+    assert!(o.ledger.is_empty(), "{:?}", o.ledger);
+    assert!(o.manifest_sha256.is_none());
     let _ = fx;
     p.blockers
 }
@@ -577,6 +678,7 @@ fn a_fault_at_each_write_call_leaves_the_source_and_reports_the_unfinished_folde
         let o = run(&parts, &p, &mut |_| {}, &|| false);
         assert!(matches!(o.end, End::Stopped { .. }), "call {k}: {o:?}");
         assert_unfinished(&fx, &o);
+        assert_ledger_exact(&o);
         assert_eq!(o.folder.is_some(), k > 1, "call {k}");
         assert_eq!(
             listing(fx.install.root()),
@@ -607,6 +709,7 @@ fn a_time_that_cannot_be_set_stops_the_run_unfinished() {
     let o = run(&parts, &p, &mut |_| {}, &|| false);
     assert_unfinished(&fx, &o);
     assert!(o.folder.is_some());
+    assert_ledger_exact(&o);
 }
 
 #[test]
@@ -627,6 +730,8 @@ fn cancel_between_files_stops_unfinished() {
     assert_eq!(o.end, End::Cancelled);
     assert_eq!(o.files_copied, 3);
     assert_unfinished(&fx, &o);
+    assert_ledger_exact(&o);
+    assert!(o.manifest_sha256.is_none());
 }
 
 #[test]
@@ -662,6 +767,8 @@ fn a_destination_that_fills_up_stops_unfinished_with_the_part_copy_reported() {
     assert!(matches!(o.end, End::Stopped { .. }), "{o:?}");
     assert_unfinished(&fx, &o);
     assert!(o.partial_file.is_some());
+    assert!(o.ledger.partial.is_some(), "the part copy is described");
+    assert_ledger_exact(&o);
     assert_eq!(o.files_copied, 2);
     assert_eq!(listing(fx.install.root()), before);
 }
@@ -865,6 +972,7 @@ fn a_file_that_keeps_changing_is_skipped_and_reported() {
     *spy.after_copy.lock().unwrap() = Some(change_settings_file(fx.install.guard(), &main, 2));
     let o = run_with_spy(&fx, &spy);
     let f = final_folder(&o);
+    assert_ledger_exact(&o);
     assert_eq!(o.files_not_copied, 1);
     assert_eq!(o.removed_own_files, 2);
     assert!(
@@ -893,6 +1001,7 @@ fn a_file_that_changes_once_is_copied_again() {
     *spy.after_copy.lock().unwrap() = Some(change_settings_file(fx.install.guard(), &main, 1));
     let o = run_with_spy(&fx, &spy);
     let f = final_folder(&o);
+    assert_ledger_exact(&o);
     assert_eq!(o.files_not_copied, 0);
     assert_eq!(o.removed_own_files, 1);
     assert_faithful(&fx.src_wtf(), &f.join("WTF"));
@@ -1131,6 +1240,11 @@ fn a_remote_spelling_the_plan_cannot_see_through_is_caught_from_the_games_side()
         }
     );
     assert!(o.folder.is_none());
+    assert!(
+        o.ledger.is_empty(),
+        "the folder made was removed: {:?}",
+        o.ledger
+    );
     assert_eq!(o.files_copied, 0);
     // Through the share the empty folder was made, found and removed: only the Account
     // folder's own time moved.
@@ -1199,6 +1313,69 @@ fn an_unfinished_folder_moved_into_the_game_mid_run_receives_nothing_more() {
         without_time_of(after, &account),
         without_time_of(before_game, &account)
     );
+}
+
+// ---------------------------------------------------------------------------------------
+// The manifest, version 2
+
+#[test]
+fn a_version_2_manifest_round_trips_with_its_id_and_reason() {
+    let fx = Fx::simple();
+    let (_, o) = backup(&fx);
+    let f = final_folder(&o);
+    let m = manifest_of(&f);
+    assert_eq!(m.format_version, 2);
+    assert_eq!(m.format_version, linkstone_backup::MANIFEST_FORMAT_VERSION);
+    assert_eq!(m.backup_id.as_deref(), Some("backup-test-1"));
+    assert_eq!(m.reason, Some(Reason::ByHand));
+    let json = serde_json::to_string(&m).unwrap();
+    assert!(json.contains("\"backupId\":\"backup-test-1\""), "{json}");
+    assert!(json.contains("\"reason\":\"byHand\""), "{json}");
+    let back: Manifest = serde_json::from_str(&json).unwrap();
+    assert_eq!(back, m);
+    for r in [Reason::ByHand, Reason::BeforeChange, Reason::Scheduled] {
+        let t = serde_json::to_string(&r).unwrap();
+        assert_eq!(serde_json::from_str::<Reason>(&t).unwrap(), r);
+    }
+}
+
+#[test]
+fn a_version_1_manifest_still_reads() {
+    let v1 = r#"{
+      "format": "linkstone-backup",
+      "formatVersion": 1,
+      "label": "Retail",
+      "madeAt": "2026-12-09T14:03:27Z",
+      "source": { "gameFolder": null, "versionFolder": null, "copiedFolder": "WTF" },
+      "files": [],
+      "links": [],
+      "skipped": [],
+      "totalFiles": 0,
+      "totalBytes": 0
+    }"#;
+    let m: Manifest = serde_json::from_str(v1).unwrap();
+    assert_eq!(m.format_version, 1);
+    assert_eq!(m.backup_id, None);
+    assert_eq!(m.reason, None);
+    assert_eq!(m.label, "Retail");
+    // Written again, it stays a version 1 manifest with nothing added.
+    let again = serde_json::to_string(&m).unwrap();
+    assert!(
+        !again.contains("backupId") && !again.contains("reason"),
+        "{again}"
+    );
+}
+
+/// The ledger survives being written down and read back (the app keeps one per backup).
+#[test]
+fn a_ledger_round_trips() {
+    let fx = Fx::simple();
+    let (_, o) = backup(&fx);
+    final_folder(&o);
+    let json = serde_json::to_string(&o.ledger).unwrap();
+    let back: linkstone_backup::Ledger = serde_json::from_str(&json).unwrap();
+    assert_eq!(back, o.ledger);
+    assert!(json.contains("folderIdentity"), "{json}");
 }
 
 // ---------------------------------------------------------------------------------------

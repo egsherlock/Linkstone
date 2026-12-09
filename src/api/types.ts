@@ -65,6 +65,9 @@ export type { ProgressEvent } from '../bindings/ProgressEvent';
 export type { FinishNote } from '../bindings/FinishNote';
 export type { ApplyResult } from '../bindings/ApplyResult';
 export type { BackupResult } from '../bindings/BackupResult';
+export type { BackupReason } from '../bindings/BackupReason';
+export type { BackUpNowResult } from '../bindings/BackUpNowResult';
+export type { BackUpNowVersion } from '../bindings/BackUpNowVersion';
 export type { SettingChange } from '../bindings/SettingChange';
 
 // ---------------------------------------------------------------- history
@@ -83,3 +86,18 @@ export type { RecoveryReport } from '../bindings/RecoveryReport';
 export type { Attention } from '../bindings/Attention';
 export type { AttentionKind } from '../bindings/AttentionKind';
 export type { PickFolderResult } from '../bindings/PickFolderResult';
+
+// ---------------------------------------------------------------- full backups (the Backups page)
+export type { BackupsOverview } from '../bindings/BackupsOverview';
+export type { BackupSettings } from '../bindings/BackupSettings';
+export type { BackupSettingsChange } from '../bindings/BackupSettingsChange';
+export type { HowOften } from '../bindings/HowOften';
+export type { BackupFolderView } from '../bindings/BackupFolderView';
+export type { BackupFolderState } from '../bindings/BackupFolderState';
+export type { BackupFolderWarning } from '../bindings/BackupFolderWarning';
+export type { BackupFolderChange } from '../bindings/BackupFolderChange';
+export type { BackupSet } from '../bindings/BackupSet';
+export type { BackupSetVersion } from '../bindings/BackupSetVersion';
+export type { BackupSetState } from '../bindings/BackupSetState';
+export type { BackupRecordState } from '../bindings/BackupRecordState';
+export type { BackgroundState } from '../bindings/BackgroundState';

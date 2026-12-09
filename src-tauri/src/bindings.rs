@@ -82,6 +82,11 @@ pub fn export_all(dir: &Path) -> Result<(), ExportError> {
     export::<w::FinishNote>(&cfg)?;
     export::<w::ApplyResult>(&cfg)?;
     export::<w::BackupResult>(&cfg)?;
+    export::<w::BackupReason>(&cfg)?;
+    export::<w::BackupSettingsChange>(&cfg)?;
+    export::<w::BackupsOverview>(&cfg)?;
+    export::<w::BackUpNowResult>(&cfg)?;
+    export::<w::BackupFolderChange>(&cfg)?;
 
     std::fs::write(dir.join("commands.ts"), commands_ts()).map_err(ExportError::from)?;
     Ok(())

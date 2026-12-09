@@ -41,7 +41,7 @@ verb on screen); accounts are named the way the Home screen names them (shown he
 2. Classifying what is at P
 3. Cases: existing state (EX), changing the main (MC), permissions (PM), locks (LK),
    file system (FS), crashes and the journal (CR), the copy step (CP), undo (UN),
-   multi-account safety (MA), the app itself (AP), macOS outline (MAC)
+   multi-account safety (MA), the app itself (AP), full backups (BK), macOS outline (MAC)
 4. Journal and recovery state machine
 5. Amendments to DESIGN.md and RESEARCH.md
 6. Test list for the builders
@@ -867,6 +867,73 @@ middle of an account's step; progress is read from the core.
 **AP-06 Copy report leaks personal data.** Replace the Windows user name, Battle.net numbers
 and login names with WoW labels; no email, realm or character names unless the user adds
 them.
+
+### Full backups (BK)
+
+Added 2026-12-09, night, with the first two steps of the full backups design
+(`DECISIONS.md` "full backups"): the record, the backup folder and `back_up_now`. Nothing
+here removes a backup; removal is a later step with its own review. A backup never writes
+under a game folder (`ARCHITECTURE.md` 6.13), so every case below is about the backup
+folder, the record and the timing. **As built** for each, tested on fake installs only
+(`src-tauri/tests/backups.rs`, `crates/linkstone-backup/tests/backup.rs`).
+
+**BK-01 The backup folder is missing.** A folder the person chose is gone (an unplugged
+drive, renamed, removed). Never made again in its place: the page shows it `missing` and
+`back_up_now` is refused (`destinationNotUsable`, `missing`) until the drive is back or
+another folder is chosen. The default folder ("Linkstone backups" in the user folder) is
+different: it is made, one level, by the first backup that needs it, through the backup's
+own writer, and only when a version is about to be backed up (not when the page is looked
+at, not when every version's game is running). Its parent must be a plain folder.
+
+**BK-02 The folder is a game or version folder, or inside one.** Refused when chosen and
+again before every backup (`destinationInsideGame`), by identity and by path form against
+every install root and version folder the scan knows (the same checks as N3-5), and the
+backup crate checks once more from the game's side. The write wrapper refuses any write
+inside a game folder whatever the checks said.
+
+**BK-03 The folder is inside Linkstone's own data folder.** Refused (`destinationNotUsable`,
+`insideAppData`), by the same identity and path-form checks: backups there would be lost
+with the app data and would mix with the record. A folder that merely contains the app data
+folder (the user folder) is allowed.
+
+**BK-04 The folder itself is a link** (junction, symbolic link, another reparse point).
+Refused (`destinationNotUsable`, `isLink`), so the backups' real place is the one the page
+shows. A default folder found to be a link after it was made is refused the same way.
+
+**BK-05 The game is opened during a backup.** Planning refuses a backup while the game
+runs; once it runs, the cancel check also asks, about every two seconds (the app's game
+wait), whether that version's game is running (by file identity, a process list that cannot
+be read counting as running, LK-03), and if so the backup stops between files with its
+folder left "(unfinished)" and recorded. The result says `gameStarted` (not `cancelled`), so
+the interface can tell it from the person's cancel. A file being copied when the game
+starts is still verified by hash after the copy; one that changed is copied again or
+skipped (the backup crate's rule).
+
+**BK-06 The record is missing, damaged, too large or unreadable.** The record of backups is
+`backups.json`, apart from the settings, so it can never take the settings with it. Records
+still in an older `app-settings.json` are moved once, even from a file over its cap, and
+leave it only after `backups.json` is written (tested with a 2 MB file). Damaged or over
+32 MiB: moved aside as `backups.json.<stamp>.damaged`, never deleted, and a new record begun
+that keeps saying earlier backups are not listed. Missing while ledgers exist: said the
+same way. Unreadable (a link at its name, N3-8, or a newer format): never read or written;
+backups made now are listed for the session. In every case the backups on disk are not
+touched, and nothing can look removable that is not: a record without a ledger (every
+moved record, and any whose ledger could not be written) is never removable, and a record
+that is lost lists nothing.
+
+**BK-07 A backup and a change at once.** Every backup holds the `writing` lock and then
+`backing_up`, always in that order. A change or an undo started while a backup runs is
+refused `busy` before anything is touched; a backup started while a change or another
+backup runs is refused `busy`. Start-up recovery runs before the interface can start a
+backup; were a backup already holding the lock, `recover_pending` would answer an empty
+report without marking recovery as run, so changes stay refused until it is asked again
+(to settle when backups can start on their own, with the schedule).
+
+**BK-08 Not enough space in the backup folder.** Planned per version: the files plus 64 MiB
+or 5 %, whichever is more. Refused with `notEnoughSpace` (drive, needed, free) for that
+version before its folder is made; the other versions of the set still run if they fit. A
+drive that fills during the copy stops that version "(unfinished)" with the part copy
+reported in its ledger.
 
 ### macOS outline (MAC)
 

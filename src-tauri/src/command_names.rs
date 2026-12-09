@@ -32,12 +32,17 @@ pub const COMMANDS: &[&str] = &[
     "set_update_notice",
     "dismiss_question",
     "dismiss_found_linked",
+    "backups_overview",
+    "back_up_now",
+    "set_backup_settings",
+    "change_backup_folder",
+    "reveal_backup_folder",
 ];
 
 // Commands that would change game files. In the look-only build each one answers
-// `notAvailableYet` (recover_pending answers an empty report), except
-// `backup_everything` and `cancel_backup`, which work in every build: a backup never
-// writes under a game folder.
+// `notAvailableYet` (recover_pending answers an empty report). The backup commands
+// (`backup_everything`, `back_up_now`, `cancel_backup` and the Backups page's) are not
+// listed: they work in every build, because a backup never writes under a game folder.
 pub const WRITE_COMMANDS: &[&str] = &[
     "recover_pending",
     "build_plan",

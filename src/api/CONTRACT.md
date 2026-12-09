@@ -23,9 +23,12 @@ Conventions:
   `preview_undo`, `undo`) with `UiError { code: 'notAvailableYet' }`, and
   `recover_pending` answers an empty report. The build with changes (`lookOnly` false)
   runs them for real. `set_update_notice` answers `notAvailableYet` in both builds for
-  now. `backup_everything` works in both builds (it never writes under a game folder).
+  now. `backup_everything`, `back_up_now` and the Backups page's commands work in both
+  builds (a backup never writes under a game folder).
 - One change at a time across the whole app: a second `apply_plan` or `undo` while one
-  runs resolves with `refused: { code: 'busy' }`.
+  runs resolves with `refused: { code: 'busy' }`. A backup counts as a change here: an
+  `apply_plan` or `undo` while a backup runs resolves with `refused: { code: 'busy' }`,
+  and a backup started while a change or another backup runs is rejected with `busy`.
 - The main of record lives with the install: when a version's history names a main, it
   wins over the main saved in preferences (which is corrected).
 - Progress: long commands take an `onProgress` channel (`tauri::ipc::Channel<ProgressEvent>`).
@@ -433,6 +436,37 @@ As the bindings have them.
 Mock: refuses old plan ids, unmatched answers and unmatched counts the same way; scenarios
 `planChangedUpdate`, `reviewNotes` (a read-only file), `undoThreeQuestions` (wrong counts),
 `undoTwoPartials` (two counts).
+
+## Additions: full backups, the record and the backup folder (2026-12-09, night)
+
+The first two steps of `docs/DECISIONS.md` "full backups": the record, the backup folder and
+the commands, without removal, without the backup before a change, without a schedule or a
+background start. As the bindings have them. Everything here is additive; `backup_everything`
+and `cancel_backup` are unchanged apart from the optional fields below.
+
+| Command | Request | Response | Notes |
+|---|---|---|---|
+| `backups_overview` | none | `BackupsOverview` | The Backups page. Reads only (each listed backup's folder is looked at and its manifest read). |
+| `back_up_now` | `{ versionIds?: VersionId[], onProgress }` | `BackUpNowResult` | Every version on the rail when `versionIds` is absent (hidden old installs left out), into the backup folder, no picker, one `setId`. Progress as `backupProgress` with `versionId`. `cancel_backup` stops it between files; versions not reached have `notStarted`. Rejected as a whole with `busy`, `destinationNotUsable` (detail `notChosen`, `missing`, `isLink`, `insideAppData`, `notAPlainFolder`, `readOnly`, `unreadable`) or `destinationInsideGame`; a version that cannot be backed up (`gameRunning`, `nothingToBackUp`, `notEnoughSpace`) has its own `error` and the others still run. The default folder is made by the first backup that needs it. |
+| `set_backup_settings` | `{ settings: BackupSettingsChange }` | `BackupsOverview` | Stores `beforeChange`, `scheduled`, `howOften`, `keep` (3, 5 or 10; anything else is rejected `unknown`). Nothing acts on them yet; lowering `keep` removes nothing. |
+| `change_backup_folder` | none | `BackupFolderChange` | The core opens the folder picker itself. Cancelled: `changed: false`. Refused with `destinationInsideGame` or `destinationNotUsable` (details as above). Backups already made are never moved or touched. |
+| `reveal_backup_folder` | none | none | "Show in File Explorer" for the backup folder; `destinationNotUsable` (`missing`, `notChosen`) when it is not there. One backup's folder: `open_restore_point` with its `backupId`. |
+
+| Where | Addition | Meaning |
+|---|---|---|
+| `BackupsOverview` | `{ settings: BackupSettings, folder: BackupFolderView, record: BackupRecordState, lastSet?: BackupSet, sets: BackupSet[], elsewhere: BackupSet[], background: { on, registered }, nextDue?, overdue?, running? }` | `sets`: in the backup folder now; `elsewhere`: in other folders (a folder used before, "Back up everything now"); both newest first. `background` is always `{ on: false, registered: false }`; `nextDue`, `overdue`, `running` are always absent in this build. |
+| `BackupSettings` | `{ beforeChange, scheduled, howOften: "daily" \| "twiceWeekly" \| "weekly", keep: 3 \| 5 \| 10, folder?: string, background }` | Defaults `true`, `false`, `weekly`, `5`, none (the default folder), `false`. Kept apart from `Settings`: `set_settings` never changes them. Only `folder` is acted on. |
+| `BackupFolderView` | `{ path?, state: "ok" \| "missing" \| "notUsable" \| "notChosen", isDefault, willBeMade?, refused?, bytesUsed?, freeBytes?, warnings: BackupFolderWarning[] }` | The default is "Linkstone backups" in the person's user folder; `willBeMade` until the first backup makes it. `refused` (with `notUsable`): `insideGame`, `insideAppData`, `isLink`, `notAPlainFolder`, `readOnly`, `unreadable`. `bytesUsed`: the backups recorded there that are still there. |
+| `BackupFolderWarning` | `{ kind: "cloudSynced", service? } \| { kind: "removable" } \| { kind: "network" } \| { kind: "sameDriveAsGame" }` | Said, never refused. |
+| `BackupSet` | `{ setId, when, reason, versions: BackupSetVersion[] }` | Versions backed up by one press. Older records each make a set of their own. |
+| `BackupSetVersion` | `{ backupId, versionId, label?, when, bytes, files, state: BackupSetState, reason, first?, gameStarted? }` | `state`: `{ kind: "ok" } \| { kind: "missing" } \| { kind: "unfinished", have, total } \| { kind: "damaged" }` (manifest missing, or not the one written). |
+| `BackupRecordState` | `"ok" \| "missing" \| "damaged" \| "tooLarge" \| "unreadable"` | The record of backups (`backups.json`). Not `ok`: some earlier backups are not listed (they are still on disk, untouched). `unreadable`: backups made now are listed until Linkstone closes. |
+| `BackupReason` | `"byHand" \| "beforeChange" \| "scheduled"` | Only `byHand` is made in this build. |
+| `BackUpNowResult` | `{ setId, versions: { versionId, result?: BackupResult, error?: UiError, notStarted? }[] }` | One line per version asked for, in rail order. |
+| `BackupFolderChange` | `{ changed, folder: BackupFolderView }` | |
+| `BackupResult` | `gameStarted?: true`, `backupId?: HistoryId` | `gameStarted`: stopped between files because that version's game was opened (`unfinished` too; `cancelled` absent: not a person's cancel). Also from `backup_everything`. `backupId`: when a folder was made. |
+| `ProgressEvent` `backupProgress` | `versionId?: VersionId` | The version being backed up; the counts are that version's. |
+| `HistoryEntry` | `reason?: BackupReason`, `first?: true` | On `backup` entries. |
 
 ## Status rules (for reference; the interface applies them)
 

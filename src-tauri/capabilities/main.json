@@ -35,6 +35,11 @@
     "allow-copy-report",
     "allow-set-update-notice",
     "allow-dismiss-question",
-    "allow-dismiss-found-linked"
+    "allow-dismiss-found-linked",
+    "allow-backups-overview",
+    "allow-back-up-now",
+    "allow-set-backup-settings",
+    "allow-change-backup-folder",
+    "allow-reveal-backup-folder"
   ]
 }

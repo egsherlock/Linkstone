@@ -15,6 +15,7 @@
 pub const CHANGES: bool = cfg!(feature = "changes");
 
 pub mod app_prefs;
+pub mod backups;
 pub mod bindings;
 pub mod close_guard;
 pub mod command_names;
@@ -209,6 +210,11 @@ pub fn run() {
             commands::set_update_notice,
             commands::dismiss_question,
             commands::dismiss_found_linked,
+            commands::backups_overview,
+            commands::back_up_now,
+            commands::set_backup_settings,
+            commands::change_backup_folder,
+            commands::reveal_backup_folder,
         ])
         .build(tauri::generate_context!());
     match result {

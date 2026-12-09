@@ -31,6 +31,11 @@ export const COMMANDS = [
   'set_update_notice',
   'dismiss_question',
   'dismiss_found_linked',
+  'backups_overview',
+  'back_up_now',
+  'set_backup_settings',
+  'change_backup_folder',
+  'reveal_backup_folder',
 ] as const;
 
 export type CommandName = (typeof COMMANDS)[number];

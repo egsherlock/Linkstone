@@ -20,6 +20,10 @@ import type {
   VersionId,
   BackupResult,
   PartialCounts,
+  BackupsOverview,
+  BackUpNowResult,
+  BackupSettingsChange,
+  BackupFolderChange,
 } from './types';
 
 export type OnProgress = (event: ProgressEvent) => void;
@@ -79,6 +83,16 @@ export interface Backend {
    * change is running; the app closes by itself when it ends. Returns the unsubscribe.
    */
   onCloseHeld(listener: (payload: { closesWhenDone: boolean }) => void): () => void;
+  /** The Backups page: settings, the backup folder, the sets made. */
+  backupsOverview(): Promise<BackupsOverview>;
+  /** Backs up these versions (absent: every version on the rail) into the backup folder, no picker. Progress as `backupProgress` with `versionId`; `cancelBackup` stops it. */
+  backUpNow(req: { versionIds?: VersionId[] }, onProgress: OnProgress): Promise<BackUpNowResult>;
+  /** Stores the four values and returns the page. */
+  setBackupSettings(settings: BackupSettingsChange): Promise<BackupsOverview>;
+  /** Opens the folder picker itself; checks and stores the folder. A cancelled picker returns `changed: false`. */
+  changeBackupFolder(): Promise<BackupFolderChange>;
+  /** "Show in File Explorer" for the backup folder (one backup: `openRestorePoint` with its id). */
+  revealBackupFolder(): Promise<void>;
 }
 
 /** True inside the Tauri window, false in a normal browser. */

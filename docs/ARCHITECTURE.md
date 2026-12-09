@@ -516,10 +516,19 @@ Decided 2026-12-09 (FAILURE-MODES A-05), built:
   `WTF`, so a "rename WTF" reset does not carry it off. Uninstalling the version takes its
   restore points with it; History says so. Whether Battle.net's "Scan and Repair" leaves
   the folder alone is unverified.
-- **App data** (Tauri's app local data folder, named after the identifier): preferences,
-  the record of backups made with "Back up everything now", and logs. Losing it loses
-  nothing that matters to the game (AP-02); the backups themselves stay where they were
-  saved.
+- **App data** (Tauri's app local data folder, named after the identifier): preferences
+  (`preferences.json`, `app-settings.json`, which also holds the full backups' settings),
+  the record of full backups (`backups.json`), one ledger per backup
+  (`backup-ledgers/<backup id>.json`), and logs. Losing it loses nothing that matters to the
+  game (AP-02); the backups themselves stay where they were saved. The record used to sit in
+  `app-settings.json`, whose 1 MiB cap would one day have thrown away the settings with it;
+  records found there are moved to `backups.json` once (an over-cap file is still read for
+  that, up to 64 MiB) and leave `app-settings.json` only after `backups.json` is written.
+  `backups.json` is written atomically through the scoped writer; a ledger is written once
+  as a fresh file moved to its name without replacing anything. A `backups.json` that is
+  damaged or over 32 MiB is moved aside (`backups.json.<stamp>.damaged`) and a new one begun
+  that remembers it; one that is missing while ledgers exist, or cannot be read (a link),
+  is said on the Backups page (FAILURE-MODES BK-06). None of this touches a backup.
 
 **The journal** (`linkstone_core::journal`): one JSON object per line,
 `{v, seq, op, unit, step, phase, ts, data, crc}`; `phase` is intent or done; `seq` strictly
@@ -679,6 +688,30 @@ Built, and available in both builds, because it never writes under a game folder
 - **In the app** (`src-tauri/src/core/backup.rs`): the picker is opened from Rust; writes go
   through `BackupFs` and `BackupTimes` only. Progress (`backupProgress`) and `cancel_backup`
   stop between files. The game must be closed and the destination must have room.
+- **The ledger and the manifest** (built 2026-12-09, night; `docs/DECISIONS.md` "full
+  backups", step 1): every run returns a ledger of what it created inside its folder (the
+  folder's own identity and name, each folder and file by relative path and identity, each
+  whole file's length and SHA-256, the part-written file if it stopped mid-file), on every
+  way it ends; and the SHA-256 of the manifest it wrote. The manifest is format version 2,
+  with `backupId` and `reason`; version 1 manifests still read. The ledger is what a later
+  removal of automatic backups will check against; nothing removes a backup yet.
+- **Full backups in the app** (step 2; `src-tauri/src/core/backup.rs`,
+  `src-tauri/src/core/backup_page.rs`, `src-tauri/src/backups.rs`): `back_up_now` backs up
+  one version or every version on the rail into **the backup folder** with no picker, as one
+  set; the default folder is "Linkstone backups" in the person's user folder, made by the
+  first backup that needs it through the backup's own writer. A folder is refused when it is
+  a game or version folder or inside one, inside the app data folder, a link, or not a
+  plain, writable, readable folder; it is warned about (never refused) when cloud-synced,
+  removable, on a network, or on a game's drive. Changing it moves nothing. Each backup is
+  recorded (root and its identity, the folder's name and identity, the manifest's SHA-256,
+  reason, set id, label, first complete backup of that version) with its ledger beside the
+  record; a record without a ledger can never be removed. Every backup holds the `writing`
+  lock and then `backing_up`, always in that order, so a backup and a change never overlap;
+  and its cancel check asks about every 2 s whether that version's game was opened, and
+  stops it (`gameStarted`). The settings block (`beforeChange`, `scheduled`, `howOften`,
+  `keep`, `folder`, `background`) is kept apart from `Settings`; only `folder` is acted on.
+  Not built yet: the backup before a change, the schedule, keeping and removing, the
+  background start and tray, and the page itself.
 
 ### 6.14 Closing while files change (`src-tauri/src/close_guard.rs`)
 

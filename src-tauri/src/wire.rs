@@ -425,6 +425,14 @@ pub struct HistoryEntry {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional, as = "Option<AccountIdTs>")]
     pub main_then: Option<String>,
+    /// `backup` entries: why the backup was made.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub reason: Option<BackupReason>,
+    /// `backup` entries: that version's first complete backup. Omitted otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub first: Option<bool>,
 }
 
 /// Why a History entry cannot be brought back.
@@ -961,7 +969,8 @@ pub enum ProgressEvent {
         done: u32,
         failed: u32,
     },
-    /// "Back up everything now", after each file.
+    /// "Back up everything now" and `back_up_now`, after each file. `versionId`: the
+    /// version being backed up (counts are that version's).
     BackupProgress {
         #[ts(type = "number")]
         files_done: u64,
@@ -971,6 +980,9 @@ pub enum ProgressEvent {
         bytes_done: u64,
         #[ts(type = "number")]
         bytes_total: u64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[ts(optional, as = "Option<VersionIdTs>")]
+        version_id: Option<String>,
     },
 }
 
@@ -1071,4 +1083,304 @@ pub struct BackupResult {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub cancelled: Option<bool>,
+    /// Stopped between files because this version's game was opened (not a person's
+    /// cancel; `cancelled` is then absent). Omitted otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub game_started: Option<bool>,
+    /// The backup's id (its History id) when a folder was made.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional, as = "Option<HistoryIdTs>")]
+    pub backup_id: Option<String>,
+}
+
+// ---------------------------------------------------------------------------------------
+// Full backups (the Backups page)
+
+/// Why a backup was made. Only `byHand` is made today.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum BackupReason {
+    ByHand,
+    BeforeChange,
+    Scheduled,
+}
+
+impl From<linkstone_backup::Reason> for BackupReason {
+    fn from(r: linkstone_backup::Reason) -> Self {
+        match r {
+            linkstone_backup::Reason::ByHand => BackupReason::ByHand,
+            linkstone_backup::Reason::BeforeChange => BackupReason::BeforeChange,
+            linkstone_backup::Reason::Scheduled => BackupReason::Scheduled,
+        }
+    }
+}
+
+/// How often scheduled backups run. Stored only: there is no schedule yet.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum HowOften {
+    Daily,
+    TwiceWeekly,
+    #[default]
+    Weekly,
+}
+
+/// The full backups' settings. Kept apart from `Settings`: `set_settings` never touches
+/// them. Only `folder` is acted on today; the rest are stored and returned.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupSettings {
+    /// Back up a version before every change (stored only: not built yet).
+    pub before_change: bool,
+    /// Backups on a schedule (stored only: not built yet).
+    pub scheduled: bool,
+    pub how_often: HowOften,
+    /// How many of the newest are kept besides the first (stored only: nothing is removed).
+    #[ts(type = "3 | 5 | 10")]
+    pub keep: u8,
+    /// The folder chosen; absent: the default ("Linkstone backups" in the user folder).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub folder: Option<String>,
+    /// Running in the background (stored only: never registered in this build).
+    pub background: bool,
+}
+
+/// `set_backup_settings`: the four values it stores.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupSettingsChange {
+    pub before_change: bool,
+    pub scheduled: bool,
+    pub how_often: HowOften,
+    #[ts(type = "3 | 5 | 10")]
+    pub keep: u8,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum BackupFolderState {
+    /// Usable (or the default, made when the first backup needs it: `willBeMade`).
+    Ok,
+    /// The folder chosen is not there (an unplugged drive, renamed, removed).
+    Missing,
+    /// It is there but cannot take backups: `refused` says why.
+    NotUsable,
+    /// No folder chosen and no user folder to put the default in.
+    NotChosen,
+}
+
+/// Reasons to think twice about a backup folder; none of them refuses it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum BackupFolderWarning {
+    /// Inside a folder a cloud service syncs: every backup would be uploaded.
+    CloudSynced {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        service: Option<String>,
+    },
+    /// On a removable drive.
+    Removable,
+    /// On a network drive or share.
+    Network,
+    /// On the same drive as a game: a failing drive takes both.
+    SameDriveAsGame,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupFolderView {
+    /// The folder, for display. Absent with `notChosen`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub path: Option<String>,
+    pub state: BackupFolderState,
+    /// The default folder (none was chosen).
+    pub is_default: bool,
+    /// The default folder is not there yet; the first backup makes it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub will_be_made: Option<bool>,
+    /// `notUsable`: why, as `destinationNotUsable` / `destinationInsideGame` details say it
+    /// (`insideGame`, `insideAppData`, `isLink`, `notAPlainFolder`, `readOnly`,
+    /// `unreadable`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub refused: Option<String>,
+    /// Bytes of the backups recorded in this folder that are still there.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub bytes_used: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub free_bytes: Option<u64>,
+    pub warnings: Vec<BackupFolderWarning>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum BackupSetState {
+    Ok,
+    /// The backup's folder is not there.
+    Missing,
+    /// It stopped before the end: `have` of `total` files.
+    Unfinished {
+        #[ts(type = "number")]
+        have: u64,
+        #[ts(type = "number")]
+        total: u64,
+    },
+    /// Its manifest is missing, or differs from the one written.
+    Damaged,
+}
+
+/// One version's backup in a set.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupSetVersion {
+    /// For `open_restore_point` ("Show in File Explorer").
+    #[ts(as = "HistoryIdTs")]
+    pub backup_id: String,
+    #[ts(as = "VersionIdTs")]
+    pub version_id: String,
+    /// How players named the version then ("Retail"); absent for older records.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub label: Option<String>,
+    #[ts(as = "TimeTs")]
+    pub when: String,
+    #[ts(type = "number")]
+    pub bytes: u64,
+    #[ts(type = "number")]
+    pub files: u64,
+    pub state: BackupSetState,
+    pub reason: BackupReason,
+    /// That version's first complete backup. Omitted otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub first: Option<bool>,
+    /// Stopped because the game was opened. Omitted otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub game_started: Option<bool>,
+}
+
+/// Versions backed up together by one press.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupSet {
+    pub set_id: String,
+    /// The first version's time.
+    #[ts(as = "TimeTs")]
+    pub when: String,
+    pub reason: BackupReason,
+    pub versions: Vec<BackupSetVersion>,
+}
+
+/// What the record of backups could be read as.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum BackupRecordState {
+    Ok,
+    /// The record file is gone though backups had been recorded: earlier backups are not
+    /// listed (they are still on disk).
+    Missing,
+    /// It was damaged: kept aside, a new one begun; earlier backups are not listed.
+    Damaged,
+    /// It was too large: kept aside, a new one begun; earlier backups are not listed.
+    TooLarge,
+    /// It cannot be read: backups made now are listed until Linkstone closes.
+    Unreadable,
+}
+
+impl From<crate::backups::RecordState> for BackupRecordState {
+    fn from(s: crate::backups::RecordState) -> Self {
+        use crate::backups::RecordState as R;
+        match s {
+            R::Ok => BackupRecordState::Ok,
+            R::Missing => BackupRecordState::Missing,
+            R::Damaged => BackupRecordState::Damaged,
+            R::TooLarge => BackupRecordState::TooLarge,
+            R::Unreadable => BackupRecordState::Unreadable,
+        }
+    }
+}
+
+/// Running in the background: always off and not registered in this build.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct BackgroundState {
+    pub on: bool,
+    pub registered: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupsOverview {
+    pub settings: BackupSettings,
+    pub folder: BackupFolderView,
+    pub record: BackupRecordState,
+    /// The newest set, wherever it is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub last_set: Option<BackupSet>,
+    /// Sets in the current backup folder, newest first.
+    pub sets: Vec<BackupSet>,
+    /// Sets in other folders (a folder used before, "Back up everything now"), newest
+    /// first. Never moved or removed.
+    pub elsewhere: Vec<BackupSet>,
+    pub background: BackgroundState,
+    /// When the next scheduled backup is due. Absent: there is no schedule yet.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional, as = "Option<TimeTs>")]
+    pub next_due: Option<String>,
+    /// Absent: there is no schedule yet.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub overdue: Option<bool>,
+    /// A backup is running now. Absent in this build.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub running: Option<bool>,
+}
+
+/// One version of `back_up_now`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct BackUpNowVersion {
+    #[ts(as = "VersionIdTs")]
+    pub version_id: String,
+    /// What was made, when a backup ran (absent when it was refused or not started).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub result: Option<BackupResult>,
+    /// Why it was refused, or what stopped it (with the existing codes).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub error: Option<UiError>,
+    /// Not started: the person cancelled during an earlier version. Omitted otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub not_started: Option<bool>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct BackUpNowResult {
+    pub set_id: String,
+    pub versions: Vec<BackUpNowVersion>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupFolderChange {
+    /// False when the picker was cancelled: nothing changed.
+    pub changed: bool,
+    pub folder: BackupFolderView,
 }
