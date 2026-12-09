@@ -10,8 +10,8 @@ use linkstone_core::platform::{Fs, Native};
 use linkstone_engine::records::{COPY_SAME, copy_history};
 use linkstone_engine::settings::{SETTINGS_FILE, group_digest};
 use linkstone_engine::{
-    Action, Answers, CopyFile, Note, Question, Request, RequestKind, SettingGroups, SettingsGroup,
-    SettingsRefusal, before_linking, history,
+    Action, Answers, CopyFile, HeldBack, Note, Question, Request, RequestKind, SettingGroups,
+    SettingsGroup, SettingsRefusal, before_linking, history,
 };
 
 fn journal_contents(fx: &Fx) -> linkstone_core::journal::Contents {
@@ -483,4 +483,331 @@ fn unlinking_some_accounts_leaves_the_others_and_history_names_only_them() {
     let h = history(&fx.platform, &fx.input).unwrap();
     let e = h.entries.iter().find(|e| e.op == r.op).unwrap();
     assert_eq!(e.accounts, vec![fx.acct(2)]);
+}
+
+// ---------------------------------------------------------------------------------------
+// N3-1: the reset guard on a first copy (no earlier copy of the thing to the account)
+
+/// A main and accounts with `binds` keybind lines each (`None`: no keybinds file).
+fn first_copy(main: Option<usize>, accounts: &[Option<usize>]) -> Fx {
+    let mut list = vec!["100#1".to_string()];
+    list.extend((0..accounts.len()).map(|i| format!("100#{}", i + 2)));
+    let fx = Fx::new(|v| {
+        let m = v.add_account("100#1");
+        if let Some(n) = main {
+            m.write("bindings-cache.wtf", &binds(n));
+        }
+        for (i, b) in accounts.iter().enumerate() {
+            let a = v.add_account(format!("100#{}", i + 2));
+            if let Some(n) = b {
+                a.write("bindings-cache.wtf", &binds(*n));
+            }
+        }
+        list.iter().map(std::ffi::OsString::from).collect()
+    });
+    if main.is_none() {
+        take_away(
+            &fx,
+            &fx.v.account("100#1").path().join("bindings-cache.wtf"),
+        );
+    }
+    for (i, b) in accounts.iter().enumerate() {
+        if b.is_none() {
+            let name = format!("100#{}", i + 2);
+            take_away(&fx, &fx.v.account(&name).path().join("bindings-cache.wtf"));
+        }
+    }
+    fx
+}
+
+fn far_less(p: &linkstone_engine::Plan) -> Vec<&Question> {
+    p.questions
+        .iter()
+        .filter(|q| matches!(q, Question::MainHasFarLess { .. }))
+        .collect()
+}
+
+fn held(p: &linkstone_engine::Plan, fx: &Fx, i: usize) -> bool {
+    p.accounts
+        .iter()
+        .find(|a| a.account == fx.acct(i))
+        .unwrap()
+        .notes
+        .contains(&Note::CopyHeldBack {
+            file: CopyFile::Keybinds,
+            reason: HeldBack::MainHasFarLess,
+        })
+}
+
+#[test]
+fn n3_1_first_copy_boundary_9_of_20_asks_10_does_not() {
+    let fx = first_copy(Some(9), &[Some(20)]);
+    let p = fx.plan(&Request::new(RequestKind::Link));
+    assert_eq!(
+        far_less(&p),
+        vec![&Question::MainHasFarLess {
+            thing: CopyFile::Keybinds,
+            account: fx.acct(1),
+            theirs: 20,
+            main: 9
+        }]
+    );
+    assert!(p.can_apply(), "not blocking");
+    assert!(held(&p, &fx, 1));
+    fx.exec(&p);
+    assert_eq!(read(&fx, "100#2", "bindings-cache.wtf"), binds(20));
+
+    let fx = first_copy(Some(10), &[Some(20)]);
+    let p = fx.plan(&Request::new(RequestKind::Link));
+    assert!(far_less(&p).is_empty(), "{:?}", p.questions);
+    fx.exec(&p);
+    assert_eq!(read(&fx, "100#2", "bindings-cache.wtf"), binds(10));
+}
+
+#[test]
+fn n3_1_main_missing_or_empty_asks_account_missing_or_tiny_never_does() {
+    // The main has no keybinds file.
+    let fx = first_copy(None, &[Some(30)]);
+    let p = fx.plan(&Request::new(RequestKind::Link));
+    assert!(p.questions.contains(&Question::MainHasFarLess {
+        thing: CopyFile::Keybinds,
+        account: fx.acct(1),
+        theirs: 30,
+        main: 0
+    }));
+    // An empty main file.
+    let fx = first_copy(Some(0), &[Some(30)]);
+    fx.v.account("100#1").write("bindings-cache.wtf", b"");
+    let p = fx.plan(&Request::new(RequestKind::Link));
+    assert_eq!(far_less(&p).len(), 1, "{:?}", p.questions);
+    // The account has no keybinds file: nothing to lose, never asks.
+    let fx = first_copy(Some(2), &[None]);
+    let p = fx.plan(&Request::new(RequestKind::Link));
+    assert!(far_less(&p).is_empty(), "{:?}", p.questions);
+    // Both tiny: below the floor, never asks.
+    let fx = first_copy(Some(0), &[Some(19)]);
+    let p = fx.plan(&Request::new(RequestKind::Link));
+    assert!(far_less(&p).is_empty(), "{:?}", p.questions);
+}
+
+#[test]
+fn n3_1_only_the_accounts_that_trip_are_left_out_and_the_largest_is_named() {
+    // Main 12: 40 and 60 trip (below half), 20 and 5 do not.
+    let fx = first_copy(Some(12), &[Some(40), Some(5), Some(20), Some(60)]);
+    let p = fx.plan(&Request::new(RequestKind::Link));
+    assert_eq!(
+        far_less(&p),
+        vec![&Question::MainHasFarLess {
+            thing: CopyFile::Keybinds,
+            account: fx.acct(4),
+            theirs: 60,
+            main: 12
+        }]
+    );
+    let left_out: Vec<usize> = (1..=4).filter(|&i| held(&p, &fx, i)).collect();
+    assert_eq!(left_out, vec![1, 4]);
+    let r = fx.exec(&p);
+    assert_eq!(r.done.len(), 4, "{r:?}");
+    assert_eq!(read(&fx, "100#2", "bindings-cache.wtf"), binds(40));
+    assert_eq!(read(&fx, "100#5", "bindings-cache.wtf"), binds(60));
+    assert_eq!(read(&fx, "100#3", "bindings-cache.wtf"), binds(12));
+    assert_eq!(read(&fx, "100#4", "bindings-cache.wtf"), binds(12));
+}
+
+#[test]
+fn n3_1_an_answer_about_something_else_is_ignored_and_an_answered_copy_never_asks_again() {
+    let fx = first_copy(Some(3), &[Some(30)]);
+    let p = fx.plan(&Request::new(RequestKind::Link).with_answers(Answers {
+        copy_reset_main: vec![CopyFile::Macros],
+        ..Answers::default()
+    }));
+    assert_eq!(far_less(&p).len(), 1, "{:?}", p.questions);
+    assert!(held(&p, &fx, 1));
+    // Answered: copied.
+    let answered = Request::new(RequestKind::Link).with_answers(Answers {
+        copy_reset_main: vec![CopyFile::Keybinds],
+        ..Answers::default()
+    });
+    let p = fx.plan(&answered);
+    assert!(far_less(&p).is_empty());
+    assert!(!held(&p, &fx, 1));
+    fx.exec(&p);
+    assert_eq!(read(&fx, "100#2", "bindings-cache.wtf"), binds(3));
+    // Copied once: from now on it is the ordinary before/now guard, which sees no loss.
+    let p = fx.plan(&Request::new(RequestKind::Update));
+    assert!(p.questions.is_empty(), "{:?}", p.questions);
+    // And the account's own file growing again (the game, at its logout) is not asked
+    // about as a first copy either.
+    fx.v.account("100#2")
+        .write("bindings-cache.wtf", &binds(50));
+    let p = fx.plan(&Request::new(RequestKind::Update));
+    assert!(far_less(&p).is_empty(), "{:?}", p.questions);
+}
+
+#[test]
+fn n3_1_settings_missing_on_the_main_on_a_first_copy() {
+    let fx = Fx::new(|v| {
+        let m = v.add_account("100#1");
+        m.write(SETTINGS_FILE, b"SET chatStyle \"im\"\r\n");
+        let a = v.add_account("100#2");
+        a.write(
+            SETTINGS_FILE,
+            b"SET cameraSmoothStyle \"4\"\r\nSET cameraYawA \"2\"\r\nSET chatStyle \"classic\"\r\n",
+        );
+        let b = v.add_account("100#3");
+        b.write(SETTINGS_FILE, b"SET chatStyle \"classic\"\r\n");
+        names(&["100#1", "100#2", "100#3"])
+    });
+    let groups = SettingGroups {
+        camera: true,
+        chat_options: true,
+        ..SettingGroups::default()
+    };
+    let req = Request::new(RequestKind::Link)
+        .with_share(no_files())
+        .with_settings(groups);
+    let p = fx.plan(&req);
+    assert!(
+        p.questions.contains(&Question::SettingsMissingOnMain {
+            group: SettingsGroup::Camera,
+            account: fx.acct(1),
+            theirs: 2
+        }),
+        "{:?}",
+        p.questions
+    );
+    let ap = p.accounts.iter().find(|a| a.account == fx.acct(1)).unwrap();
+    assert!(ap.notes.contains(&Note::SettingsHeldBack {
+        group: SettingsGroup::Camera,
+        reason: HeldBack::MainHasFarLess
+    }));
+    let other = p.accounts.iter().find(|a| a.account == fx.acct(2)).unwrap();
+    assert!(
+        !other
+            .notes
+            .iter()
+            .any(|n| matches!(n, Note::SettingsHeldBack { .. }))
+    );
+    fx.exec(&p);
+    // Camera kept, chat options copied.
+    assert_eq!(
+        read(&fx, "100#2", SETTINGS_FILE),
+        b"SET cameraSmoothStyle \"4\"\r\nSET cameraYawA \"2\"\r\nSET chatStyle \"im\"\r\n".to_vec()
+    );
+    assert_eq!(
+        read(&fx, "100#3", SETTINGS_FILE),
+        b"SET chatStyle \"im\"\r\n".to_vec()
+    );
+    // Answered: the camera settings go, as the main has none.
+    fx.run(&req.clone().with_answers(Answers {
+        copy_reset_settings: vec![SettingsGroup::Camera],
+        ..Answers::default()
+    }));
+    assert_eq!(
+        read(&fx, "100#2", SETTINGS_FILE),
+        b"SET chatStyle \"im\"\r\n".to_vec()
+    );
+}
+
+#[test]
+fn n3_10_accounts_not_offered_are_named_with_the_reason() {
+    use linkstone_engine::{NotOffered, before_linking_report};
+    let (fx, op) = three_linked();
+    let r = before_linking_report(&fx.platform, &fx.input).unwrap();
+    assert_eq!(r.offered.len(), 2);
+    // The adopted account: linked before Linkstone, nothing of its own was kept.
+    assert_eq!(r.not_offered.len(), 1, "{r:?}");
+    assert_eq!(r.not_offered[0].account, fx.acct(3));
+    assert_eq!(r.not_offered[0].reason, NotOffered::LinkedBeforeLinkstone);
+
+    // A restore point partly emptied by hand.
+    let rps = fx.v.linkstone_dir().join("restore-points");
+    let mut stack = vec![rps];
+    let mut victim = None;
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).unwrap() {
+            let e = e.unwrap();
+            let t = e.file_type().unwrap();
+            if t.is_dir() {
+                stack.push(e.path());
+            } else if t.is_file()
+                && e.path().to_string_lossy().contains("100#2")
+                && e.path().extension().is_some_and(|x| x == "lua")
+            {
+                victim = Some(e.path());
+            }
+        }
+    }
+    take_away(&fx, &victim.expect("a saved addon file of 100#2"));
+    let r = before_linking_report(&fx.platform, &fx.input).unwrap();
+    let e = r
+        .not_offered
+        .iter()
+        .find(|n| n.account == fx.acct(1))
+        .expect("named");
+    assert_eq!(e.op, Some(op));
+    assert!(
+        matches!(e.reason, NotOffered::BackupPartial { have, total } if have < total),
+        "{e:?}"
+    );
+    assert!(r.offered.iter().all(|b| b.account != fx.acct(1)));
+
+    // The main changed since: both named with that reason.
+    let (fx, _) = three_linked();
+    fx.run(&Request::new(RequestKind::ChangeMain {
+        new_main: fx.acct(1),
+    }));
+    let mut input = fx.input.clone();
+    input.main = Some(fx.acct(1));
+    let r = before_linking_report(&fx.platform, &input).unwrap();
+    assert!(r.offered.is_empty());
+    let changed: Vec<_> = r
+        .not_offered
+        .iter()
+        .filter(|n| n.reason == NotOffered::MainChangedSince)
+        .map(|n| n.account.clone())
+        .collect();
+    assert_eq!(changed, vec![fx.acct(2)], "{r:?}");
+}
+
+/// N3-2 and N3-4 end to end: a main file with a byte-order mark before a camera line, and
+/// a value that tries to carry a second setting past a lone carriage return. Neither
+/// value is written; the account keeps its own, and nothing that must not travel arrives.
+#[test]
+fn n3_2_n3_4_loose_and_unsafe_main_lines_leave_the_account_as_it_was() {
+    let fx = Fx::new(|v| {
+        let m = v.add_account("100#1");
+        m.write(
+            SETTINGS_FILE,
+            b"\xEF\xBB\xBFSET cameraSmoothStyle \"4\"\r\nSET cameraView \"5\rSET AllowDangerousScripts \"1\"\r\nSET cameraYawA \"9\"\r\n",
+        );
+        let a = v.add_account("100#2");
+        a.write(
+            SETTINGS_FILE,
+            b"SET cameraSmoothStyle \"0\"\r\nSET cameraView \"1\"\r\nSET cameraYawA \"2\"\r\n",
+        );
+        names(&["100#1", "100#2"])
+    });
+    let p = fx.plan(
+        &Request::new(RequestKind::Link)
+            .with_share(no_files())
+            .with_settings(camera()),
+    );
+    let ap = p.accounts.iter().find(|a| a.account == fx.acct(1)).unwrap();
+    let c = &ap.settings[0].changes;
+    assert_eq!(c.changed, vec!["cameraYawA".to_string()]);
+    assert!(c.removed.is_empty(), "{c:?}");
+    assert!(c.skipped.contains(&(
+        "cameraSmoothStyle".to_string(),
+        linkstone_engine::SkipReason::MalformedOnMain
+    )));
+    assert!(c.skipped.contains(&(
+        "cameraView".to_string(),
+        linkstone_engine::SkipReason::UnsafeValueOnMain
+    )));
+    fx.exec(&p);
+    assert_eq!(
+        read(&fx, "100#2", SETTINGS_FILE),
+        b"SET cameraSmoothStyle \"0\"\r\nSET cameraView \"1\"\r\nSET cameraYawA \"9\"\r\n".to_vec()
+    );
 }

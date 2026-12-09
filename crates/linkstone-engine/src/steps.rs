@@ -821,6 +821,9 @@ pub(crate) fn run(
             let target = read_settings(fs, &ctx.abs(&spec.target))?;
             let names: Vec<&str> = spec.names.iter().map(String::as_str).collect();
             let merged = crate::settings::merge(main.as_deref(), target.as_deref(), &names);
+            if merged.refused {
+                return Err(unexpected("the merged settings file failed its check"));
+            }
             if restore::sha256_hex(&merged.bytes) != *sha {
                 return Err(unexpected("the settings files changed since the plan"));
             }
@@ -1284,6 +1287,9 @@ pub enum SettingsRefusal {
     TooLarge,
     /// A link (never followed) or a folder.
     NotAPlainFile,
+    /// N3-4: the merged file failed the check made after composing it; the account's
+    /// file is left exactly as it is.
+    ComposedCheckFailed,
 }
 
 /// Read a settings file: `None` when absent; refused when it is a link, a folder or over

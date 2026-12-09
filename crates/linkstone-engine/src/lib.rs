@@ -33,15 +33,16 @@ pub use error::{EngineError, InUseCause};
 pub use exec::{AccountFailure, ExecOptions, ExecReport, exec};
 pub use game::{GameCheck, NotRunning, ProcessGameCheck};
 pub use history::{
-    BackupState, BeforeLinking, EntryState, History, HistoryEntry, MovedBack, NotUndoable,
-    OlderBackup, before_linking, history,
+    BackupState, BeforeLinking, BeforeLinkingReport, EntryState, History, HistoryEntry, MovedBack,
+    NotOffered, NotOfferedAccount, NotUndoable, OlderBackup, before_linking, before_linking_report,
+    history,
 };
 pub use input::{
     AccountInput, Answers, CopyFile, Loss, Request, RequestKind, SettingGroups, VersionInput,
     Winner,
 };
 pub use plan::{
-    AccountPlan, Action, Blocker, Change, Note, OpKind, Plan, Question, SettingsChange,
+    AccountPlan, Action, Blocker, Change, HeldBack, Note, OpKind, Plan, Question, SettingsChange,
     current_main, plan,
 };
 pub use progress::{AccountStep, NullSink, ProgressEvent, ProgressSink, VecSink};

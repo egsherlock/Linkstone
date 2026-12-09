@@ -232,6 +232,17 @@ pub enum Note {
     SameFolderAsAnother,
     /// A settings file (the main's, or this account's) is a link, a folder or over the
     /// size cap: no settings are copied to this account and its file is left alone.
+    /// The reset guard held this copy back for this account until the question is
+    /// answered; the account keeps its own file.
+    CopyHeldBack {
+        file: CopyFile,
+        reason: HeldBack,
+    },
+    /// The same for a settings group: the account keeps its own values for it.
+    SettingsHeldBack {
+        group: SettingsGroup,
+        reason: HeldBack,
+    },
     SettingsFileRefused {
         on_main: bool,
         reason: crate::steps::SettingsRefusal,
@@ -277,6 +288,40 @@ pub enum Question {
         before: u64,
         now: u64,
     },
+    /// N3-1: a first copy (no earlier copy of `thing` to this account, as on a first link
+    /// or after a lost history): the main's file holds far less than an account's own
+    /// (`main` against `theirs`, in the thing's measure, same floors and fraction as
+    /// `MainLooksReset`). `account` is the one holding the most among those that trip.
+    /// Not blocking: unless `Answers::copy_reset_main` names `thing`, it is left out for
+    /// the accounts that trip, and only those (each gets `Note::CopyHeldBack`).
+    MainHasFarLess {
+        thing: CopyFile,
+        account: AccountId,
+        theirs: u64,
+        main: u64,
+    },
+    /// N3-1 for settings: on a first copy the main's file is missing, empty or holds none
+    /// of `group`'s settings while an account holds some (`theirs`, the most among those
+    /// that trip). Answered by `Answers::copy_reset_settings`; unanswered, the group is
+    /// left out for those accounts only (each gets `Note::SettingsHeldBack`).
+    SettingsMissingOnMain {
+        group: SettingsGroup,
+        account: AccountId,
+        theirs: u64,
+    },
+}
+
+/// Why a copy was held back for an account (the reset guard, IMPROVEMENTS 1.3 and N3-1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum HeldBack {
+    /// The main's file lost most of what the accounts hold from the last copy
+    /// (`Question::MainLooksReset` or `Question::SettingsLookReset`): left out for every
+    /// account in this run.
+    MainLooksReset,
+    /// First copy: the main holds far less than this account's own file
+    /// (`Question::MainHasFarLess` or `Question::SettingsMissingOnMain`).
+    MainHasFarLess,
 }
 
 impl Question {
@@ -829,6 +874,9 @@ struct Builder<'a> {
     /// IMPROVEMENTS 1.3: per thing key, whether it is left out of this run because the main looks
     /// reset (decided once per build).
     reset_seen: HashMap<String, bool>,
+    /// N3-1: per thing key, the accounts left out because the main holds far less than
+    /// their own file on a first copy (decided once per build).
+    far_less: HashMap<String, BTreeSet<usize>>,
 }
 
 /// One unit under construction.
@@ -1127,6 +1175,7 @@ pub(crate) fn build(
         hash,
         last_copy: BTreeMap::new(),
         reset_seen: HashMap::new(),
+        far_less: HashMap::new(),
     };
     if let Some(c) = &b.s.contents {
         for f in crate::records::copy_history(c) {
@@ -1751,7 +1800,8 @@ impl Builder<'_> {
             let src_rel = account_rel(&main_folder).join(name);
             let src = self.version.folder.join(&src_rel);
             // IMPROVEMENTS 1.3: a main whose file looks reset is not copied without an answer.
-            if self.main_looks_reset(file, &src) {
+            if let Some(reason) = self.held_back(j, file, &src) {
+                notes.push(Note::CopyHeldBack { file, reason });
                 continue;
             }
             let src_info = match fs.file_info(&src) {
@@ -3269,6 +3319,17 @@ fn reset_measure(file: CopyFile, bytes: Option<&[u8]>) -> u64 {
     }
 }
 
+/// A file read for the reset guard's measures: absent, a link, a folder or over the
+/// settings size cap reads as nothing.
+fn read_measured(fs: &dyn linkstone_core::platform::Fs, p: &Path) -> Option<Vec<u8>> {
+    match fs.file_info(p) {
+        Ok(i) if !i.is_dir && !i.is_link && i.len <= crate::settings::MAX_SETTINGS_FILE => {
+            fs.read_file(p).ok()
+        }
+        _ => None,
+    }
+}
+
 fn reset_floor(file: CopyFile) -> u64 {
     match file {
         CopyFile::Keybinds => RESET_FLOOR_BINDS,
@@ -3302,14 +3363,7 @@ impl Builder<'_> {
             return *r;
         }
         let fs = self.fs();
-        let read = |p: &Path| -> Option<Vec<u8>> {
-            match fs.file_info(p) {
-                Ok(i) if !i.is_dir && !i.is_link && i.len <= crate::settings::MAX_SETTINGS_FILE => {
-                    fs.read_file(p).ok()
-                }
-                _ => None,
-            }
-        };
+        let read = |p: &Path| read_measured(fs, p);
         let now = reset_measure(file, read(src).as_deref());
         let before = self
             .holders(&thing_key(file), file.file_name())
@@ -3335,6 +3389,110 @@ impl Builder<'_> {
         }
         self.reset_seen.insert(thing_key(file), leave_out);
         leave_out
+    }
+
+    /// Whether `file` is held back for account `j`: the before/now guard for every
+    /// account, then (N3-1) the first-copy guard for the accounts it trips.
+    fn held_back(&mut self, j: usize, file: CopyFile, src: &Path) -> Option<HeldBack> {
+        if self.main_looks_reset(file, src) {
+            return Some(HeldBack::MainLooksReset);
+        }
+        let key = thing_key(file);
+        if !self.far_less.contains_key(&key) {
+            let trips = self.first_copy_check(file, src);
+            self.far_less.insert(key.clone(), trips);
+        }
+        self.far_less[&key]
+            .contains(&j)
+            .then_some(HeldBack::MainHasFarLess)
+    }
+
+    /// N3-1: the accounts in this run with no earlier copy of `file` whose own file the
+    /// main's falls below, by the same floors and fraction as the before/now guard. Raises
+    /// `MainHasFarLess` once and returns them, unless the request answered it.
+    fn first_copy_check(&mut self, file: CopyFile, src: &Path) -> BTreeSet<usize> {
+        let fs = self.fs();
+        let holders = self.holders(&thing_key(file), file.file_name());
+        let main = reset_measure(file, read_measured(fs, src).as_deref());
+        let mut trips: Vec<(usize, u64)> = Vec::new();
+        for j in self.chosen() {
+            if self.s.accounts[j].dir_problem.is_some() || holders.contains(&j) {
+                continue;
+            }
+            let p = self.s.accounts[j].dir.join(file.file_name());
+            let theirs = reset_measure(file, read_measured(fs, &p).as_deref());
+            if theirs >= reset_floor(file) && main * 100 < theirs * RESET_FRACTION_PERCENT {
+                trips.push((j, theirs));
+            }
+        }
+        let Some(&(top, theirs)) = trips
+            .iter()
+            .max_by_key(|(j, t)| (*t, std::cmp::Reverse(*j)))
+        else {
+            return BTreeSet::new();
+        };
+        self.s.basis.push(format!(
+            "far less {file:?} {main} {:?}",
+            trips.iter().map(|(j, t)| (*j, *t)).collect::<Vec<_>>()
+        ));
+        if self.request.answers.copy_reset_main.contains(&file) {
+            return BTreeSet::new();
+        }
+        self.questions.push(Question::MainHasFarLess {
+            thing: file,
+            account: self.s.accounts[top].input.id.clone(),
+            theirs,
+            main,
+        });
+        trips.into_iter().map(|(j, _)| j).collect()
+    }
+
+    /// N3-1 for settings: the accounts in this run with no earlier copy of `group` that
+    /// hold some of its settings while the main holds none.
+    fn settings_first_copy(
+        &mut self,
+        group: SettingsGroup,
+        main: Option<&[u8]>,
+    ) -> BTreeSet<usize> {
+        use crate::settings::{self as cs, SETTINGS_FILE};
+        if cs::group_count(main, group) > 0 {
+            return BTreeSet::new();
+        }
+        let fs = self.fs();
+        let holders = self.holders(group.key(), SETTINGS_FILE);
+        let mut trips: Vec<(usize, u64)> = Vec::new();
+        for j in self.chosen() {
+            if self.s.accounts[j].dir_problem.is_some() || holders.contains(&j) {
+                continue;
+            }
+            let p = self.s.accounts[j].dir.join(SETTINGS_FILE);
+            if let Ok(Ok(b)) = crate::steps::read_settings_checked(fs, &p) {
+                let theirs = cs::group_count(b.as_deref(), group);
+                if theirs > 0 {
+                    trips.push((j, theirs));
+                }
+            }
+        }
+        let Some(&(top, theirs)) = trips
+            .iter()
+            .max_by_key(|(j, t)| (*t, std::cmp::Reverse(*j)))
+        else {
+            return BTreeSet::new();
+        };
+        self.s.basis.push(format!(
+            "missing on main {} {:?}",
+            group.key(),
+            trips.iter().map(|(j, t)| (*j, *t)).collect::<Vec<_>>()
+        ));
+        if self.request.answers.copy_reset_settings.contains(&group) {
+            return BTreeSet::new();
+        }
+        self.questions.push(Question::SettingsMissingOnMain {
+            group,
+            account: self.s.accounts[top].input.id.clone(),
+            theirs,
+        });
+        trips.into_iter().map(|(j, _)| j).collect()
     }
 
     /// `docs/COPY-OPTIONS.md` section 6: the chosen settings groups for one account, as
@@ -3383,8 +3541,18 @@ impl Builder<'_> {
         // while the accounts hold it from the last copy.
         let mut active = Vec::new();
         for g in groups {
-            if let Some(leave_out) = self.reset_seen.get(g.key()) {
-                if !*leave_out {
+            if let Some(leave_out) = self.reset_seen.get(g.key()).copied() {
+                if leave_out {
+                    notes.push(Note::SettingsHeldBack {
+                        group: g,
+                        reason: HeldBack::MainLooksReset,
+                    });
+                } else if self.settings_held_for(j, g, main.as_deref()) {
+                    notes.push(Note::SettingsHeldBack {
+                        group: g,
+                        reason: HeldBack::MainHasFarLess,
+                    });
+                } else {
                     active.push(g);
                 }
                 continue;
@@ -3414,7 +3582,17 @@ impl Builder<'_> {
                 });
             }
             self.reset_seen.insert(g.key().to_string(), leave_out);
-            if !leave_out {
+            if leave_out {
+                notes.push(Note::SettingsHeldBack {
+                    group: g,
+                    reason: HeldBack::MainLooksReset,
+                });
+            } else if self.settings_held_for(j, g, main.as_deref()) {
+                notes.push(Note::SettingsHeldBack {
+                    group: g,
+                    reason: HeldBack::MainHasFarLess,
+                });
+            } else {
                 active.push(g);
             }
         }
@@ -3426,6 +3604,13 @@ impl Builder<'_> {
             .flat_map(|g| g.names().iter().copied())
             .collect();
         let merged = cs::merge(main.as_deref(), target.as_deref(), &names);
+        if merged.refused {
+            notes.push(Note::SettingsFileRefused {
+                on_main: false,
+                reason: crate::steps::SettingsRefusal::ComposedCheckFailed,
+            });
+            return Ok(());
+        }
         let mut any_change = false;
         let mut changes = Vec::new();
         for g in &active {
@@ -3517,6 +3702,15 @@ impl Builder<'_> {
         }
         p.settings.extend(changes);
         Ok(())
+    }
+
+    fn settings_held_for(&mut self, j: usize, g: SettingsGroup, main: Option<&[u8]>) -> bool {
+        let key = format!("settings:{}", g.key());
+        if !self.far_less.contains_key(&key) {
+            let trips = self.settings_first_copy(g, main);
+            self.far_less.insert(key.clone(), trips);
+        }
+        self.far_less[&key].contains(&j)
     }
 
     /// Finding A for a settings group: its values already equal the main's.

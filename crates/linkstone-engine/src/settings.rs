@@ -257,6 +257,46 @@ enum Kind<'a> {
 }
 
 fn classify(body: &[u8]) -> Kind<'_> {
+    match strict(body) {
+        Kind::Unknown => match loose_name(body) {
+            Some(name) => Kind::MalformedSet { name },
+            None => Kind::Unknown,
+        },
+        k => k,
+    }
+}
+
+/// N3-2, N3-3: a line that probably sets a name although the strict reading does not take
+/// it (a byte-order mark, leading spaces or tabs, any case of `set`, any run of spaces or
+/// tabs after it). Only ever used to skip that name; never to write.
+fn loose_name(body: &[u8]) -> Option<&[u8]> {
+    let mut rest = body.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(body);
+    while let [b' ' | b'\t', tail @ ..] = rest {
+        rest = tail;
+    }
+    if rest.len() < 4 || !rest[..3].eq_ignore_ascii_case(b"set") {
+        return None;
+    }
+    rest = &rest[3..];
+    let blanks = rest
+        .iter()
+        .take_while(|b| matches!(b, b' ' | b'\t'))
+        .count();
+    if blanks == 0 {
+        return None;
+    }
+    rest = &rest[blanks..];
+    let n = rest.iter().take_while(|&&b| is_name_byte(b)).count();
+    (n > 0).then(|| &rest[..n])
+}
+
+/// N3-4: a value that is never written: a quote, or any control byte (CR, LF, NUL, tab
+/// and the rest), which a reader could take as the end of the value or the line.
+fn unsafe_value(value: &[u8]) -> bool {
+    value.iter().any(|&b| b < 0x20 || b == 0x7f || b == b'"')
+}
+
+fn strict(body: &[u8]) -> Kind<'_> {
     let Some(rest) = body.strip_prefix(b"SET ") else {
         return Kind::Unknown;
     };
@@ -322,6 +362,8 @@ pub enum SkipReason {
     MalformedOnMain,
     /// Rule 4: the account's file has a `SET` line for it that does not fit the format.
     MalformedOnAccount,
+    /// N3-4: the main's value holds a quote or a control byte: never written.
+    UnsafeValueOnMain,
 }
 
 /// What a merge does for the names of one group.
@@ -354,6 +396,11 @@ pub struct Merge {
     pub unchanged: bool,
     /// Per name in the order given: what happened, by the name as listed.
     pub per_name: Vec<(String, NameOutcome)>,
+    /// N3-4: the composed file failed the check made after composing it (a line it added
+    /// is not a chosen setting in the strict form, a must-not-travel name appeared, or the
+    /// line count is not the one computed). Nothing is to be written; `bytes` is the
+    /// account's own.
+    pub refused: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -418,12 +465,18 @@ pub fn merge(main: Option<&[u8]>, target: Option<&[u8]>, names: &[&str]) -> Merg
         }
         let (mf, m_bad) = m.find(&key);
         let (tf, t_bad) = t.find(&key);
+        let main_unsafe = mf.iter().any(|&i| match &m.kinds[i] {
+            Kind::Setting { value, .. } => unsafe_value(value),
+            _ => false,
+        });
         let outcome = if m_bad {
             NameOutcome::Skipped(SkipReason::MalformedOnMain)
         } else if mf.len() > 1 || tf.len() > 1 {
             NameOutcome::Skipped(SkipReason::Duplicate)
         } else if t_bad {
             NameOutcome::Skipped(SkipReason::MalformedOnAccount)
+        } else if main_unsafe {
+            NameOutcome::Skipped(SkipReason::UnsafeValueOnMain)
         } else {
             match (mf.first(), tf.first()) {
                 (Some(&mi), Some(&ti)) => {
@@ -487,7 +540,16 @@ pub fn merge(main: Option<&[u8]>, target: Option<&[u8]>, names: &[&str]) -> Merg
             }
         }
     }
-    let unchanged = out == target_bytes;
+    let added = per_name
+        .iter()
+        .filter(|(_, o)| *o == NameOutcome::Added)
+        .count();
+    let removed = per_name
+        .iter()
+        .filter(|(_, o)| *o == NameOutcome::Removed)
+        .count();
+    let refused = !composed_ok(&t, &out, names, t.lines.len() + added - removed);
+    let unchanged = refused || out == target_bytes;
     Merge {
         bytes: if unchanged {
             target_bytes.to_vec()
@@ -496,7 +558,42 @@ pub fn merge(main: Option<&[u8]>, target: Option<&[u8]>, names: &[&str]) -> Merg
         },
         unchanged,
         per_name,
+        refused,
     }
+}
+
+/// N3-4: the composed file read back strictly. Every line that was not in the account's
+/// file must be a strict setting line for a chosen name with a value that may be written;
+/// no line that was not there before may name a must-not-travel setting, read strictly or
+/// loosely; and the number of lines is the one computed from the changes.
+fn composed_ok(original: &Parsed, out: &[u8], names: &[&str], expected_lines: usize) -> bool {
+    let before: std::collections::HashSet<&[u8]> =
+        original.lines.iter().map(|l| l.body()).collect();
+    let composed = lines(out);
+    if composed.len() != expected_lines {
+        return false;
+    }
+    let chosen = |n: &[u8]| names.iter().any(|c| c.as_bytes().eq_ignore_ascii_case(n));
+    let forbidden = |n: &[u8]| {
+        MUST_NOT_TRAVEL
+            .iter()
+            .any(|c| c.as_bytes().eq_ignore_ascii_case(n))
+    };
+    composed.iter().all(|l| {
+        let body = l.body();
+        if before.contains(body) {
+            return true;
+        }
+        if loose_name(body).is_some_and(forbidden) {
+            return false;
+        }
+        match strict(body) {
+            Kind::Setting { name, value } => {
+                chosen(name) && !forbidden(name) && !unsafe_value(value)
+            }
+            _ => false,
+        }
+    })
 }
 
 /// The main's setting line with the target's spelling of the name.
@@ -533,6 +630,10 @@ pub fn group_digest(bytes: Option<&[u8]>, group: SettingsGroup) -> String {
         match found.first() {
             Some(&i) => {
                 if let Kind::Setting { value, .. } = &p.kinds[i] {
+                    if unsafe_value(value) {
+                        h.update(b"\x00unusable\n");
+                        continue;
+                    }
                     h.update(b"=");
                     h.update(value);
                     h.update(b"\n");
@@ -637,9 +738,6 @@ mod tests {
 
     #[test]
     fn rule_3_value_is_between_the_first_and_last_quote() {
-        let main = b"SET cameraSmoothStyle \"a \"quoted\" b\"\r\n";
-        let m = merge(Some(main), Some(b"SET cameraSmoothStyle \"0\"\r\n"), CAM);
-        assert_eq!(m.bytes, main.to_vec());
         assert_eq!(
             classify(b"SET cameraSmoothStyle \"a \"quoted\" b\""),
             Kind::Setting {
@@ -647,6 +745,130 @@ mod tests {
                 value: b"a \"quoted\" b"
             }
         );
+        // N3-4: such a value is read, but never written.
+        let main = b"SET cameraSmoothStyle \"a \"quoted\" b\"\r\n";
+        let target = b"SET cameraSmoothStyle \"0\"\r\n";
+        let m = merge(Some(main), Some(target), CAM);
+        assert!(m.unchanged);
+        assert!(m.per_name.contains(&(
+            "cameraSmoothStyle".into(),
+            NameOutcome::Skipped(SkipReason::UnsafeValueOnMain)
+        )));
+    }
+
+    /// N3-2: a main line the strict reading does not take never counts as absent, so the
+    /// account's value stays exactly as it is.
+    #[test]
+    fn n3_2_a_loosely_written_main_line_skips_the_name_for_every_account() {
+        let target: &[u8] = b"SET cameraSmoothStyle \"0\"\r\nSET mine \"1\"\r\n";
+        for main in [
+            &b"\xEF\xBB\xBFSET cameraSmoothStyle \"4\"\r\n"[..],
+            b"SET  cameraSmoothStyle \"4\"\r\n",
+            b"SET\tcameraSmoothStyle \"4\"\r\n",
+            b"  SET cameraSmoothStyle \"4\"\r\n",
+            b"\tSET cameraSmoothStyle \"4\"\r\n",
+            b"set cameraSmoothStyle \"4\"\r\n",
+            b"Set \t camerasmoothstyle \"4\"\r\n",
+            b"SET cameraSmoothStyle 4\r\n",
+        ] {
+            let m = merge(Some(main), Some(target), CAM);
+            assert!(m.unchanged, "{:?}", String::from_utf8_lossy(main));
+            assert!(m.per_name.contains(&(
+                "cameraSmoothStyle".into(),
+                NameOutcome::Skipped(SkipReason::MalformedOnMain)
+            )));
+        }
+    }
+
+    /// N3-3: an account line the strict reading does not take is never doubled.
+    #[test]
+    fn n3_3_a_loosely_written_account_line_is_never_given_a_second_line() {
+        let main = b"SET cameraSmoothStyle \"4\"\r\n";
+        for target in [
+            &b"\xEF\xBB\xBFSET cameraSmoothStyle \"0\"\r\nSET mine \"1\"\r\n"[..],
+            b"SET\tcameraSmoothStyle \"0\"\r\n",
+            b" set CAMERASMOOTHSTYLE \"0\"\n",
+        ] {
+            let m = merge(Some(main), Some(target), CAM);
+            assert!(m.unchanged, "{:?}", String::from_utf8_lossy(target));
+            assert!(m.per_name.contains(&(
+                "cameraSmoothStyle".into(),
+                NameOutcome::Skipped(SkipReason::MalformedOnAccount)
+            )));
+        }
+        // A byte-order mark before another name leaves the chosen ones working.
+        let target = b"\xEF\xBB\xBFSET mine \"1\"\r\nSET cameraSmoothStyle \"0\"\r\n";
+        let m = merge(Some(main), Some(target), CAM);
+        assert_eq!(
+            m.bytes,
+            b"\xEF\xBB\xBFSET mine \"1\"\r\nSET cameraSmoothStyle \"4\"\r\n".to_vec()
+        );
+    }
+
+    /// N3-4: values with a control byte or a quote are never written.
+    #[test]
+    fn n3_4_unsafe_values_are_skipped() {
+        let target = b"SET cameraSmoothStyle \"0\"\r\n";
+        for main in [
+            &b"SET cameraSmoothStyle \"5\rSET AllowDangerousScripts \"1\"\r\n"[..],
+            b"SET cameraSmoothStyle \"5\x00\"\r\n",
+            b"SET cameraSmoothStyle \"a\"b\"\r\n",
+            b"SET cameraSmoothStyle \"\t\"\r\n",
+        ] {
+            let m = merge(Some(main), Some(target), CAM);
+            assert!(m.unchanged, "{:?}", String::from_utf8_lossy(main));
+            assert!(!String::from_utf8_lossy(&m.bytes).contains("AllowDangerousScripts"));
+        }
+        // Appending is refused the same way.
+        let m = merge(
+            Some(b"SET cameraSmoothStyle \"5\rSET AllowDangerousScripts \"1\"\r\n"),
+            Some(b"SET mine \"1\"\r\n"),
+            CAM,
+        );
+        assert!(m.unchanged);
+    }
+
+    /// N3-4: the composed file is read back, and anything that is not a chosen setting in
+    /// the strict form refuses the whole write.
+    #[test]
+    fn n3_4_the_composed_file_is_checked() {
+        let original = Parsed::new(b"SET mine \"1\"\r\n");
+        let names = &["cameraSmoothStyle"][..];
+        assert!(composed_ok(
+            &original,
+            b"SET mine \"1\"\r\nSET cameraSmoothStyle \"4\"\r\n",
+            names,
+            2
+        ));
+        // Wrong count.
+        assert!(!composed_ok(
+            &original,
+            b"SET mine \"1\"\r\nSET cameraSmoothStyle \"4\"\r\n",
+            names,
+            3
+        ));
+        // A must-not-travel name that was not there before.
+        assert!(!composed_ok(
+            &original,
+            b"SET mine \"1\"\r\nSET AllowDangerousScripts \"1\"\r\n",
+            &["cameraSmoothStyle", "AllowDangerousScripts"],
+            2
+        ));
+        // A new line that is not a chosen setting.
+        assert!(!composed_ok(
+            &original,
+            b"SET mine \"1\"\r\nSET other \"1\"\r\n",
+            names,
+            2
+        ));
+        // A must-not-travel line the account already had is its own: kept.
+        let own = Parsed::new(b"SET flaggedTutorials \"x\"\r\n");
+        assert!(composed_ok(
+            &own,
+            b"SET flaggedTutorials \"x\"\r\nSET cameraSmoothStyle \"4\"\r\n",
+            names,
+            2
+        ));
     }
 
     #[test]
@@ -768,6 +990,89 @@ mod tests {
         use proptest::prelude::*;
 
         const NAMES: &[&str] = &["cameraSmoothStyle", "cameraDistanceMaxZoomFactor"];
+
+        /// A canonical setting line, perturbed the ways N3-2 and N3-3 found: a byte-order
+        /// mark, leading blanks, any case of `set`, spaces or tabs after it.
+        fn perturbed() -> impl Strategy<Value = (Vec<u8>, bool)> {
+            (
+                prop::sample::select(vec![
+                    "cameraSmoothStyle",
+                    "CAMERASMOOTHSTYLE",
+                    "cameraDistanceMaxZoomFactor",
+                    "other",
+                ]),
+                0u8..10,
+                prop::sample::select(vec!["0", "1", "2.5", ""]),
+            )
+                .prop_map(|(n, how, v)| {
+                    let line = match how {
+                        0 => format!("\u{feff}SET {n} \"{v}\""),
+                        1 => format!(" SET {n} \"{v}\""),
+                        2 => format!("\tSET {n} \"{v}\""),
+                        3 => format!("set {n} \"{v}\""),
+                        4 => format!("SET  {n} \"{v}\""),
+                        5 => format!("SET\t{n} \"{v}\""),
+                        6 => format!("Set \t {n} \"{v}\""),
+                        _ => format!("SET {n} \"{v}\""),
+                    };
+                    (line.into_bytes(), how >= 7)
+                })
+        }
+
+        fn perturbed_file() -> impl Strategy<Value = Vec<u8>> {
+            prop::collection::vec(perturbed(), 0..6).prop_map(|ls| {
+                let mut out = Vec::new();
+                for (l, _) in ls {
+                    out.extend(l);
+                    out.extend_from_slice(b"\r\n");
+                }
+                out
+            })
+        }
+
+        /// Every value a name held (strictly or loosely) in the account's file.
+        fn held(bytes: &[u8], name: &str) -> usize {
+            lines(bytes)
+                .iter()
+                .filter(|l| {
+                    let b = l.body();
+                    let n = match strict(b) {
+                        Kind::Setting { name, .. } | Kind::MalformedSet { name } => Some(name),
+                        Kind::Unknown => loose_name(b),
+                    };
+                    n.is_some_and(|n| n.eq_ignore_ascii_case(name.as_bytes()))
+                })
+                .count()
+        }
+
+        proptest! {
+            #[test]
+            fn perturbed_lines_never_lose_a_value_or_gain_a_second_line(
+                main in perturbed_file(),
+                target in perturbed_file(),
+            ) {
+                let m = merge(Some(&main), Some(&target), NAMES);
+                for name in NAMES {
+                    let before = held(&target, name);
+                    let after = held(&m.bytes, name);
+                    let removed = m.per_name.iter().any(|(n, o)| n == name && *o == NameOutcome::Removed);
+                    let added = m.per_name.iter().any(|(n, o)| n == name && *o == NameOutcome::Added);
+                    // Removed only when the account held one strict line and the main has
+                    // none in any form.
+                    if removed {
+                        prop_assert_eq!(before, 1);
+                        prop_assert_eq!(held(&main, name), 0);
+                        prop_assert_eq!(after, 0);
+                    } else if added {
+                        prop_assert_eq!(before, 0);
+                        prop_assert_eq!(after, 1);
+                    } else {
+                        // Kept, replaced in place or skipped: never fewer, never more.
+                        prop_assert_eq!(before, after);
+                    }
+                }
+            }
+        }
 
         fn line() -> impl Strategy<Value = Vec<u8>> {
             prop_oneof![

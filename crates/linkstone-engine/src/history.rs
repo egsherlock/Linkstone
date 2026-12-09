@@ -414,6 +414,44 @@ pub struct BeforeLinking {
     pub when: String,
 }
 
+/// N3-10: why an account's own settings from before it was linked are not offered.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum NotOffered {
+    /// The main of record changed since that operation (bring back refuses it until the
+    /// main is changed back).
+    MainChangedSince,
+    /// The restore point that holds them is gone.
+    BackupMissing,
+    /// The restore point is damaged or partly emptied: bring back would ask whether to
+    /// bring back what is there (`Question::AcceptPartial`).
+    BackupPartial { have: u64, total: u64 },
+    /// It was found already linked (by another tool) and adopted: Linkstone never held
+    /// its own settings.
+    LinkedBeforeLinkstone,
+}
+
+/// An account whose settings from before linking are not offered, and why.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NotOfferedAccount {
+    pub account: AccountId,
+    /// The operation that linked it, when there is one.
+    pub op: Option<OpId>,
+    pub when: Option<String>,
+    pub reason: NotOffered,
+}
+
+/// [`before_linking`] with the accounts left out and why (N3-10).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BeforeLinkingReport {
+    pub offered: Vec<BeforeLinking>,
+    pub not_offered: Vec<NotOfferedAccount>,
+    /// The history is damaged or from a newer Linkstone: nothing is offered.
+    pub look_only: bool,
+}
+
 /// Per account (never the main), the operation whose restore point holds the account's
 /// own addon settings from before it was linked, with its time. Listed only when bringing
 /// that operation back for that account alone would be accepted now: the operation
@@ -425,11 +463,22 @@ pub fn before_linking(
     platform: &Platform,
     version: &VersionInput,
 ) -> Result<Vec<BeforeLinking>, EngineError> {
+    Ok(before_linking_report(platform, version)?.offered)
+}
+
+/// As [`before_linking`], also naming each linked account that is not offered and why
+/// (N3-10). Accounts never linked by Linkstone are in neither list.
+pub fn before_linking_report(
+    platform: &Platform,
+    version: &VersionInput,
+) -> Result<BeforeLinkingReport, EngineError> {
     let fs = platform.fs.as_ref();
     let store = Store::new(&version.folder);
     let contents = journal::read(fs, &store.linkstone_dir().join(JOURNAL_FILE))?;
+    let mut report = BeforeLinkingReport::default();
     if contents.health != Health::Healthy {
-        return Ok(Vec::new());
+        report.look_only = true;
+        return Ok(report);
     }
     let ops = view(&contents);
     let main = crate::plan::journal_main(&ops);
@@ -448,7 +497,6 @@ pub fn before_linking(
             }
         }
     }
-    let mut out = Vec::new();
     for a in &version.accounts {
         if main.as_ref().is_some_and(|m| m.as_os_str() == a.folder) {
             continue;
@@ -456,9 +504,22 @@ pub fn before_linking(
         // The first finished operation, oldest first, that set this account's own folder
         // aside into a restore point not since brought back.
         let mut found = None;
+        let mut adopted_by = None;
         'ops: for o in &ops {
             if o.end != Some(End::Committed) {
                 continue;
+            }
+            for uv in o.units.values().filter(|u| u.end == Some(End::Committed)) {
+                if uv.spec.account.as_ref().map(|f| f.as_os_str()) == Some(a.folder.as_os_str())
+                    && uv
+                        .spec
+                        .steps
+                        .iter()
+                        .any(|s| matches!(s, Step::Adopt { .. }))
+                    && adopted_by.is_none()
+                {
+                    adopted_by = Some(o);
+                }
             }
             for (folder, spec) in undoable_units(o) {
                 if folder != a.folder || spec.steps.iter().any(|s| matches!(s, Step::Adopt { .. }))
@@ -473,27 +534,56 @@ pub fn before_linking(
                 }
             }
         }
-        let Some((o, spec)) = found else { continue };
-        if crate::plan::main_changed_since(&ops, o) {
-            continue;
-        }
-        let complete = spec.steps.iter().all(|s| match s {
-            Step::MakeRestorePoint { manifest, .. } => {
-                matches!(store.check(fs, &manifest.id), Ok(Check::Complete(_)))
+        let not_offered = |o: &crate::runner::OpView, reason| NotOfferedAccount {
+            account: a.id.clone(),
+            op: Some(o.op),
+            when: Some(o.ts.clone()),
+            reason,
+        };
+        let Some((o, spec)) = found else {
+            if let Some(o) = adopted_by {
+                report
+                    .not_offered
+                    .push(not_offered(o, NotOffered::LinkedBeforeLinkstone));
             }
-            _ => true,
-        }) && spec
-            .steps
-            .iter()
-            .any(|s| matches!(s, Step::MakeRestorePoint { .. }));
-        if !complete {
+            continue;
+        };
+        if crate::plan::main_changed_since(&ops, o) {
+            report
+                .not_offered
+                .push(not_offered(o, NotOffered::MainChangedSince));
             continue;
         }
-        out.push(BeforeLinking {
+        let mut points = 0;
+        let mut problem = None;
+        for s in &spec.steps {
+            if let Step::MakeRestorePoint { manifest, .. } = s {
+                points += 1;
+                let state = match store.check(fs, &manifest.id) {
+                    Ok(check) => backup_of(&check).0,
+                    Err(_) => BackupState::Missing,
+                };
+                match state {
+                    BackupState::Ok => {}
+                    BackupState::Partial { have, total } => {
+                        problem.get_or_insert(NotOffered::BackupPartial { have, total });
+                    }
+                    _ => problem = Some(NotOffered::BackupMissing),
+                }
+            }
+        }
+        if points == 0 {
+            problem = Some(NotOffered::BackupMissing);
+        }
+        if let Some(reason) = problem {
+            report.not_offered.push(not_offered(o, reason));
+            continue;
+        }
+        report.offered.push(BeforeLinking {
             account: a.id.clone(),
             op: o.op,
             when: o.ts.clone(),
         });
     }
-    Ok(out)
+    Ok(report)
 }
