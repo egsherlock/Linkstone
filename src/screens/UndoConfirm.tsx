@@ -1,6 +1,6 @@
 import { CircleAlert } from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
-import type { BackupState, HistoryEntry, PlanQuestion, QuestionKind, UiError, UndoPreview, VersionDetail } from '../api/types';
+import type { BackupState, HistoryEntry, PartialCounts, PlanQuestion, QuestionKind, UiError, UndoPreview, VersionDetail } from '../api/types';
 import { Button } from '../components/Button';
 import { Modal } from '../components/Dialog';
 import { ReadFailed } from '../components/Failure';
@@ -152,10 +152,10 @@ export function UndoConfirmBody({
 export type UndoStep = Extract<PlanQuestion, { kind: 'backupPartial' } | { kind: 'changedLinks' }>;
 
 /** The answers so far: the partial backup, and each account's changed links (true: undo anyway). */
-export type UndoAnswers = { partial?: boolean; changed: Record<string, boolean> };
+export type UndoAnswers = { partial: PartialCounts[]; changed: Record<string, boolean> };
 
-/** What a finished set of answers runs. */
-export type UndoRun = { accounts?: string[]; acceptPartial: boolean; acceptChangedLinks: boolean };
+/** What a finished set of answers runs: each answer names what it answers (the counts shown, the accounts said yes for). */
+export type UndoRun = { accounts?: string[]; acceptPartial?: PartialCounts[]; acceptChangedLinks?: string[] };
 
 /**
  * The undo dialog, for History's Undo and for "put back what it had before linking". When the
@@ -195,14 +195,15 @@ export function UndoDialog({
   onMainChangedSince?: () => void;
   onRun: (run: UndoRun) => void;
   onClose: () => void;
-  reopen?: { answers: UndoAnswers; unanswered: QuestionKind[] };
+  /** After a `questionsUnanswered` refusal: the answers given, and the questions the backend sent back. */
+  reopen?: { answers: UndoAnswers; questions?: PlanQuestion[]; unanswered: QuestionKind[] };
   /** Lines above the undo summary (the unlink dialog's own sentence). */
   body?: ReactNode;
 }) {
   const { backend } = useApp();
   const [steps, setSteps] = useState<UndoStep[] | null>(null);
   const [i, setI] = useState(0);
-  const [answers, setAnswers] = useState<UndoAnswers>(reopen?.answers ?? { changed: {} });
+  const [answers, setAnswers] = useState<UndoAnswers>(reopen?.answers ?? { partial: [], changed: {} });
   const [names, setNames] = useState<Map<string, string>>(new Map());
   useEffect(() => {
     let live = true;
@@ -217,15 +218,22 @@ export function UndoDialog({
   const finish = (a: UndoAnswers, close: () => void) => {
     const run = base.filter((id) => a.changed[id] !== false);
     if (!run.length) return close();
+    const yes = run.filter((id) => a.changed[id] === true);
     onRun({
       accounts: accounts?.length || run.length < base.length ? run : undefined,
-      acceptPartial: !!a.partial,
-      acceptChangedLinks: Object.values(a.changed).some(Boolean),
+      // Every count the user said yes to, as the questions showed them (one per count).
+      ...(a.partial.length ? { acceptPartial: a.partial } : {}),
+      ...(yes.length ? { acceptChangedLinks: yes } : {}),
     });
   };
   const answer = (step: UndoStep, yes: boolean, close: () => void) => {
     const next: UndoAnswers =
-      step.kind === 'backupPartial' ? { ...answers, partial: yes } : { ...answers, changed: { ...answers.changed, [step.accountId]: yes } };
+      step.kind === 'backupPartial'
+        ? {
+            ...answers,
+            partial: [...answers.partial.filter((p) => p.have !== step.have || p.total !== step.total), ...(yes ? [{ have: step.have, total: step.total }] : [])],
+          }
+        : { ...answers, changed: { ...answers.changed, [step.accountId]: yes } };
     setAnswers(next);
     // The safe answer to a partly missing backup is not to bring anything back.
     if (step.kind === 'backupPartial' && !yes) return close();
@@ -281,7 +289,10 @@ export function UndoDialog({
         onMainChangedSince={onMainChangedSince}
         current={current}
         stepOf={steps ? { at: i + 1, of: steps.length } : undefined}
-        onQuestions={(s) => {
+        onQuestions={(fromPreview) => {
+          // Re-opened after a refusal: the questions the backend sent back are the ones to ask.
+          const sent = (reopen?.questions ?? []).filter((q): q is UndoStep => q.kind === 'backupPartial' || q.kind === 'changedLinks');
+          const s = sent.length ? [...sent.filter((q) => q.kind === 'backupPartial'), ...sent.filter((q) => q.kind === 'changedLinks')] : fromPreview;
           setSteps(s);
           // Re-opened after a refusal: start at the first question still to answer.
           if (reopen) {

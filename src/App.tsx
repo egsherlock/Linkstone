@@ -14,9 +14,10 @@ import { Spinner } from './components/Spinner';
 import { AccountRowText } from './components/Account';
 import { VersionCodeContext } from './ui/versionContext';
 import type { UndoReopen } from './screens/jobs';
+import { jobAccounts } from './screens/jobs';
 import { ResetQuestion } from './components/ResetQuestion';
 import { resetQuestions } from './logic/resetQuestions';
-import type { LinkThing } from './api/types';
+import type { LinkThing, Plan } from './api/types';
 import { FirstRun, type FirstRunStep } from './screens/FirstRun';
 import { Working } from './screens/Working';
 import { Shell, VersionPage, type Banner, type Section } from './screens/Home';
@@ -53,6 +54,8 @@ type View =
       previewOnly?: boolean;
       /** Back from a run whose plan went stale: the review is built again, with a calm line. */
       planChanged?: boolean;
+      /** The rebuilt plan a plan-changed refusal carried: the review shows it instead of building one. */
+      rebuilt?: Plan;
     }
   | { name: 'working'; job: Job; back: View }
   | { name: 'changeMain'; versionId: string; preselect?: string; step?: 'pick' | 'confirm' }
@@ -467,6 +470,7 @@ export function App({ backend, now = () => new Date() }: { backend: Backend; now
             initialMain={view.main}
             previewOnly={view.previewOnly}
             planChanged={view.planChanged}
+            rebuilt={view.rebuilt}
             onStart={(job) => start(job, view)}
             onLater={async () => goHome(await refreshScan(), view.versionId)}
             onCancel={back ? () => setView(back) : undefined}
@@ -492,12 +496,18 @@ export function App({ backend, now = () => new Date() }: { backend: Backend; now
                 setView(back);
               }
             }}
-            onPlanChanged={() => {
+            onPlanChanged={(rebuilt) => {
               // Never an error: nothing was done; show what will change now.
               const back = view.back;
               const job = view.job;
               if (back.name === 'firstRun') {
-                setView({ ...back, step: 'review', main: job.kind !== 'undo' ? (job.req.main ?? undefined) : undefined, planChanged: true, previewOnly: false });
+                setView({ ...back, step: 'review', main: job.kind !== 'undo' ? (job.req.main ?? undefined) : undefined, planChanged: true, previewOnly: false, rebuilt });
+              } else if (job.kind !== 'undo') {
+                // The one-press Update or Fix never retries: the review opens on what would change now,
+                // for the same accounts, and waits for a fresh press of its main button.
+                void refreshScan()
+                  .catch(() => undefined)
+                  .then(() => setView({ name: 'firstRun', versionId: job.versionId, step: 'review', scope: jobAccounts(job), back, planChanged: true, rebuilt: rebuilt?.kind === 'link' ? rebuilt : undefined }));
               } else {
                 setBanners((b) => [...b.filter((x) => x.id !== 'planChanged'), { id: 'planChanged', tone: 'info', text: t.planChangedHome, dismissible: true }]);
                 void refreshScan()

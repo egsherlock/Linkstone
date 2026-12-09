@@ -23,13 +23,14 @@ export type Job =
       kind: 'undo';
       historyId: string;
       accountIds: string[];
-      acceptPartial: boolean;
+      /** Every count the partial-backup questions showed that the user said bring back what's there to. */
+      acceptPartial?: import('../api/types').PartialCounts[];
       /** Bring back only these accounts from the entry (`undo`'s `accounts`). */
       accounts?: string[];
       /** "Put back what it had before linking": the finished screen says "WoW3 has what it had before 7 Dec." */
       putBack?: { when: string };
-      /** Answers `changedLinks` with "Undo anyway". */
-      acceptChangedLinks?: boolean;
+      /** The accounts the user said "Undo anyway" for (`changedLinks`). */
+      acceptChangedLinks?: string[];
     };
 
 export const jobAccounts = (job: Job): string[] =>
@@ -40,19 +41,29 @@ export type UndoReopen = {
   historyId: string;
   accounts?: string[];
   putBack?: { when: string };
-  answers: { partial?: boolean; changed: Record<string, boolean> };
+  answers: { partial: import('../api/types').PartialCounts[]; changed: Record<string, boolean> };
   unanswered: import('../api/types').QuestionKind[];
+  /** The questions the refusal carried, asked again from the first. */
+  questions?: import('../api/types').PlanQuestion[];
 };
 
 /** The answers an undo job carried, and what it was refused for, as a re-opened dialog. */
-export function reopenFrom(job: Extract<Job, { kind: 'undo' }>, unanswered: import('../api/types').QuestionKind[]): UndoReopen {
+export function reopenFrom(job: Extract<Job, { kind: 'undo' }>, error: import('../api/types').UiError): UndoReopen {
+  const questions = error.questions ?? [];
+  // The answers given stand, except for what the refusal asks again.
   const changed: Record<string, boolean> = {};
-  for (const id of job.accountIds) changed[id] = !!job.acceptChangedLinks;
+  for (const id of job.acceptChangedLinks ?? []) changed[id] = true;
+  for (const q of questions) if (q.kind === 'changedLinks') delete changed[q.accountId];
   return {
     historyId: job.historyId,
     accounts: job.putBack ? job.accounts : undefined,
     putBack: job.putBack,
-    answers: { partial: job.acceptPartial || undefined, changed },
-    unanswered,
+    // Counts asked again are not carried; the rest stand.
+    answers: {
+      partial: (job.acceptPartial ?? []).filter((p) => !questions.some((q) => q.kind === 'backupPartial' && q.have === p.have && q.total === p.total)),
+      changed,
+    },
+    unanswered: error.unanswered ?? [],
+    questions,
   };
 }

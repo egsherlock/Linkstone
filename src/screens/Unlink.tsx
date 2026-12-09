@@ -118,9 +118,9 @@ function UnlinkOne({
             historyId: before.historyId,
             accountIds: [account.id],
             accounts: [account.id],
-            acceptPartial: run.acceptPartial,
+            ...(run.acceptPartial ? { acceptPartial: run.acceptPartial } : {}),
             putBack: { when: before.when },
-            ...(run.acceptChangedLinks ? { acceptChangedLinks: true } : {}),
+            ...(run.acceptChangedLinks ? { acceptChangedLinks: run.acceptChangedLinks } : {}),
           });
         }}
       />

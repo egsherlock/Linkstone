@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { CircleAlert } from 'lucide-react';
-import type { AccountPlan, AccountView, Blocker, BuildPlanRequest, LinkSet, MainProposal, Plan, UiError, VersionDetail } from '../api/types';
+import type { AccountPlan, AccountView, Blocker, BuildPlanRequest, LinkSet, LinkThing, MainProposal, Plan, ReadOnlyFile, UiError, VersionDetail } from '../api/types';
+import { readOnlyChoices } from '../logic/readOnlyChoices';
 import { ResetQuestion } from '../components/ResetQuestion';
 import { resetQuestions } from '../logic/resetQuestions';
 import { ActionNotice, ReadFailed } from '../components/Failure';
@@ -48,9 +49,12 @@ export function FirstRun({
   initialMain,
   previewOnly,
   planChanged,
+  rebuilt,
 }: {
   /** Back from a run whose plan went stale: say so calmly above the rebuilt review. */
   planChanged?: boolean;
+  /** The rebuilt plan a plan-changed refusal carried. */
+  rebuilt?: Plan;
   versionId: string;
   /** The main picked before a run the look-only build could not do. */
   initialMain?: string;
@@ -152,6 +156,7 @@ export function FirstRun({
           onStart={onStart}
           previewOnly={!!previewOnly}
           planChanged={!!planChanged}
+          rebuilt={rebuilt}
           onKeepMain={(id) => {
             setMainId(id);
             go('pick');
@@ -328,8 +333,10 @@ function Review({
   onStart,
   previewOnly,
   planChanged,
+  rebuilt,
   onKeepMain,
 }: {
+  rebuilt?: Plan;
   /** "Keep WoW1 as the main": back to the pick with that account chosen. */
   onKeepMain?: (id: string) => void;
   previewOnly: boolean;
@@ -354,7 +361,6 @@ function Review({
   // switch never moves the row under the pointer (DIRECTION ruling 7).
   const [startedOn, setStartedOn] = useState<Set<string>>(() => new Set());
   const listRef = useRef<HTMLUListElement>(null);
-  const [answers, setAnswers] = useState<Record<string, 'replace' | 'skip'>>({});
   const [blockers, setBlockers] = useState<Blocker[]>([]);
   const [resetAsk, setResetAsk] = useState<{ req: BuildPlanRequest; questions: ReturnType<typeof resetQuestions> } | null>(null);
   const backup = useBackup(detail.version.id);
@@ -365,7 +371,28 @@ function Review({
   const [planAttempt, setPlanAttempt] = useState(0);
   const [noticeKey, setNoticeKey] = useState(0);
   const [actionError, setActionError] = useState<UiError | null>(previewOnly || lookOnly ? { code: 'notAvailableYet' } : null);
-  const questionRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  // Read-only files: left alone unless the user says "Replace anyway" (kept for the session).
+  const [replaceRO, setReplaceROState] = useState<ReadOnlyFile[]>(() => readOnlyChoices.get(detail.version.id));
+  const setReplaceRO = (next: ReadOnlyFile[]) => {
+    readOnlyChoices.set(detail.version.id, next);
+    setReplaceROState(next);
+  };
+  // After a plan-changed refusal the main button is briefly inert, so a press already on its way
+  // cannot run the new plan unseen; focus goes to the line that says what changed.
+  const [armed, setArmed] = useState(!planChanged);
+  const changedRef = useRef<HTMLDivElement>(null);
+  const usedRebuilt = useRef(false);
+  const focusedChange = useRef(false);
+  useEffect(() => {
+    // Once the new review is on screen: focus the line that says what changed, then arm the button.
+    if (armed || !plan || !changedRef.current) return;
+    if (!focusedChange.current) {
+      focusedChange.current = true;
+      changedRef.current.focus();
+    }
+    const id = window.setTimeout(() => setArmed(true), 800);
+    return () => window.clearTimeout(id);
+  }, [armed, plan]);
   const names = useMemo(() => displayNames(detail.accounts), [detail.accounts]);
   const nameOf = (id: string) => names.get(id) ?? id;
   const version = labelOf(detail.version);
@@ -377,7 +404,22 @@ function Review({
   useEffect(() => {
     let live = true;
     const preview = () => previewPlan(detail, mainId, settings.link, now());
-    (lookOnly ? Promise.resolve(preview()) : backend.buildPlan({ versionId: detail.version.id, kind: 'link', include: others.map((a) => a.id), link: settings.link, main: mainId, takeOver }))
+    // The rebuilt plan a refusal carried is shown as it is, once; any later change builds afresh.
+    const carried = rebuilt && !usedRebuilt.current && rebuilt.versionId === detail.version.id ? rebuilt : null;
+    usedRebuilt.current = true;
+    (carried
+      ? Promise.resolve(carried)
+      : lookOnly
+      ? Promise.resolve(preview())
+      : backend.buildPlan({
+          versionId: detail.version.id,
+          kind: 'link',
+          include: others.map((a) => a.id),
+          link: settings.link,
+          main: mainId,
+          takeOver,
+          ...(replaceRO.length ? { replaceReadOnly: replaceRO } : {}),
+        }))
       // A build that only looks answers "not yet": show the preview instead of a failure.
       .catch((e) => {
         if (toUiError(e).code === 'notAvailableYet') return preview();
@@ -396,7 +438,7 @@ function Review({
     return () => {
       live = false;
     };
-  }, [backend, detail, others, settings.link, mainId, takeOver, scope, planAttempt, lookOnly, now]);
+  }, [backend, detail, others, settings.link, mainId, takeOver, scope, planAttempt, lookOnly, now, replaceRO, rebuilt]);
 
   // The game may be opened or closed while the review is shown.
   useEffect(() => {
@@ -434,7 +476,6 @@ function Review({
   const on = others.filter((a) => include[a.id]);
   const firstList = others.filter((a) => startedOn.has(a.id));
   const offList = others.filter((a) => !startedOn.has(a.id));
-  const unanswered = on.find((a) => planOf(a.id)?.notes.some((n) => n.kind === 'readOnly') && !answers[a.id]);
   const nothingOn = !thingOrder.some((x) => link[x]);
   const hard = blockers.filter((b) => b.kind !== 'gameRunning' && b.kind !== 'battleNetUpdating');
   const soft = blockers.filter((b) => b.kind === 'gameRunning' || b.kind === 'battleNetUpdating');
@@ -444,8 +485,6 @@ function Review({
     ? t.cantLinkHere
     : shared && !replaceShared
       ? t.sharedFirst
-    : unanswered
-      ? t.answerFirst(nameOf(unanswered.id))
       : on.length === 0
         ? t.turnOnOne
         : nothingOn
@@ -453,7 +492,7 @@ function Review({
           : null;
 
   const goToQuestion = () => {
-    const el = shared && !replaceShared ? sharedRef.current : unanswered ? questionRefs.current[unanswered.id] : null;
+    const el = shared && !replaceShared ? sharedRef.current : null;
     if (!el) return;
     el.scrollIntoView?.({ block: 'center', behavior: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
     el.querySelector<HTMLButtonElement>('button')?.focus({ preventScroll: true });
@@ -471,21 +510,17 @@ function Review({
     }
     setBusy(true);
     setActionError(null);
-    // A missing list means "not answered yet"; once anything was answered, the list always goes, even empty.
-    const answered = Object.keys(answers).length > 0;
     const req = {
       versionId: detail.version.id,
       kind: 'link' as const,
       include: on.map((a) => a.id),
       link,
       main: mainId,
-      skipReadOnly: answered
-        ? Object.entries(answers)
-            .filter(([, v]) => v === 'skip')
-            .map(([k]) => k)
-        : undefined,
+      // Only what the user agreed to replace; every other read-only file is left alone.
+      ...(replaceRO.length ? { replaceReadOnly: replaceRO } : {}),
       takeOver,
-      ...(replaceShared ? { replaceShared: true } : {}),
+      // The answer names the account the existing links lead to, as the question showed it.
+      ...(replaceShared && shared ? { replaceShared: shared.accountId } : {}),
     };
     await go(req);
   };
@@ -536,11 +571,11 @@ function Review({
       on={!!include[a.id]}
       link={link}
       onToggle={(v) => setInclude((s) => ({ ...s, [a.id]: v }))}
-      answer={answers[a.id]}
-      onAnswer={(v) => setAnswers((s) => ({ ...s, [a.id]: v }))}
-      questionRef={(el) => {
-        questionRefs.current[a.id] = el;
-      }}
+      readOnlyLeft={(plan?.questions ?? []).flatMap((q) => (q.kind === 'replaceReadOnly' && q.accountId === a.id ? [q.thing] : []))}
+      readOnlyReplaced={replaceRO.filter((r) => r.accountId === a.id).map((r) => r.thing)}
+      onReplaceReadOnly={(thing, yes) =>
+        setReplaceRO(yes ? [...replaceRO, { accountId: a.id, thing }] : replaceRO.filter((r) => !(r.accountId === a.id && r.thing === thing)))
+      }
     />
   );
 
@@ -565,7 +600,15 @@ function Review({
           main={
             // The look-only build: this screen is the preview; there is no Link button to press.
             lookOnly ? undefined : (
-              <Button variant="primary" main busy={busy} aria-disabled={!!disabledWhy} className={disabledWhy ? 'faded-primary' : ''} onClick={() => void start()}>
+              <Button
+                variant="primary"
+                main
+                busy={busy}
+                aria-disabled={!!disabledWhy || !armed}
+                className={disabledWhy || !armed ? 'faded-primary' : ''}
+                // Never runs on a press that began before the new review was shown.
+                onClick={() => armed && void start()}
+              >
                 {t.linkNow}
               </Button>
             )
@@ -605,7 +648,11 @@ function Review({
         ) : null;
       })}
 
-      {planChanged && <InlineNote className="rise-in mt-4">{t.planChangedReview}</InlineNote>}
+      {planChanged && (
+        <div ref={changedRef} tabIndex={-1} className="mt-4 rounded-sm outline-none focus-visible:outline-2">
+          <InlineNote className="rise-in">{t.planChangedReview}</InlineNote>
+        </div>
+      )}
       {/* Asked before Link now can be pressed, as carefully as "which settings win": the safe choice first. */}
       {shared && (
         <div ref={sharedRef} className="rise-in mt-5 rounded-card border border-warn/35 bg-surface px-5 py-4">
@@ -675,9 +722,9 @@ function ReviewRow({
   on,
   link,
   onToggle,
-  answer,
-  onAnswer,
-  questionRef,
+  readOnlyLeft,
+  readOnlyReplaced,
+  onReplaceReadOnly,
 }: {
   account: AccountView;
   name: string;
@@ -685,9 +732,11 @@ function ReviewRow({
   on: boolean;
   link: LinkSet;
   onToggle: (on: boolean) => void;
-  answer?: 'replace' | 'skip';
-  onAnswer: (v: 'replace' | 'skip') => void;
-  questionRef: (el: HTMLDivElement | null) => void;
+  /** Read-only files the plan leaves alone (its `replaceReadOnly` questions for this account). */
+  readOnlyLeft: LinkThing[];
+  /** Read-only files the user agreed to replace. */
+  readOnlyReplaced: LinkThing[];
+  onReplaceReadOnly: (thing: LinkThing, replace: boolean) => void;
 }) {
   const { now } = useApp();
   const notes = plan?.notes ?? [];
@@ -736,7 +785,24 @@ function ReviewRow({
       </p>,
     );
   }
-  const readOnly = on ? notes.find((n) => n.kind === 'readOnly') : undefined;
+  // Read-only files: never a blocking question. A quiet line each, with the other choice as a link.
+  const cap = (x: string) => x.replace(/^./, (c) => c.toUpperCase());
+  if (on) {
+    for (const thing of readOnlyLeft)
+      lines.push(
+        <p key={`rol${thing}`} className="text-ink-3">
+          {t.readOnlyLeftAlone(cap(thingName[thing]))}{' '}
+          <TextButton onClick={() => onReplaceReadOnly(thing, true)}>{t.replaceAnyway}</TextButton>
+        </p>,
+      );
+    for (const thing of readOnlyReplaced)
+      lines.push(
+        <p key={`ror${thing}`} className="text-ink-2">
+          {t.readOnlyReplacing(cap(thingName[thing]))}{' '}
+          <TextButton onClick={() => onReplaceReadOnly(thing, false)}>{t.leaveAlone}</TextButton>
+        </p>,
+      );
+  }
   return (
     <div className={`px-4 py-3 transition-colors duration-200 ${on ? '' : 'bg-canvas'}`}>
       <AccountCard
@@ -749,31 +815,6 @@ function ReviewRow({
             <Switch hideLabel label={`${t.linkToggle} ${name}`} checked={on} onChange={onToggle} />
           }
         />
-      {readOnly && readOnly.kind === 'readOnly' && (
-        <div ref={questionRef} className="mt-3 flex items-center gap-4 border-t border-line pt-3">
-          <p className="flex min-w-0 flex-1 items-start gap-2.5 text-small leading-snug text-ink">
-            <CircleAlert size={16} className="mt-px shrink-0 text-warn" aria-hidden="true" />
-            {answer ? (
-              <span>
-                {answer === 'replace' ? t.willReplace : t.willSkip}{' '}
-                <TextButton onClick={() => onAnswer(answer === 'replace' ? 'skip' : 'replace')}>{t.change}</TextButton>
-              </span>
-            ) : (
-              <span>{t.readOnly(name, thingName[readOnly.thing])}</span>
-            )}
-          </p>
-          {!answer && (
-            <span className="flex shrink-0 gap-2">
-              <Button size="sm" onClick={() => onAnswer('skip')}>
-                {t.skip}
-              </Button>
-              <Button size="sm" onClick={() => onAnswer('replace')}>
-                {t.replaceIt}
-              </Button>
-            </span>
-          )}
-        </div>
-      )}
     </div>
   );
 }

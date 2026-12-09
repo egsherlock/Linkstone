@@ -51,7 +51,7 @@ Conventions:
 | `cancel_waiting` | `{ planId }` | none | Only while `apply_plan` is waiting for the game or Battle.net and no account has started. `apply_plan` then resolves with `cancelled: true`. |
 | `history` | `{ versionId? }` | `HistoryResult` | Newest first. Only finished entries; start-up tidying is not listed. `undoable` is false in the look-only build and once an entry was undone. |
 | `preview_undo` | `{ historyId, accounts?, acceptPartial?, acceptChangedLinks? }` | `UndoPreview` | Changes nothing. Its `questions` must be answered before `undo` (see the additions below). |
-| `undo` | `{ historyId, acceptPartial, acceptChangedLinks?, accounts?, onProgress }` | `ApplyResult` | Backs up the current state first; writes a `bringBack` entry and sets `undoneBy` on the undone one. |
+| `undo` | `{ historyId, acceptPartial?: PartialCounts \| PartialCounts[], acceptChangedLinks?: AccountId[], accounts?, onProgress }` | `ApplyResult` | Backs up the current state first; writes a `bringBack` entry and sets `undoneBy` on the undone one. |
 | `backup_everything` | `{ versionId, onProgress }` | `BackupResult` | The core opens the folder picker itself; a cancelled picker returns no `path`. Progress as `backupProgress` events. See "Additions: copy switches, reset question, backup" below. |
 | `cancel_backup` | none | `void` | Stops a backup in progress between files; its result then has `cancelled` and `unfinished`. |
 | `get_settings` | none | `Settings` | |
@@ -79,7 +79,7 @@ Conventions:
 | `main` | `AccountId?` | `link` during first run: the account picked as main. Applied when the plan runs, not before. |
 | `newMain` | `AccountId?` | `changeMain`. |
 | `winner` | `'current' \| 'newMainsOwn'?` | `changeMain`: whose addon settings every account uses. |
-| `skipReadOnly` | `AccountId[]?` | Read-only files the user chose to leave as they are. |
+| `replaceReadOnly` | `{ accountId, thing }[]?` | The read-only files the user agreed to replace; nothing listed leaves every one alone (was `skipReadOnly`, see the fourth review below). |
 | `takeOver` | `AccountId[]?` | "Let Linkstone manage this": accounts whose addon settings another tool points elsewhere (`outsideFolder`, `setUpByAnotherTool`). The plan backs up that setup, removes the other tool's link through the same safe path as any replacement, and links the account to the main. Each such row carries the plan note `takesOverOtherTool`. |
 
 ## Types
@@ -327,7 +327,7 @@ the bindings.
 |---|---|---|
 | `PlanKind` | `"link" \| "repair" \| "update" \| "changeMain" \| "unlinkAll" \| "unlink"` | `unlink`: unlink some accounts of a version. `BuildPlanRequest.include` is the accounts to unlink and must not be empty. Each account stops following the main and gets its own folder holding a copy of the main's addon settings as they are now (what `unlinkAll` does, for these accounts only). `blockers` include `notEnoughSpace` when the copies do not fit (room for one copy of the main's addon settings per account). Afterwards each account is saved with `include` false, so it reads "Not linked" and stays out of the next link until switched back on. The run writes a History entry of kind `unlinkAll` whose `accountIds` are the accounts unlinked (the interface words one as "Unlinked WoW3", several as "Unlinked 2 accounts"). `unlinkAll` is unchanged. |
 | `preview_undo` | `{ historyId, accounts?: AccountId[] }` | `accounts`: preview bringing back only these accounts from that entry. Absent: all. `tauri.ts` sends the field only when it is set. |
-| `undo` | `{ historyId, acceptPartial, accounts?: AccountId[], onProgress }` | `accounts`: bring back only these accounts; the entry's other accounts are not touched. Absent: all. The new `bringBack` entry's `accountIds` are the accounts brought back. |
+| `undo` | `{ historyId, acceptPartial?, accounts?: AccountId[], onProgress }` | `accounts`: bring back only these accounts; the entry's other accounts are not touched. Absent: all. The new `bringBack` entry's `accountIds` are the accounts brought back. |
 | `AccountView` | `beforeLinking?: BeforeLinking` where `BeforeLinking = { historyId: string, when: Time }` | What this account had before it was first linked, when bringing that back for this account alone would be accepted now (`undo` with that `historyId` and `accounts: [account]`). Absent for an account another tool had already linked when Linkstone first saw it, and whenever that backup is gone. "Put back what it had before linking" runs `preview_undo` then `undo` with these. |
 | `HistoryEntry` | `notUndoable?: "notFinished" \| "nothingToBringBack" \| "mainChangedSince" \| "backupMissing"` | Why this entry cannot be brought back, when it cannot (absent in the look-only build, where nothing can be). Undo is offered only when `undoable` is true. The interface says why in one line: `mainChangedSince` with `mainThen`; `backupMissing`; nothing for `nothingToBringBack`; `notFinished` entries are not listed. |
 | `HistoryEntry` | `mainThen?: AccountId` | Only with `mainChangedSince`: the main when this entry was made. Once the main is changed back to it, the undo is accepted. |
@@ -392,11 +392,11 @@ As the bindings have them.
 | Where | Addition | Meaning |
 |---|---|---|
 | `PlanQuestion` | `{ kind: "othersUseAnotherMain", accountId, count }` | The others are already linked (by another tool, no Linkstone history) to `accountId`, and a different main was picked. Asked on the review before Link now is available: "Your accounts already use WoW1's addon settings. Making WoW2 the main replaces what they all use; WoW1's are kept as a backup.", with "Keep WoW1 as the main" (back to the pick with WoW1 chosen) and "Make WoW2 the main". Until answered the footer's main button is unavailable and its note ("Choose which account is the main first.") takes the person to the question. |
-| `BuildPlanRequest` | `replaceShared?: boolean` | The answer "Make WoW2 the main". |
+| `BuildPlanRequest` | `replaceShared?: AccountId` | The answer "Make WoW2 the main": the account the links lead to (see the fourth review below). |
 | `PlanQuestion` | `{ kind: "changedLinks", accountId, reason: ChangedLinksReason }`, `ChangedLinksReason = "recordDamaged" \| "leadsIntoGame"` | In Undo and "put back what it had". Asked in the undo dialog: the main, default answer is "Leave WoW3 as it is" (undo the others, or nothing), the other "Undo anyway". |
 | `PlanQuestion` | `{ kind: "backupPartial", have, total }` | A bring back whose backup is partly missing: a real question in the undo preview, never answered silently. Asked in the undo dialog: "481 of 493 files are still in the backup. Bring back what's there?", with "Don't bring it back" the main, default answer and "Bring back what's there" (`acceptPartial: true`) the other. |
 | `preview_undo` | `{ historyId, accounts?, acceptPartial?, acceptChangedLinks? }` | `UndoPreview.questions: PlanQuestion[]` are the questions still to answer given those answers; `notBroughtBack?: { accountId, notes: PlanNote[] }[]` the accounts that will not come back, and why. The interface previews without answers and asks. |
-| `undo` | `acceptChangedLinks?: boolean` | The answer "Undo anyway". `changedLinks` arises only in Undo (and "put back what it had", which is an undo), never in a plan. |
+| `undo` | `acceptChangedLinks?: AccountId[]` | The answer "Undo anyway", per account (see the fourth review below). `changedLinks` arises only in Undo (and "put back what it had", which is an undo), never in a plan. |
 | `UiError` | code `questionsUnanswered` with `unanswered: QuestionKind[]`, `QuestionKind = "whichSettingsWin" \| "replaceReadOnly" \| "mainLooksReset" \| "othersUseAnotherMain" \| "changedLinks" \| "backupPartial"` | A plan or undo applied with a blocking question unanswered. The interface asks first; if it ever gets this it is never a failure: a plan goes back to the review, an undo re-opens its dialog in History at the first question in `unanswered`, keeping the answers already given. |
 | `ErrorCode` | `mainNotUsable`, `newMainNeedsFixing`, `backupMissing`, `notUndoable`, `lookOnly` | Refusals, each in plain words (`src/logic/errors.ts`): "Your main's settings can't be used right now. Check its page, or pick another main." / "WoW3 needs fixing before it can be the main." / the backup-missing line / "This can't be undone from here." / "Linkstone can only look at Retail right now. Its page says why." |
 | `PlanNote` | `{ kind: "backupHoldsLinks", accountId }`, `{ kind: "backupDamaged", accountId }`, `backupMissing`, `backupPartial` | Why an account is left out of a bring back; one line each in the undo dialog: "WoW3 was left as it is: its backup holds links to other folders, which Linkstone doesn't put back on its own." / "WoW3 was left as it is: its backup is damaged." |
@@ -410,13 +410,29 @@ When one undo raises several questions, the dialog asks them one after another i
 order: `backupPartial` first, then each `changedLinks` in the entry's account order ("Question 1
 of 3"). Each keeps its safe answer as the main button; "Back" returns to the one before; the
 answers are carried forward and the undo runs only after the last. The safe answer to
-`backupPartial` ends it there, with nothing run. The answers become one request: `acceptPartial`,
-`acceptChangedLinks` when any account was "Undo anyway", and `accounts` without those left as
+`backupPartial` ends it there, with nothing run. The answers become one request: `acceptPartial` (the counts shown),
+`acceptChangedLinks` (the accounts said "Undo anyway" for), and `accounts` without those left as
 they are.
 
 Mock scenarios: `sharedByAnotherTool`, `changedLinksUndo`, `changedLinksPutBack`, `undoTwoQuestions`,
 `undoThreeQuestions`, `undoRefused` (a refusal the interface did not expect), `backupNotes`,
 `tempItemLeft`, `moreRowNotes`; `backupMissing` asks `backupPartial`.
+
+### Answers name what they answer (the fourth review, 2026-12-09)
+
+As the bindings have them.
+
+| Where | Change | Meaning |
+|---|---|---|
+| `apply_plan` | an old, unknown or expired `planId` | A plan's id is bound to its request, answers and the disk it was built from; a rebuilt plan has a new id. Applying any other id resolves with `refused: { code: "planChanged", plan? }`, `plan` being the rebuilt one when there is one; the review shows that plan as it is. The interface never re-sends: it shows the new review, moves focus to the line saying what changed, and keeps the main button inert for a moment so a press already on its way cannot run it. The one-press Update and Fix open that review (for the same accounts) instead of retrying. |
+| `BuildPlanRequest` | `skipReadOnly` removed; `replaceReadOnly?: ReadOnlyFile[]`, `ReadOnlyFile = { accountId, thing }`; `include` and `link` may be left out | The read-only files the user agreed to replace. Nothing listed leaves every read-only file alone. The plan keeps a `replaceReadOnly` question for each one not listed; the interface shows it as a quiet row line ("Keybinds are read-only on this account and will be left alone." with "Replace anyway", which adds it and rebuilds the plan; then "... will be replaced, though they are read-only." with "Leave it alone"). Never blocking; the choices are kept for the session, so a review opened again does not ask twice. |
+| `BuildPlanRequest` | `replaceShared?: AccountId` (was `true`) | The account the existing links lead to, as the question showed it. Any other account is no answer. |
+| `undo` (and `preview_undo`) | `acceptPartial?: PartialCounts \| PartialCounts[]`, `PartialCounts = { have, total }`; `acceptChangedLinks?: AccountId[]` (were booleans) | The counts the questions showed (one `backupPartial` question per count when accounts' backups are missing different amounts; the interface sends the list of every count said yes to); the accounts the user said "Undo anyway" for. Different counts, or a yes for an account not asked about, answer nothing. |
+| `UiError` | `questions?: PlanQuestion[]` with `questionsUnanswered`; `plan?: Plan` with `planChanged` | The current questions. The undo dialog re-opens and asks exactly these, from the first, keeping the answers that still stand. |
+
+Mock: refuses old plan ids, unmatched answers and unmatched counts the same way; scenarios
+`planChangedUpdate`, `reviewNotes` (a read-only file), `undoThreeQuestions` (wrong counts),
+`undoTwoPartials` (two counts).
 
 ## Status rules (for reference; the interface applies them)
 

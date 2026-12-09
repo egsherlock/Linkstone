@@ -19,6 +19,7 @@ import type {
   VersionDetail,
   VersionId,
   BackupResult,
+  PartialCounts,
 } from './types';
 
 export type OnProgress = (event: ProgressEvent) => void;
@@ -46,7 +47,11 @@ export interface Backend {
   history(req: { versionId?: VersionId }): Promise<HistoryResult>;
   /** `accounts`: bring back only these accounts from that entry; absent means all. */
   previewUndo(req: { historyId: HistoryId; accounts?: AccountId[] }): Promise<UndoPreview>;
-  undo(req: { historyId: HistoryId; acceptPartial: boolean; accounts?: AccountId[]; acceptChangedLinks?: boolean }, onProgress: OnProgress): Promise<ApplyResult>;
+  /** Answers name what they answer: the counts shown, the accounts said yes for. */
+  undo(
+    req: { historyId: HistoryId; acceptPartial?: PartialCounts | PartialCounts[]; accounts?: AccountId[]; acceptChangedLinks?: AccountId[] },
+    onProgress: OnProgress,
+  ): Promise<ApplyResult>;
   /** Opens the folder picker itself; a cancelled picker returns no `path`. Progress as `backupProgress`. */
   backupEverything(req: { versionId: VersionId }, onProgress: OnProgress): Promise<BackupResult>;
   /** Stops a backup in progress between files; the result then says `cancelled` and `unfinished`. */

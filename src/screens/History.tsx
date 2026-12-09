@@ -282,8 +282,8 @@ export function HistoryPage({
               historyId: confirming.id,
               accountIds: run.accounts ?? confirming.accountIds,
               ...(run.accounts ? { accounts: run.accounts } : {}),
-              acceptPartial: run.acceptPartial,
-              ...(run.acceptChangedLinks ? { acceptChangedLinks: true } : {}),
+              ...(run.acceptPartial ? { acceptPartial: run.acceptPartial } : {}),
+              ...(run.acceptChangedLinks ? { acceptChangedLinks: run.acceptChangedLinks } : {}),
               ...(reopen?.historyId === confirming.id && reopen.putBack ? { putBack: reopen.putBack } : {}),
             })
           }

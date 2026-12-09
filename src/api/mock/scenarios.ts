@@ -131,6 +131,8 @@ export interface ScenarioData {
   notBroughtBack?: { accountId: string; notes: PlanNote[] }[];
   /** Undo or put back meets changed links on this account (`changedLinks`). */
   changedLinks?: { accountId: string; reason: 'recordDamaged' | 'leadsIntoGame' }[];
+  /** A partly missing backup with a different count per account: one `backupPartial` question each. */
+  partialCounts?: { have: number; total: number }[];
   /** The next undo is refused once with `questionsUnanswered` for these kinds, answered or not. */
   undoRefuseOnce?: QuestionKind[];
   /** A first copy where the main has far fewer: the main's count, and each account's own (by id). */
@@ -583,6 +585,10 @@ export const scenarios = {
     return d;
   },
   // The backend refuses the first undo for changed links even though it was answered: the dialog re-opens there.
+  // The one-press Update meets a plan that changed: the review opens, nothing is re-sent.
+  planChangedUpdate: (): ScenarioData => ({ ...scenarios.mainChanged(), refuseOnce: { code: 'planChanged' } }),
+  // Two accounts' backups are missing different amounts: two `backupPartial` questions.
+  undoTwoPartials: (): ScenarioData => ({ ...scenarios.undoThreeQuestions(), changedLinks: [], partialCounts: [{ have: 3, total: 5 }, { have: 7, total: 9 }] }),
   undoRefused: (): ScenarioData => ({ ...scenarios.changedLinksUndo(), undoRefuseOnce: ['changedLinks'] }),
   // Undo of the first link: WoW3's backup is damaged, so it would not come back (`notBroughtBack`).
   backupNotes: (): ScenarioData => ({ ...scenarios.linked(), notBroughtBack: [{ accountId: id(R3), notes: [{ kind: 'backupDamaged', accountId: id(R3) }] }] }),

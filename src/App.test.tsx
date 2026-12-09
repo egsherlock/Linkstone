@@ -5,6 +5,7 @@ import { App } from './App';
 import { MockBackend, type MockFailure } from './api/mock/mockBackend';
 import { scenarioNames, type ScenarioName } from './api/mock/scenarios';
 import { t } from './text/en';
+import { readOnlyChoices } from './logic/readOnlyChoices';
 
 afterEach(cleanup);
 
@@ -246,9 +247,42 @@ describe('what the core answers', () => {
     await screen.findByText(/Something in the WoW folder changed since this was checked/, undefined, { timeout: 4000 });
     expect(screen.getByRole('heading', { name: "Here's what will change" })).toBeTruthy();
     expect(document.body.textContent).not.toMatch(/Nothing was changed\.|stopped before finishing/);
-    // The rebuilt plan runs.
+    // Focus is on what changed, and a press already on its way does nothing: never re-sent on its own.
+    expect(document.activeElement?.textContent).toMatch(/Something in the WoW folder changed/);
+    const button = screen.getByRole('button', { name: 'Link now' });
+    expect(button.getAttribute('aria-disabled')).toBe('true');
+    await user.click(button);
+    expect(screen.getByRole('heading', { name: "Here's what will change" })).toBeTruthy();
+    // Then a fresh, deliberate press runs the rebuilt plan.
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Link now' }).getAttribute('aria-disabled')).not.toBe('true'), { timeout: 3000 });
     await user.click(screen.getByRole('button', { name: 'Link now' }));
     await screen.findByText("Linked. 3 accounts now use WoW1's setup.", undefined, { timeout: 10000 });
+  });
+
+  it('opens the review when the one-press Update meets a changed plan, never retrying', async () => {
+    const user = userEvent.setup();
+    const { backend } = await start('planChangedUpdate');
+    const apply = vi.spyOn(backend, 'applyPlan');
+    await user.click(await screen.findByRole('button', { name: /^Update/ }));
+    await screen.findByRole('heading', { name: "Here's what will change" }, { timeout: 6000 });
+    await screen.findByText(/Something in the WoW folder changed since this was checked/);
+    expect(apply).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole('button', { name: 'Link now' }).getAttribute('aria-disabled')).toBe('true');
+  });
+
+  it('refuses answers that name something else (the mock, like the core)', async () => {
+    const backend = new MockBackend('undoThreeQuestions', { speed: 0 });
+    const entry = (await backend.history({})).entries.find((e) => e.backup.kind === 'partial')!;
+    // The wrong counts, and a yes for an account that was not asked about.
+    await expect(
+      backend.undo({ historyId: entry.id, acceptPartial: { have: 2, total: 5 }, acceptChangedLinks: ['314159265#2', '314159265#4'] }, () => {}),
+    ).rejects.toMatchObject({ code: 'questionsUnanswered', questions: [{ kind: 'backupPartial', have: 3, total: 5 }] });
+    const shared = new MockBackend('sharedByAnotherTool', { speed: 0 });
+    const link = { addonSettings: true, keybinds: true, macros: true, hudLayout: true, camera: false, nameplates: false, chatOptions: false, gameplayOptions: false };
+    const wrong = await shared.buildPlan({ versionId: 'wow', kind: 'link', include: ['314159265#3'], link, main: '314159265#2', replaceShared: '314159265#3' });
+    expect(wrong.questions.map((q) => q.kind)).toContain('othersUseAnotherMain');
+    const right = await shared.buildPlan({ versionId: 'wow', kind: 'link', include: ['314159265#3'], link, main: '314159265#2', replaceShared: '314159265#1' });
+    expect(right.questions.map((q) => q.kind)).not.toContain('othersUseAnotherMain');
   });
 
   it('says another change is under way for "busy", as a refusal', async () => {
@@ -276,25 +310,41 @@ describe('what the core answers', () => {
     await screen.findByText(/something is using its files or its folder/, undefined, { timeout: 10000 });
   });
 
-  it('sends no read-only answers until one is given, then always the list', async () => {
+  it('leaves read-only files alone unless "Replace anyway" is pressed, never blocking Link now', async () => {
+    readOnlyChoices.clear();
     const user = userEvent.setup();
     const { backend } = await start('reviewNotes');
     const build = vi.spyOn(backend, 'buildPlan');
     await user.click(await screen.findByRole('button', { name: 'Continue' }));
-    await user.click(await screen.findByRole('button', { name: 'Replace it' }));
+    const line = await screen.findByText(/read-only on this account and will be left alone/);
+    // Not a question: Link now is available.
+    expect(screen.getByRole('button', { name: 'Link now' }).getAttribute('aria-disabled')).not.toBe('true');
+    await user.click(within(line).getByRole('button', { name: 'Replace anyway' }));
+    // The plan is rebuilt with it listed, and the line says what will happen, with the way back.
+    await screen.findByText(/will be replaced, though/);
+    expect(build.mock.calls.at(-1)![0].replaceReadOnly).toHaveLength(1);
     await user.click(screen.getByRole('button', { name: 'Link now' }));
-    await waitFor(() => expect(build).toHaveBeenCalled());
-    expect(build.mock.calls.at(-1)![0].skipReadOnly).toEqual([]);
+    await waitFor(() => expect(build.mock.calls.at(-1)![0].replaceReadOnly).toHaveLength(1));
   });
 
-  it('leaves skipReadOnly out when there was nothing to answer', async () => {
+  it('sends no replaceReadOnly when nothing was agreed, so every read-only file is left alone', async () => {
+    readOnlyChoices.clear();
     const user = userEvent.setup();
-    const { backend } = await start('firstRun');
+    const { backend } = await start('reviewNotes');
     const build = vi.spyOn(backend, 'buildPlan');
     await user.click(await screen.findByRole('button', { name: 'Continue' }));
     await user.click(await screen.findByRole('button', { name: 'Link now' }));
-    await waitFor(() => expect(build.mock.calls.some((c) => c[0].include.length > 0 && 'skipReadOnly' in c[0])).toBe(true));
-    expect(build.mock.calls.at(-1)![0].skipReadOnly).toBeUndefined();
+    await waitFor(() => expect(build.mock.calls.some((c) => c[0].include.length > 0)).toBe(true));
+    expect(build.mock.calls.at(-1)![0].replaceReadOnly).toBeUndefined();
+  });
+
+  it('keeps the choice for the session: the review opened again does not ask twice', async () => {
+    readOnlyChoices.clear();
+    readOnlyChoices.set('wow', [{ accountId: '314159265#5', thing: 'keybinds' }]);
+    const user = userEvent.setup();
+    await start('reviewNotes');
+    await user.click(await screen.findByRole('button', { name: 'Continue' }));
+    await screen.findByText(/will be replaced, though/);
   });
 
   it("shows the engine's own recovery step on a look-only card", async () => {
@@ -623,11 +673,11 @@ describe('last batch: order, first copy, unlinked by choice', () => {
 
   it("takes the footer note to the unanswered question and its first answer", async () => {
     const user = userEvent.setup();
-    await start('reviewNotes');
-    await user.click(await screen.findByRole('button', { name: 'Continue' }));
-    const note = await screen.findByRole('button', { name: /Answer the question on/ });
-    await user.click(note);
-    expect(document.activeElement?.textContent).toBe('Skip');
+    await start('sharedByAnotherTool');
+    await user.click(await screen.findByRole('radio', { name: 'WoW2' }));
+    await user.click(screen.getByRole('button', { name: 'Continue' }));
+    await user.click(await screen.findByRole('button', { name: 'Choose which account is the main first.' }));
+    expect(document.activeElement?.textContent).toBe('Keep WoW1 as the main');
   });
 });
 
@@ -657,7 +707,9 @@ describe('an undo with several questions asks them one after another', () => {
     // The safe answer for WoW4: it is left out, WoW2's "Undo anyway" is carried.
     await user.click(await within(dialog).findByRole('button', { name: 'Leave WoW4 as it is' }));
     await waitFor(() => expect(undo).toHaveBeenCalled());
-    expect(undo.mock.calls[0][0]).toMatchObject({ accounts: ['314159265#2', '314159265#3', '314159265#5'], acceptChangedLinks: true, acceptPartial: false });
+    // Answers name what they answer: the account said yes for.
+    expect(undo.mock.calls[0][0]).toMatchObject({ accounts: ['314159265#2', '314159265#3', '314159265#5'], acceptChangedLinks: ['314159265#2'] });
+    expect(undo.mock.calls[0][0].acceptPartial).toBeUndefined();
   });
 
   it('three questions: the partly missing backup first, then each account', async () => {
@@ -670,8 +722,30 @@ describe('an undo with several questions asks them one after another', () => {
     await within(dialog).findByText('Question 3 of 3');
     await user.click(within(dialog).getByRole('button', { name: 'Leave WoW4 as it is' }));
     await waitFor(() => expect(undo).toHaveBeenCalled());
-    expect(undo.mock.calls[0][0]).toMatchObject({ accounts: ['314159265#3', '314159265#5'], acceptPartial: true });
+    // The counts the question showed.
+    expect(undo.mock.calls[0][0]).toMatchObject({ accounts: ['314159265#3', '314159265#5'], acceptPartial: [{ have: 3, total: 5 }] });
     expect(undo.mock.calls[0][0].acceptChangedLinks).toBeUndefined();
+  });
+
+  it('asks one partial-backup question per count and sends every count said yes to', async () => {
+    const { user, undo, dialog } = await openUndo('undoTwoPartials');
+    await within(dialog).findByText("3 of 5 files are still in the backup. Bring back what's there?");
+    await user.click(within(dialog).getByRole('button', { name: "Bring back what's there" }));
+    await within(dialog).findByText("7 of 9 files are still in the backup. Bring back what's there?");
+    await user.click(within(dialog).getByRole('button', { name: "Bring back what's there" }));
+    await waitFor(() => expect(undo).toHaveBeenCalled());
+    expect(undo.mock.calls[0][0].acceptPartial).toEqual([{ have: 3, total: 5 }, { have: 7, total: 9 }]);
+  });
+
+  it('refuses an old or expired plan id as changed, carrying the rebuilt plan (the mock, like the core)', async () => {
+    const backend = new MockBackend('linked', { speed: 0 });
+    const link = { addonSettings: true, keybinds: true, macros: true, hudLayout: true, camera: false, nameplates: false, chatOptions: false, gameplayOptions: false };
+    const first = await backend.buildPlan({ versionId: 'wow', kind: 'link', include: ['314159265#6'], link });
+    const second = await backend.buildPlan({ versionId: 'wow', kind: 'link', include: ['314159265#6'], link });
+    const old = await backend.applyPlan({ planId: first.planId }, () => {});
+    expect(old.refused).toMatchObject({ code: 'planChanged', plan: { planId: second.planId } });
+    const gone = await backend.applyPlan({ planId: 'p-expired' }, () => {});
+    expect(gone.refused?.code).toBe('planChanged');
   });
 
   it("stops at once on the safe answer to a partly missing backup", async () => {

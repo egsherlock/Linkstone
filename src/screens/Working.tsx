@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type ReactNode } from 'react';
 import { animate } from 'motion/react';
 import { BellRing, Gamepad2, Repeat2, Users } from 'lucide-react';
-import type { AccountView, ApplyResult, FinishNote, ProgressEvent, UiError, VersionDetail } from '../api/types';
+import type { AccountView, ApplyResult, FinishNote, Plan, ProgressEvent, UiError, VersionDetail } from '../api/types';
 import { useApp } from '../state/app';
 import { Footer, FooterNote, FocusedLayout, VersionEyebrow } from '../components/Layout';
 import { Button } from '../components/Button';
@@ -81,7 +81,8 @@ export function Working({
   /** After a run that stopped because the main's folder changed: look again and show where things stand. */
   onCheckAgain: () => void;
   /** Something on disk changed since the plan was built: nothing was done; back to the review (or Home) with a calm line. */
-  onPlanChanged: () => void;
+  /** The plan changed: back to the review, showing the rebuilt plan when the refusal carries one. */
+  onPlanChanged: (rebuilt?: Plan) => void;
   /** The look-only build cannot run this: back to the button's screen, with a quiet note. */
   onPreviewOnly: () => void;
   onHistory: () => void;
@@ -141,9 +142,9 @@ export function Working({
           res = await backend.undo(
             {
               historyId: job.historyId,
-              acceptPartial: job.acceptPartial,
+              ...(job.acceptPartial ? { acceptPartial: job.acceptPartial } : {}),
               ...(job.accounts?.length ? { accounts: job.accounts } : {}),
-              ...(job.acceptChangedLinks ? { acceptChangedLinks: true } : {}),
+              ...(job.acceptChangedLinks?.length ? { acceptChangedLinks: job.acceptChangedLinks } : {}),
             },
             onProgress,
           );
@@ -158,11 +159,11 @@ export function Working({
         // a code the interface does not know promises nothing).
         const error = toUiError(e);
         if (actionOutcome(error) === 'preview') onPreviewOnly();
-        else if (error.code === 'planChanged') onPlanChanged();
+        else if (error.code === 'planChanged') onPlanChanged(error.plan);
         // A blocking question was left unanswered: never a failure; back to where it is asked.
         else if (error.code === 'questionsUnanswered') {
           // An undo goes back to its dialog, at the first question still to answer.
-          if (job.kind === 'undo') onUndoQuestions(reopenFrom(job, error.unanswered ?? []));
+          if (job.kind === 'undo') onUndoQuestions(reopenFrom(job, error));
           else onPlanChanged();
         }
         else {
@@ -177,10 +178,10 @@ export function Working({
       }
       if (res.refused) {
         if (res.refused.code === 'notAvailableYet') onPreviewOnly();
-        else if (res.refused.code === 'planChanged') onPlanChanged();
+        else if (res.refused.code === 'planChanged') onPlanChanged(res.refused.plan);
         else if (res.refused.code === 'questionsUnanswered') {
           // An undo goes back to its dialog, at the first question still to answer.
-          if (job.kind === 'undo') onUndoQuestions(reopenFrom(job, res.refused.unanswered ?? []));
+          if (job.kind === 'undo') onUndoQuestions(reopenFrom(job, res.refused));
           else onPlanChanged();
         }
         else {
@@ -679,7 +680,7 @@ export function Working({
                 variant="primary"
                 main
                 autoFocus
-                onClick={() => onUndo({ versionId: job.versionId, kind: 'undo', historyId, accountIds: jobAccounts(job).filter((x) => progress.rows[x].step === 'done'), acceptPartial: false })}
+                onClick={() => onUndo({ versionId: job.versionId, kind: 'undo', historyId, accountIds: jobAccounts(job).filter((x) => progress.rows[x].step === 'done') })}
               >
                 {t.undo}
               </Button>

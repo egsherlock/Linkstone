@@ -473,6 +473,11 @@ export const t = {
   heldBackReset: (labels: string) => `${labels} not copied: your main's look reset`, // new wording, owner has not reviewed
   linkTargetNotAFolder: (name: string, target: string) => `An old link in ${name}'s settings folder leads to ${target}, which isn't a folder, so it's left as it is.`, // new wording, owner has not reviewed
   sameFolderAsAnother: (name: string) => `${name} uses the same settings folder as another account, so it's left out.`, // new wording, owner has not reviewed
+  // Read-only files, never a blocking question (the fourth review): new wording, owner has not reviewed.
+  readOnlyLeftAlone: (thing: string) => `${thing} ${thing.endsWith('s') ? 'are' : 'is'} read-only on this account and will be left alone.`,
+  replaceAnyway: 'Replace anyway',
+  readOnlyReplacing: (thing: string) => `${thing} will be replaced, though ${thing.endsWith('s') ? 'they are' : 'it is'} read-only.`,
+  leaveAlone: 'Leave it alone',
   mainNotUsable: "Your main's settings can't be used right now. Check its page, or pick another main.",
   newMainNeedsFixing: (name: string) => `${name || 'That account'} needs fixing before it can be the main.`,
   notUndoable: "This can't be undone from here.",

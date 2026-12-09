@@ -5,7 +5,8 @@
 import type { Backend, BuildPlanRequest, OnProgress } from '../backend';
 import type {
   BackupResult,
-  QuestionKind,
+  BackupState,
+  PartialCounts,
   AccountId,
   AccountPlan,
   AccountView,
@@ -510,7 +511,9 @@ export class MockBackend implements Backend {
     const questions: PlanQuestion[] = [];
     for (const a of accounts) {
       for (const n of a.notes) {
-        if (n.kind === 'readOnly' && a.include) questions.push({ kind: 'replaceReadOnly', accountId: a.accountId, thing: n.thing });
+        // Listed until the user agrees to replace it; never blocking: unlisted, it is left alone.
+        if (n.kind === 'readOnly' && a.include && !req.replaceReadOnly?.some((r) => r.accountId === a.accountId && r.thing === n.thing))
+          questions.push({ kind: 'replaceReadOnly', accountId: a.accountId, thing: n.thing });
       }
     }
     // A first copy where the main has far fewer than an account (no "before" to compare with):
@@ -528,7 +531,8 @@ export class MockBackend implements Backend {
     }
     // The others already use another main's addon settings (linked by another tool) and a different main was picked.
     const shared = this.w.sharedMain;
-    if (shared && req.kind === 'link' && req.main && req.main !== shared && !req.replaceShared) {
+    // Answered only by naming the account the links lead to, as the question showed it.
+    if (shared && req.kind === 'link' && req.main && req.main !== shared && req.replaceShared !== shared) {
       questions.push({ kind: 'othersUseAnotherMain', accountId: shared, count: accounts.filter((a) => a.alreadyLinked).length });
     }
     // A main whose file looks reset asks before it is copied; `copyResetMain` present means answered.
@@ -557,6 +561,7 @@ export class MockBackend implements Backend {
       newMain: req.newMain,
     };
     this.plans.set(plan.planId, { plan, req });
+    this.latestPlan.set(plan.versionId, plan.planId);
     return clone(plan);
   }
 
@@ -573,10 +578,17 @@ export class MockBackend implements Backend {
 
   async applyPlan({ planId }: { planId: string }, onProgress: OnProgress): Promise<ApplyResult> {
     const entry = this.plans.get(planId);
-    if (!entry) throw { code: 'unknown', detail: 'plan expired' } satisfies UiError;
+    // Like the core: an unknown or expired id is refused as changed (with a rebuilt plan when there is one).
+    if (!entry) return { historyId: null, done: 0, failed: [], refused: { code: 'planChanged', detail: 'plan expired' }, notes: [], nextVersion: null };
     const { plan, req } = entry;
     // Never reached by the interface (it asks first): a blocking question unanswered is a typed refusal.
-    if (plan.questions.some((q) => q.kind === 'othersUseAnotherMain') && !req.replaceShared)
+    // An old plan id (a newer plan was built since) is refused as changed, never applied.
+    const latest = this.latestPlan.get(plan.versionId);
+    if (latest && latest !== plan.planId) {
+      const rebuilt = this.plans.get(latest)?.plan;
+      return { historyId: null, done: 0, failed: [], refused: { code: 'planChanged', detail: 'a newer plan was built', ...(rebuilt ? { plan: clone(rebuilt) } : {}) }, notes: [], nextVersion: null };
+    }
+    if (plan.questions.some((q) => q.kind === 'othersUseAnotherMain'))
       throw { code: 'questionsUnanswered', unanswered: ['othersUseAnotherMain'] } satisfies UiError;
     const v = this.version(plan.versionId);
     const ids = plan.accounts.filter((a) => a.include).map((a) => a.accountId);
@@ -816,8 +828,8 @@ export class MockBackend implements Backend {
     const questions: UndoPreview['questions'] = (this.w.changedLinks ?? [])
       .filter((c) => only.includes(c.accountId))
       .map((c) => ({ kind: 'changedLinks' as const, accountId: c.accountId, reason: c.reason }));
-    // A partly missing backup is a real question now, never answered silently.
-    if (h.backup.kind === 'partial') questions.push({ kind: 'backupPartial', have: h.backup.have, total: h.backup.total });
+    // A partly missing backup is a real question now, never answered silently: one per count.
+    for (const c of this.partialCounts(h)) questions.push({ kind: 'backupPartial', have: c.have, total: c.total });
     const notBroughtBack = (this.w.notBroughtBack ?? []).filter((n) => only.includes(n.accountId));
     return {
       questions,
@@ -833,22 +845,34 @@ export class MockBackend implements Backend {
   }
 
   async undo(
-    { historyId, accounts, acceptChangedLinks, acceptPartial }: { historyId: string; acceptPartial: boolean; accounts?: AccountId[]; acceptChangedLinks?: boolean },
+    {
+      historyId,
+      accounts,
+      acceptChangedLinks,
+      acceptPartial,
+    }: { historyId: string; acceptPartial?: PartialCounts | PartialCounts[]; accounts?: AccountId[]; acceptChangedLinks?: AccountId[] },
     onProgress: OnProgress,
   ): Promise<ApplyResult> {
     const h = this.historyList.find((x) => x.id === historyId);
     if (!h || !h.snapshot) throw { code: 'unknown' } satisfies UiError;
-    // Like the core: a blocking question left unanswered is a typed refusal naming it.
-    const unanswered: QuestionKind[] = [];
-    if (h.backup.kind === 'partial' && !acceptPartial) unanswered.push('backupPartial');
+    // Like the core: a blocking question is answered only by an answer that names it (the counts
+    // shown, the accounts said yes for); anything else is a typed refusal carrying the questions.
     const going = accounts?.length ? accounts : h.accountIds;
-    if (!acceptChangedLinks && (this.w.changedLinks ?? []).some((c) => going.includes(c.accountId))) unanswered.push('changedLinks');
+    const questions: PlanQuestion[] = [];
+    const accepted = acceptPartial === undefined ? [] : Array.isArray(acceptPartial) ? acceptPartial : [acceptPartial];
+    for (const c of this.partialCounts(h))
+      if (!accepted.some((a) => a.have === c.have && a.total === c.total)) questions.push({ kind: 'backupPartial', have: c.have, total: c.total });
+    for (const c of this.w.changedLinks ?? [])
+      if (going.includes(c.accountId) && !acceptChangedLinks?.includes(c.accountId)) questions.push({ kind: 'changedLinks', accountId: c.accountId, reason: c.reason });
     // Dev and tests: a refusal the interface did not expect, to see the dialog re-open.
     if (this.w.undoRefuseOnce) {
-      unanswered.push(...this.w.undoRefuseOnce.filter((k) => !unanswered.includes(k)));
+      for (const c of this.w.changedLinks ?? [])
+        if (this.w.undoRefuseOnce.includes('changedLinks') && going.includes(c.accountId) && !questions.some((q) => q.kind === 'changedLinks' && q.accountId === c.accountId))
+          questions.push({ kind: 'changedLinks', accountId: c.accountId, reason: c.reason });
       this.w.undoRefuseOnce = undefined;
     }
-    if (unanswered.length) throw { code: 'questionsUnanswered', unanswered } satisfies UiError;
+    if (questions.length)
+      throw { code: 'questionsUnanswered', unanswered: [...new Set(questions.map((q) => q.kind))], questions } satisfies UiError;
     if (this.mainChangedSince(h))
       return { historyId: null, done: 0, failed: [], refused: { code: 'mainChangedSince', detail: 'Change the main back first' }, notes: [], nextVersion: null };
     const v = this.version(h.versionId);
@@ -896,6 +920,14 @@ export class MockBackend implements Backend {
   }
 
   private backupCancelled = false;
+
+  /** The counts of a partly missing backup: one per account when they differ (`w.partialCounts`). */
+  private partialCounts(h: { backup: BackupState }): PartialCounts[] {
+    if (this.w.partialCounts) return this.w.partialCounts;
+    return h.backup.kind === 'partial' ? [{ have: h.backup.have, total: h.backup.total }] : [];
+  }
+  /** The newest plan built per version: applying an older id is refused as changed. */
+  private latestPlan = new Map<string, string>();
 
   async cancelBackup() {
     this.backupCancelled = true;

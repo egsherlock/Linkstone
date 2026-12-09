@@ -36,6 +36,8 @@ export type { VersionDetail } from '../bindings/VersionDetail';
 export type { PlanKind } from '../bindings/PlanKind';
 export type { Plan } from '../bindings/Plan';
 export type { BuildPlanRequest } from '../bindings/BuildPlanRequest';
+export type { ReadOnlyFile } from '../bindings/ReadOnlyFile';
+export type { PartialCounts } from '../bindings/PartialCounts';
 export type { HistoryResult } from '../bindings/HistoryResult';
 export type { VersionBytes } from '../bindings/VersionBytes';
 export type { NotUndoable } from '../bindings/NotUndoable';

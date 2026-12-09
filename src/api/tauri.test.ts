@@ -39,7 +39,7 @@ describe('TauriBackend', () => {
     await b.cancelWaiting({ planId: 'p' });
     await b.history({ versionId: 'v' });
     await b.previewUndo({ historyId: 'h' });
-    await b.undo({ historyId: 'h', acceptPartial: true }, progress);
+    await b.undo({ historyId: 'h', acceptPartial: { have: 3, total: 5 } }, progress);
     await b.backupEverything({ versionId: 'v' }, progress);
     await b.cancelBackup();
     await b.getSettings();
@@ -63,7 +63,7 @@ describe('TauriBackend', () => {
     expect(args.build_plan).toEqual({ req });
     expect(args.set_settings).toHaveProperty('settings.link', link);
     expect(args.set_account_prefs).toEqual({ versionId: 'v', accountId: 'a', include: true });
-    expect(args.undo).toMatchObject({ historyId: 'h', acceptPartial: true });
+    expect(args.undo).toMatchObject({ historyId: 'h', acceptPartial: { have: 3, total: 5 } });
     for (const cmd of ['apply_plan', 'undo', 'backup_everything']) {
       expect(args[cmd]).toHaveProperty('onProgress');
     }
