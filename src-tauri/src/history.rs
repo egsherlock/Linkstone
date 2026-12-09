@@ -15,7 +15,7 @@ use linkstone_core::restore::Store;
 use linkstone_engine::history::{BackupState as EBackup, EntryState, NotUndoable as ENot};
 use linkstone_engine::records;
 use linkstone_engine::{OpKind, VersionInput};
-use linkstone_scan::status::LinkThing;
+use linkstone_scan::view::LinkThing;
 use serde_json::Value;
 
 use crate::wire::{BackupState, HistoryEntry, HistoryKind, MovedBack, NotUndoable};
@@ -35,16 +35,10 @@ fn kind_of(k: OpKind) -> Option<HistoryKind> {
     })
 }
 
+/// A journal thing key in the contract's terms (`keybinds`, `camera`...); the retired
+/// `gameSettings` and `chatWindows` give none.
 fn thing_of(key: &str) -> Option<LinkThing> {
-    Some(match key {
-        "addonSettings" => LinkThing::AddonSettings,
-        "keybinds" => LinkThing::Keybinds,
-        "macros" => LinkThing::Macros,
-        "hudLayout" => LinkThing::HudLayout,
-        "gameSettings" => LinkThing::GameSettings,
-        "chatWindows" => LinkThing::ChatWindows,
-        _ => return None,
-    })
+    LinkThing::from_key(key)
 }
 
 /// What the journal adds per operation: the things changed (from the units that were not

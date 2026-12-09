@@ -2,6 +2,7 @@
 import type { AccountId } from "./AccountId";
 import type { LinkThing } from "./LinkThing";
 import type { PlanNote } from "./PlanNote";
+import type { SettingChange } from "./SettingChange";
 import type { StatusReason } from "./StatusReason";
 
 export type AccountPlan = { accountId: AccountId, include: boolean, 
@@ -16,4 +17,8 @@ loses: Array<LinkThing>, notes: Array<PlanNote>,
 /**
  * Why it starts left out, for the "Not linking" group.
  */
-leftOutReason: StatusReason | null, };
+leftOutReason: StatusReason | null, 
+/**
+ * Per chosen settings group: how many named settings change, are added, are removed.
+ */
+settingChanges?: Array<SettingChange>, };

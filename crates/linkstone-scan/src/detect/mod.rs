@@ -451,6 +451,22 @@ pub enum RealmSummary {
 /// Reads every location and returns what is installed. Never writes anything.
 pub fn scan(platform: &Platform, locations: &Locations, options: &ScanOptions) -> Scan {
     let d = crate::disk::Disk::new(platform);
+    // macOS: the usual place, always looked at when it is there.
+    #[cfg(target_os = "macos")]
+    let with_default;
+    #[cfg(target_os = "macos")]
+    let locations = {
+        let usual = PathBuf::from("/Applications/World of Warcraft");
+        if d.kind(&usual) == Some(crate::disk::Kind::Dir) && !locations.extra_roots.contains(&usual)
+        {
+            let mut l = locations.clone();
+            l.extra_roots.push(usual);
+            with_default = l;
+            &with_default
+        } else {
+            locations
+        }
+    };
     let mut scan = install::find_roots(platform, locations);
     scan.forever_servers = options.forever_servers.clone();
     for root in &mut scan.roots {

@@ -23,6 +23,7 @@
     "allow-preview-undo",
     "allow-undo",
     "allow-backup-everything",
+    "allow-cancel-backup",
     "allow-get-settings",
     "allow-set-settings",
     "allow-set-account-prefs",

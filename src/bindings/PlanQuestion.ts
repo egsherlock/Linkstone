@@ -2,4 +2,4 @@
 import type { AccountId } from "./AccountId";
 import type { LinkThing } from "./LinkThing";
 
-export type PlanQuestion = { "kind": "whichSettingsWin", newMain: AccountId, } | { "kind": "replaceReadOnly", accountId: AccountId, thing: LinkThing, };
+export type PlanQuestion = { "kind": "whichSettingsWin", newMain: AccountId, } | { "kind": "replaceReadOnly", accountId: AccountId, thing: LinkThing, } | { "kind": "mainLooksReset", thing: LinkThing, before: number, now: number, };

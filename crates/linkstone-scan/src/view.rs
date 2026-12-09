@@ -15,6 +15,7 @@ use serde::Serialize;
 use ts_rs::TS;
 
 use linkstone_core::model::{AccountId, VersionId};
+use linkstone_engine::settings::SettingsGroup;
 
 use crate::checks::{Blocker, Checks};
 use crate::codes::{Expansion, Playstyle, VersionCode};
@@ -25,8 +26,8 @@ use crate::propose::{self, AddonDataSize, ExistingSharing, LoginGroup, Proposal,
 use crate::settings::Preferences;
 pub use crate::status::FirstRunState;
 use crate::status::{
-    AccountQuestion, Card, Condition, LinkThing, LookOnlyReason, Note, Reason, Status,
-    VersionStatus,
+    AccountQuestion, Card, Condition, LinkThing as StatusThing, LookOnlyReason, Note, Reason,
+    Status, VersionStatus,
 };
 
 // ---------------------------------------------------------------------------------------
@@ -105,6 +106,84 @@ pub enum RealmSummaryView {
     Single { place: PlaceView },
     Many,
     None,
+}
+
+// ---------------------------------------------------------------------------------------
+// What can be linked or copied
+
+/// The contract's `LinkThing` (`docs/COPY-OPTIONS.md` section 6): addon settings are
+/// linked; keybinds, macros and the HUD layout are copied as whole files; camera,
+/// nameplates, chat options and gameplay options are copied as chosen settings. The
+/// retired whole-file "game settings" and "chat windows" copies have no place here.
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, serde::Deserialize, TS,
+)]
+#[serde(rename_all = "camelCase")]
+pub enum LinkThing {
+    AddonSettings,
+    Keybinds,
+    Macros,
+    HudLayout,
+    Camera,
+    Nameplates,
+    ChatOptions,
+    GameplayOptions,
+}
+
+impl LinkThing {
+    pub fn group(g: SettingsGroup) -> LinkThing {
+        match g {
+            SettingsGroup::Camera => LinkThing::Camera,
+            SettingsGroup::Nameplates => LinkThing::Nameplates,
+            SettingsGroup::ChatOptions => LinkThing::ChatOptions,
+            SettingsGroup::GameplayOptions => LinkThing::GameplayOptions,
+            #[allow(unreachable_patterns)]
+            _ => LinkThing::GameplayOptions,
+        }
+    }
+
+    /// The settings group this is, if it is one.
+    pub fn as_group(self) -> Option<SettingsGroup> {
+        Some(match self {
+            LinkThing::Camera => SettingsGroup::Camera,
+            LinkThing::Nameplates => SettingsGroup::Nameplates,
+            LinkThing::ChatOptions => SettingsGroup::ChatOptions,
+            LinkThing::GameplayOptions => SettingsGroup::GameplayOptions,
+            _ => return None,
+        })
+    }
+
+    /// From the journal's and detection's keys (`keybinds`, `camera`...). The retired
+    /// `gameSettings` and `chatWindows` keys give none.
+    pub fn from_key(key: &str) -> Option<LinkThing> {
+        Some(match key {
+            "addonSettings" => LinkThing::AddonSettings,
+            "keybinds" => LinkThing::Keybinds,
+            "macros" => LinkThing::Macros,
+            "hudLayout" => LinkThing::HudLayout,
+            other => LinkThing::group(SettingsGroup::from_key(other)?),
+        })
+    }
+}
+
+/// Detection's things in the contract's terms. Its catch-all "game settings" stands for
+/// the settings groups (`groups`, from the watch); "chat windows" is retired.
+fn things(list: &[StatusThing], groups: &[SettingsGroup]) -> Vec<LinkThing> {
+    let mut out = Vec::new();
+    for t in list {
+        match t {
+            StatusThing::AddonSettings => out.push(LinkThing::AddonSettings),
+            StatusThing::Keybinds => out.push(LinkThing::Keybinds),
+            StatusThing::Macros => out.push(LinkThing::Macros),
+            StatusThing::HudLayout => out.push(LinkThing::HudLayout),
+            StatusThing::GameSettings => out.extend(groups.iter().map(|g| LinkThing::group(*g))),
+            #[allow(unreachable_patterns)]
+            _ => {}
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
 }
 
 // ---------------------------------------------------------------------------------------
@@ -364,6 +443,22 @@ impl VersionCardView {
     }
 }
 
+impl VersionCardView {
+    /// The card in the contract's terms, with the settings groups behind detection's
+    /// "game settings" (`changed_groups`, from the watch).
+    pub fn of(c: &Card, changed_groups: &[SettingsGroup]) -> Self {
+        let mut v = VersionCardView::from(c);
+        if let (
+            VersionCardView::MainChanged { things: t, .. },
+            Card::MainChanged { things: raw, .. },
+        ) = (&mut v, c)
+        {
+            *t = things(raw, changed_groups);
+        }
+        v
+    }
+}
+
 impl From<&Card> for VersionCardView {
     fn from(c: &Card) -> Self {
         use VersionCardView as V;
@@ -371,7 +466,10 @@ impl From<&Card> for VersionCardView {
             Card::Linked { count, checked_at } => V::Linked { count, checked_at },
             Card::PatchUnlinked { count, account_ids } => V::PatchUnlinked { count, account_ids },
             Card::SmallFix { count, account_ids } => V::SmallFix { count, account_ids },
-            Card::MainChanged { things, count } => V::MainChanged { things, count },
+            Card::MainChanged { things: raw, count } => V::MainChanged {
+                things: things(&raw, &[]),
+                count,
+            },
             Card::NewAccount { account_id } => V::NewAccount { account_id },
             Card::NotLinked { count } => V::NotLinked { count },
             Card::NotSetUp => V::NotSetUp,
@@ -704,6 +802,7 @@ fn account_view(
     let (count, source) = acc.character_count();
     let old_style = acc.legacy_name.is_some();
     let reason = row.reason.and_then(StatusReasonView::from_reason);
+    let watch = status.watch.as_ref().and_then(|w| w.account(&acc.id));
     let mut conditions = row.conditions.clone();
     // A row the evaluation could not read (K9) is sent as "not linked" (see
     // `StatusReasonView`), never as linked.
@@ -745,9 +844,12 @@ fn account_view(
         is_new: row.is_new,
         conditions,
         reason,
-        own_things: row.own_things.clone(),
-        uses: row.uses.clone(),
-        broken: row.broken.clone(),
+        own_things: things(&row.own_things, &[]),
+        uses: things(
+            &row.uses,
+            &watch.map(|w| w.settings_copied.clone()).unwrap_or_default(),
+        ),
+        broken: things(&row.broken, &[]),
         notes: row.notes.clone(),
         addon_data_size: match propose::addon_data_size(version, acc) {
             AddonDataSize::None => AddonDataSizeView::None,
@@ -802,11 +904,35 @@ pub fn version_summary(
         last_played: time(version.last_played()),
         played_account_count: version.played_account_count() as u32,
         first_run_state: status.first_run_state,
-        card: VersionCardView::from(&status.card),
+        card: card_of(status),
         statuses: status.rows.iter().map(|r| r.status).collect(),
         game_running: checks.is_some_and(|c| c.game.running),
         battle_net_busy: false,
     }
+}
+
+/// The card in the contract's terms. A version whose main is set but where no other
+/// account is linked (after "Unlink all", say) is sent as `notLinked`, the card of the
+/// "nothing linked yet" state, never as `linked`.
+fn card_of(status: &VersionStatus) -> VersionCardView {
+    let changed = status
+        .watch
+        .as_ref()
+        .map(|w| w.settings_changed.clone())
+        .unwrap_or_default();
+    let card = VersionCardView::of(&status.card, &changed);
+    if let VersionCardView::Linked { .. } = card {
+        let others: Vec<_> = status.rows.iter().filter(|r| !r.is_main).collect();
+        let linked = others
+            .iter()
+            .any(|r| matches!(r.status, Status::Linked | Status::NeedsUpdate));
+        if status.main.is_some() && !others.is_empty() && !linked {
+            return VersionCardView::NotLinked {
+                count: others.len() as u32,
+            };
+        }
+    }
+    card
 }
 
 /// One version for its page. `found_linked_dismissed`: the user pressed "Got it" on the

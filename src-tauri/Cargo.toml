@@ -33,6 +33,7 @@ tauri-build.workspace = true
 linkstone-core.workspace = true
 linkstone-scan.workspace = true
 linkstone-engine.workspace = true
+linkstone-backup.workspace = true
 uuid.workspace = true
 tauri.workspace = true
 tauri-plugin-single-instance.workspace = true

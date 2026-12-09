@@ -73,6 +73,25 @@ pub struct AppPrefs {
     pub dismissed_questions: BTreeMap<String, Vec<DismissedQuestion>>,
     /// Version ids whose "already linked" note got "Got it".
     pub found_linked_dismissed: BTreeSet<String>,
+    /// Every "Back up everything now" made, finished or not, oldest first. Never removed.
+    pub backups: Vec<BackupRecord>,
+}
+
+/// One "Back up everything now", as History lists it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupRecord {
+    /// The History id (`backup-<uuid>`).
+    pub id: String,
+    pub version_id: String,
+    /// The backup folder (its "(unfinished)" name when not complete), lossless.
+    pub folder: linkstone_core::model::EncodedPath,
+    /// UTC, RFC 3339.
+    pub when: String,
+    pub files: u64,
+    pub files_total: u64,
+    pub bytes: u64,
+    pub complete: bool,
 }
 
 impl Default for AppPrefs {
@@ -84,6 +103,7 @@ impl Default for AppPrefs {
             include_old_accounts: false,
             dismissed_questions: BTreeMap::new(),
             found_linked_dismissed: BTreeSet::new(),
+            backups: Vec::new(),
         }
     }
 }

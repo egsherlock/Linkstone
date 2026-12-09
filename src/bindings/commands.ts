@@ -18,6 +18,7 @@ export const COMMANDS = [
   'preview_undo',
   'undo',
   'backup_everything',
+  'cancel_backup',
   'get_settings',
   'set_settings',
   'set_account_prefs',

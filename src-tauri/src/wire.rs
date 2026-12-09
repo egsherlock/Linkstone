@@ -5,7 +5,7 @@
 //! The plan, progress, history and undo types are declared here in phase 1 so the command
 //! signatures are final; the engine fills them in phase 2.
 
-use linkstone_scan::status::LinkThing;
+pub use linkstone_scan::view::LinkThing;
 use linkstone_scan::view::{AccountIdTs, StatusReasonView, TimeTs, VersionIdTs};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -48,6 +48,14 @@ pub enum ErrorCode {
     /// `apply_plan`: something on disk changed since the plan was reviewed. Nothing was
     /// changed; build the plan again and show it.
     PlanChanged,
+    /// `backup_everything`: the chosen folder is the game folder or inside it.
+    DestinationInsideGame,
+    /// `backup_everything`: the chosen folder cannot take a backup (missing, not a plain
+    /// folder, read-only, unreadable); `detail` says which.
+    DestinationNotUsable,
+    /// `backup_everything`: the version has no settings folder to back up, or it is a
+    /// link Linkstone does not follow; `detail` says which.
+    NothingToBackUp,
 }
 
 /// A rejected command. `detail` is for "Copy report" only.
@@ -135,16 +143,20 @@ pub struct AppInfo {
     pub look_only: bool,
 }
 
-/// One boolean per `LinkThing`. Defaults: the first four on.
+/// One boolean per `LinkThing`. Defaults: the first four on, the four settings groups
+/// off. Saved switches from before (`gameSettings`, `chatWindows`) are dropped on load;
+/// missing ones take their default.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct LinkSet {
     pub addon_settings: bool,
     pub keybinds: bool,
     pub macros: bool,
     pub hud_layout: bool,
-    pub game_settings: bool,
-    pub chat_windows: bool,
+    pub camera: bool,
+    pub nameplates: bool,
+    pub chat_options: bool,
+    pub gameplay_options: bool,
 }
 
 impl Default for LinkSet {
@@ -154,9 +166,27 @@ impl Default for LinkSet {
             keybinds: true,
             macros: true,
             hud_layout: true,
-            game_settings: false,
-            chat_windows: false,
+            camera: false,
+            nameplates: false,
+            chat_options: false,
+            gameplay_options: false,
         }
+    }
+}
+
+impl LinkSet {
+    /// The settings groups switched on, in a fixed order.
+    pub fn groups(&self) -> Vec<linkstone_engine::SettingsGroup> {
+        use linkstone_engine::SettingsGroup as G;
+        [
+            (self.camera, G::Camera),
+            (self.nameplates, G::Nameplates),
+            (self.chat_options, G::ChatOptions),
+            (self.gameplay_options, G::GameplayOptions),
+        ]
+        .into_iter()
+        .filter_map(|(on, g)| on.then_some(g))
+        .collect()
     }
 }
 
@@ -470,6 +500,11 @@ pub struct BuildPlanRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional, as = "Option<Vec<AccountIdTs>>")]
     pub take_over: Option<Vec<String>>,
+    /// Things whose main looks wiped that the user chose to copy anyway (answers to
+    /// `mainLooksReset`). Unanswered, such a thing is left out and the rest proceeds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub copy_reset_main: Option<Vec<LinkThing>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
@@ -567,10 +602,27 @@ pub enum PlanNote {
     LinksInsideKept {
         count: u32,
     },
+    /// The settings file (`config-cache.wtf`) on the main (`onMain`) or on this account
+    /// is too large or not a plain file: chosen settings are not copied for it.
+    SettingsFileRefused {
+        on_main: bool,
+        /// `tooLarge` or `notAPlainFile`.
+        reason: String,
+    },
     /// A note a newer engine adds, by its name.
     Other {
         name: String,
     },
+}
+
+/// What copying one chosen settings group does to an account's file.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SettingChange {
+    pub group: LinkThing,
+    pub changed: u32,
+    pub added: u32,
+    pub removed: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
@@ -586,6 +638,10 @@ pub struct AccountPlan {
     pub notes: Vec<PlanNote>,
     /// Why it starts left out, for the "Not linking" group.
     pub left_out_reason: Option<StatusReasonView>,
+    /// Per chosen settings group: how many named settings change, are added, are removed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub setting_changes: Option<Vec<SettingChange>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
@@ -603,6 +659,16 @@ pub enum PlanQuestion {
         #[ts(as = "AccountIdTs")]
         account_id: String,
         thing: LinkThing,
+    },
+    /// The main's `thing` looks wiped (`now` against `before` on the accounts): it is
+    /// left out of this plan unless the request answers it in `copyResetMain`. Every such
+    /// question in a plan names a thing that is left out right now.
+    MainLooksReset {
+        thing: LinkThing,
+        #[ts(type = "number")]
+        before: u64,
+        #[ts(type = "number")]
+        now: u64,
     },
 }
 
@@ -678,6 +744,17 @@ pub enum ProgressEvent {
         done: u32,
         failed: u32,
     },
+    /// "Back up everything now", after each file.
+    BackupProgress {
+        #[ts(type = "number")]
+        files_done: u64,
+        #[ts(type = "number")]
+        files_total: u64,
+        #[ts(type = "number")]
+        bytes_done: u64,
+        #[ts(type = "number")]
+        bytes_total: u64,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
@@ -742,9 +819,33 @@ pub struct ApplyResult {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct BackupResult {
+    /// The backup folder (its "(unfinished)" name when not complete). Absent when the
+    /// folder picker was cancelled.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub path: Option<String>,
     #[ts(type = "number")]
     pub bytes: u64,
+    /// Files copied and verified.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub files: Option<u64>,
+    /// Files that could not be copied (changed while copying, unreadable, a name the
+    /// destination cannot hold). Omitted when none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub files_not_copied: Option<u64>,
+    /// Links met and recorded in the backup's note (never followed). Omitted when none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub links_recorded: Option<u64>,
+    /// Stopped before the end (cancelled or an error): the folder keeps its
+    /// "(unfinished)" name and is listed in History. Omitted when complete.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub unfinished: Option<bool>,
+    /// Cancelled between files. Omitted otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub cancelled: Option<bool>,
 }

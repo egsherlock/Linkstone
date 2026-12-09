@@ -389,8 +389,12 @@ impl AppCore {
                 ),
             },
         };
+        let (reset_files, reset_groups) =
+            map::reset_answers(req.copy_reset_main.as_deref().unwrap_or_default());
         let answers = Answers {
             take_over: take_over.clone(),
+            copy_reset_main: reset_files,
+            copy_reset_settings: reset_groups,
             winner: req.winner.map(|w| match w {
                 Winner::Current => engine::Winner::Current,
                 Winner::NewMainsOwn => engine::Winner::NewMainsOwn,
@@ -403,6 +407,7 @@ impl AppCore {
         };
         let base = Request::new(kind)
             .with_share(map::share_set(&req.link))
+            .with_settings(map::setting_groups(&req.link))
             .with_answers(answers);
         // The review shows every account's plan; the run covers the switched-on ones.
         let mut base = base;
@@ -901,6 +906,7 @@ impl AppCore {
                 winner: None,
                 skip_read_only: None,
                 take_over: None,
+                copy_reset_main: None,
             },
             include: Vec::new(),
             drive: drive.clone(),

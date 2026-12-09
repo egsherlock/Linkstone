@@ -7,6 +7,7 @@
 //! keeps the real platform as well, and uses it only inside the commands of [`changes`]
 //! that change game files, one at a time.
 
+mod backup;
 mod changes;
 
 use std::collections::HashMap;
@@ -95,6 +96,13 @@ pub struct AppCore {
     /// Per version: what recovery or the last run could not match, with the step a
     /// person can take; shown on the look-only card.
     attention: Mutex<HashMap<String, Vec<crate::wire::Attention>>>,
+    /// The real disk, used only by "Back up everything now" through
+    /// [`crate::guard::BackupFs`], which writes only inside the folder the user picked.
+    real_fs: Arc<dyn Fs>,
+    /// One backup at a time.
+    backing_up: Mutex<()>,
+    /// Set by `cancel_backup`; asked between files.
+    backup_cancel: Arc<std::sync::atomic::AtomicBool>,
     game_wait: Duration,
 }
 
@@ -125,6 +133,7 @@ impl AppCore {
         let mut platform = config.platform;
         platform.fs = Arc::new(ReadOnlyFs(real_fs.clone()));
         platform.links = Arc::new(ReadOnlyLinks(platform.links.clone()));
+        let real_fs_for_backup = real_fs.clone();
         let prefs_fs = ScopedFs::new(real_fs, config.app_dir.clone());
 
         let (prefs, load_state) = settings::load(&prefs_fs, &config.app_dir);
@@ -174,6 +183,9 @@ impl AppCore {
             recovery: Mutex::new(changes::RecoveryState::default()),
             running: Mutex::new(None),
             attention: Mutex::new(HashMap::new()),
+            real_fs: real_fs_for_backup,
+            backing_up: Mutex::new(()),
+            backup_cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             game_wait: config.game_wait,
         }
     }
@@ -265,8 +277,10 @@ impl AppCore {
         };
         let checks = self.checks(version);
         let now = self.now();
+        // Settings groups switched off now stop counting (`docs/COPY-OPTIONS.md` 6).
+        let groups_on = lock(&self.state).app.link.groups();
         let run = |p: &Preferences| {
-            status::evaluate(
+            status::evaluate_with(
                 &self.platform,
                 version,
                 &StatusInput {
@@ -274,6 +288,7 @@ impl AppCore {
                     checks: &checks,
                     now,
                 },
+                Some(&groups_on),
             )
         };
         let first = run(prefs);
@@ -451,9 +466,25 @@ impl AppCore {
             let step = self.recovery_step(version_id);
             d.card.set_recovery_step(step.clone());
             d.version.card.set_recovery_step(step);
-            // HOOK (beforeLinking): fill each account's `before_linking` from the engine's
-            // read-only "what it had before it was first linked" when that function lands.
-            // Until then the field stays absent.
+            // What each account had before it was first linked, only where bringing that
+            // back for the account alone would be accepted now (read only). Only the build
+            // that can bring things back offers it.
+            if crate::CHANGES {
+                let input = crate::engine_map::version_input(v, &e.status, &prefs, None);
+                match linkstone_engine::before_linking(&self.platform, &input) {
+                    Ok(list) => {
+                        for b in list {
+                            if let Some(a) = d.accounts.iter_mut().find(|a| a.id == b.account) {
+                                a.before_linking = Some(view::BeforeLinking {
+                                    history_id: b.op.to_string(),
+                                    when: b.when,
+                                });
+                            }
+                        }
+                    }
+                    Err(err) => log::warn!("what accounts had before linking: {err}"),
+                }
+            }
             Ok(d)
         })
     }
@@ -499,6 +530,8 @@ impl AppCore {
             let input = self.input_for(v, &prefs, &app, None).0;
             let (entries, older, stored) = history::entries(&self.platform, &input, crate::CHANGES);
             lists.push(entries.into());
+            // "Back up everything now" backups, as their own list, merged by time below.
+            lists.push(self.backup_entries(&v.id.0).into());
             result.older_backups += older;
             if stored > 0 {
                 *result.stored_bytes.get_or_insert(0) += stored;
@@ -612,6 +645,9 @@ impl AppCore {
 
     /// The restore point folder of a history entry, for "Show in File Explorer".
     pub fn restore_point_folder(&self, history_id: &str) -> Result<PathBuf, UiError> {
+        if let Some(folder) = self.backup_folder(history_id) {
+            return Ok(folder);
+        }
         let scan = self.current_scan();
         let (prefs, app) = self.snapshot();
         scan.versions()

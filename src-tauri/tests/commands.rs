@@ -290,7 +290,8 @@ fn self_check_scan_detail_characters_blockers_settings() {
     assert_eq!(
         settings["link"],
         json!({"addonSettings": true, "keybinds": true, "macros": true, "hudLayout": true,
-               "gameSettings": false, "chatWindows": false})
+               "camera": false, "nameplates": false, "chatOptions": false,
+               "gameplayOptions": false})
     );
     f.assert_game_untouched();
 }
@@ -622,7 +623,7 @@ fn settings_round_trip_and_persist() {
     let core = f.core_with_install();
     let wanted = Settings {
         link: LinkSet {
-            chat_windows: true,
+            chat_options: true,
             ..LinkSet::default()
         },
         show_hidden_versions: true,
@@ -897,6 +898,7 @@ fn write_commands_answer_not_available_yet() {
         winner: None,
         skip_read_only: None,
         take_over: None,
+        copy_reset_main: None,
     };
     let quiet = |_: linkstone_app::wire::ProgressEvent| {};
     let errors = [
@@ -924,11 +926,8 @@ fn write_commands_answer_not_available_yet() {
 
 /// Not in this phase in either build.
 #[test]
-fn backup_and_update_notice_are_not_available_yet() {
+fn update_notice_is_not_available_yet() {
     use linkstone_app::commands as c;
-    use tauri::ipc::Channel;
-    let e = block_on(c::backup_everything("v".into(), Channel::new(|_| Ok(())))).unwrap_err();
-    assert_ui_error(&e, ErrorCode::NotBuiltYet);
     let e = block_on(c::set_update_notice(true)).unwrap_err();
     assert_ui_error(&e, ErrorCode::NotAvailableYet);
 }
@@ -944,4 +943,23 @@ fn build_plan_request_reads_the_interface_shape() {
     assert_eq!(req.new_main.as_deref(), Some("a"));
     assert_eq!(req.take_over, Some(vec!["b".to_string()]));
     assert_eq!(req.main, None);
+}
+
+/// "Back up everything now" works in the look-only build too: it writes only inside the
+/// chosen folder, and the game folder is untouched.
+#[test]
+fn backup_works_in_every_build_and_touches_no_game_file() {
+    let f = Fixture::retail();
+    let core = f.core_with_install();
+    let id = f.retail_id(&core);
+    let dest = tempfile::tempdir().unwrap();
+    let r = core
+        .backup_everything(&id, Some(dest.path().to_path_buf()), &|_| {})
+        .unwrap();
+    let path = PathBuf::from(r.path.expect("a backup folder"));
+    assert!(path.starts_with(dest.path()) && path.is_dir());
+    assert!(r.files.unwrap() > 0);
+    let h = to_json(&core.history(Some(&id)).unwrap());
+    assert_eq!(h["entries"][0]["kind"], json!("backup"), "{h}");
+    f.assert_game_untouched();
 }

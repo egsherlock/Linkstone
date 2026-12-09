@@ -11,12 +11,13 @@ use linkstone_engine::{Loss, Note as ENote, Question as EQuestion};
 use linkstone_scan::codes::VersionCode;
 use linkstone_scan::detect::Version;
 use linkstone_scan::settings::Preferences;
-use linkstone_scan::status::{LinkThing, Reason, VersionStatus};
+use linkstone_scan::status::{Reason, VersionStatus};
+use linkstone_scan::view::LinkThing;
 use linkstone_scan::view::{BlockerView, StatusReasonView};
 
 use crate::wire::{
     AccountPlan, AccountStep, Attention, AttentionKind, ErrorCode, FinishNote, LinkSet, PlanNote,
-    PlanQuestion, ProgressEvent, UiError,
+    PlanQuestion, ProgressEvent, SettingChange, UiError,
 };
 
 /// How players name a version, for restore point notes ("How to put this back.txt").
@@ -74,24 +75,55 @@ pub fn share_set(l: &LinkSet) -> ShareSet {
         keybinds: l.keybinds,
         macros: l.macros,
         hud_layout: l.hud_layout,
-        game_settings: l.game_settings,
-        chat_windows: l.chat_windows,
+        // Retired whole-file copies: settings travel as chosen groups instead.
+        game_settings: false,
+        chat_windows: false,
     }
 }
 
-pub fn thing(l: Loss) -> LinkThing {
-    match l {
+/// The four settings switches for the engine's request.
+pub fn setting_groups(l: &LinkSet) -> engine::SettingGroups {
+    engine::SettingGroups {
+        camera: l.camera,
+        nameplates: l.nameplates,
+        chat_options: l.chat_options,
+        gameplay_options: l.gameplay_options,
+    }
+}
+
+/// The contract's thing for an engine loss. The retired whole-file "game settings" and
+/// "chat windows" have none (their settings now travel as groups).
+pub fn thing(l: Loss) -> Option<LinkThing> {
+    Some(match l {
         Loss::AddonSettings => LinkThing::AddonSettings,
         Loss::Keybinds => LinkThing::Keybinds,
         Loss::Macros => LinkThing::Macros,
         Loss::HudLayout => LinkThing::HudLayout,
-        Loss::GameSettings => LinkThing::GameSettings,
-        Loss::ChatWindows => LinkThing::ChatWindows,
-    }
+        _ => return None,
+    })
 }
 
-pub fn file_thing(f: engine::CopyFile) -> LinkThing {
+pub fn file_thing(f: engine::CopyFile) -> Option<LinkThing> {
     thing(f.loss())
+}
+
+/// `copyResetMain` split into the engine's whole files and settings groups.
+pub fn reset_answers(things: &[LinkThing]) -> (Vec<engine::CopyFile>, Vec<engine::SettingsGroup>) {
+    let mut files = Vec::new();
+    let mut groups = Vec::new();
+    for t in things {
+        match t {
+            LinkThing::Keybinds => files.push(engine::CopyFile::Keybinds),
+            LinkThing::Macros => files.push(engine::CopyFile::Macros),
+            LinkThing::HudLayout => files.push(engine::CopyFile::HudLayout),
+            other => {
+                if let Some(g) = other.as_group() {
+                    groups.push(g);
+                }
+            }
+        }
+    }
+    (files, groups)
 }
 
 /// The core's error code as the interface knows it. Codes the interface shows through
@@ -190,8 +222,18 @@ pub fn in_use(e: &mut UiError, cause: &engine::InUseCause) {
         }
         C::ItemHeld | C::HeldUnnamed => e.code = ErrorCode::FileInUse,
         C::NoPermission => e.code = ErrorCode::AccessDenied,
+        // Causes a newer engine adds, by name: a lock or system protection is a refusal
+        // the interface words as "no permission"; privacy protection (macOS) is worded as
+        // the Windows ransomware-protection case.
         #[allow(unreachable_patterns)]
-        _ => {}
+        other => match kind_name(other).as_str() {
+            "locked" | "systemProtected" => {
+                e.code = ErrorCode::AccessDenied;
+                e.detail = Some(kind_name(other));
+            }
+            "privacyProtected" => e.code = ErrorCode::RansomwareProtection,
+            _ => {}
+        },
     }
 }
 
@@ -262,18 +304,22 @@ pub fn note(n: &ENote) -> PlanNote {
     use PlanNote as P;
     match n {
         ENote::AlreadyLinked => P::AlreadyLinked,
-        ENote::NewerThanMain { file } => P::ChangedMoreRecently {
-            thing: file_thing(*file),
+        ENote::NewerThanMain { file } => match file_thing(*file) {
+            Some(thing) => P::ChangedMoreRecently { thing },
+            None => P::Other { name: kind_name(n) },
         },
         ENote::StrayFile => P::UnexpectedFile,
-        ENote::MainFileMissing { file } => P::MainFileMissing {
-            thing: file_thing(*file),
+        ENote::MainFileMissing { file } => match file_thing(*file) {
+            Some(thing) => P::MainFileMissing { thing },
+            None => P::Other { name: kind_name(n) },
         },
-        ENote::MainFileEmpty { file } => P::MainFileEmpty {
-            thing: file_thing(*file),
+        ENote::MainFileEmpty { file } => match file_thing(*file) {
+            Some(thing) => P::MainFileEmpty { thing },
+            None => P::Other { name: kind_name(n) },
         },
-        ENote::ReadOnlySkipped { file } => P::ReadOnly {
-            thing: file_thing(*file),
+        ENote::ReadOnlySkipped { file } => match file_thing(*file) {
+            Some(thing) => P::ReadOnly { thing },
+            None => P::Other { name: kind_name(n) },
         },
         ENote::SavedWhileSharingOff => P::SavedWhileUnlinked,
         ENote::EmptyFolder => P::EmptyFolder,
@@ -288,8 +334,9 @@ pub fn note(n: &ENote) -> PlanNote {
         ENote::CharactersKeepOwn { count } => P::CharactersKeepOwn { count: *count },
         ENote::LinksInsideSkipped { count } => P::LinksInsideSkipped { count: *count },
         ENote::LinksInside => P::LinksInside,
-        ENote::TargetNotAFile { file } => P::TargetNotAFile {
-            thing: file_thing(*file),
+        ENote::TargetNotAFile { file } => match file_thing(*file) {
+            Some(thing) => P::TargetNotAFile { thing },
+            None => P::Other { name: kind_name(n) },
         },
         ENote::NotLinked => P::NotLinked,
         ENote::AccountFolderIsLink => P::AccountFolderIsLink,
@@ -305,6 +352,13 @@ pub fn note(n: &ENote) -> PlanNote {
         ENote::CaseSensitiveFolder => P::CaseSensitiveFolder,
         ENote::ResetByGameUpdate => P::ResetByGameUpdate,
         ENote::LinksInsideKept { count } => P::LinksInsideKept { count: *count },
+        ENote::SettingsFileRefused { on_main, reason } => P::SettingsFileRefused {
+            on_main: *on_main,
+            reason: serde_json::to_value(reason)
+                .ok()
+                .and_then(|v| v.as_str().map(str::to_string))
+                .unwrap_or_else(|| format!("{reason:?}")),
+        },
         #[allow(unreachable_patterns)]
         other => P::Other {
             name: kind_name(other),
@@ -313,7 +367,7 @@ pub fn note(n: &ENote) -> PlanNote {
 }
 
 pub fn losses(l: &[Loss]) -> Vec<LinkThing> {
-    let mut v: Vec<LinkThing> = l.iter().map(|x| thing(*x)).collect();
+    let mut v: Vec<LinkThing> = l.iter().filter_map(|x| thing(*x)).collect();
     v.sort();
     v.dedup();
     v
@@ -331,9 +385,26 @@ pub fn account_plan(
         account_id: p.account.0.clone(),
         include,
         already_linked: p.change == engine::Change::AlreadyLinked,
-        loses: losses(&p.loses),
+        loses: {
+            let mut l = losses(&p.loses);
+            l.extend(p.loses_settings.iter().map(|g| LinkThing::group(*g)));
+            l.sort();
+            l.dedup();
+            l
+        },
         notes: plan_notes(&p.notes, take_over, different_login),
         left_out_reason: if include { None } else { left_out },
+        setting_changes: (!p.settings.is_empty()).then(|| {
+            p.settings
+                .iter()
+                .map(|c| SettingChange {
+                    group: LinkThing::group(c.group),
+                    changed: c.changes.changed.len() as u32,
+                    added: c.changes.added.len() as u32,
+                    removed: c.changes.removed.len() as u32,
+                })
+                .collect()
+        }),
     }
 }
 
@@ -366,7 +437,23 @@ pub fn questions(q: &[EQuestion], read_only_answered: bool) -> Vec<PlanQuestion>
             EQuestion::ReplaceReadOnly { account, file } if !read_only_answered => {
                 Some(PlanQuestion::ReplaceReadOnly {
                     account_id: account.0.clone(),
-                    thing: file_thing(*file),
+                    thing: file_thing(*file)?,
+                })
+            }
+            // Asked only while the thing is left out: each one names a thing this plan
+            // leaves out right now.
+            EQuestion::MainLooksReset { thing, before, now } => {
+                Some(PlanQuestion::MainLooksReset {
+                    thing: file_thing(*thing)?,
+                    before: *before,
+                    now: *now,
+                })
+            }
+            EQuestion::SettingsLookReset { group, before, now } => {
+                Some(PlanQuestion::MainLooksReset {
+                    thing: LinkThing::group(*group),
+                    before: *before,
+                    now: *now,
                 })
             }
             _ => None,
@@ -426,8 +513,9 @@ pub fn finish_notes(plan: &engine::Plan, done: &[AccountId]) -> Vec<FinishNote> 
                 ENote::MainFileMissing {
                     file: engine::CopyFile::Macros,
                 } => FinishNote::MainHasNoMacros,
-                ENote::MainFileEmpty { file } => FinishNote::MainFileEmpty {
-                    thing: file_thing(*file),
+                ENote::MainFileEmpty { file } => match file_thing(*file) {
+                    Some(thing) => FinishNote::MainFileEmpty { thing },
+                    None => continue,
                 },
                 ENote::CharactersKeepOwn { count } => {
                     FinishNote::CharacterKeybinds { count: *count }

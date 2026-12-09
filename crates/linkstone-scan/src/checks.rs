@@ -102,7 +102,26 @@ pub fn game_running(platform: &Platform, version: &Version) -> GameCheck {
             })
         })
     };
+    // macOS: the game is an `.app` bundle; any image inside one of the version's bundles
+    // is that game, compared by identity (no effect where there are no bundles).
+    let bundles: Vec<&Path> = version
+        .exe_paths
+        .iter()
+        .filter(|p| {
+            p.extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("app"))
+        })
+        .map(PathBuf::as_path)
+        .collect();
     for p in processes {
+        if let Some(path) = &p.exe
+            && bundles
+                .iter()
+                .any(|b| linkstone_core::platform::processes::exe_in_bundle(path, b, identity))
+        {
+            return running(RunningBecause::SameFile);
+        }
         match &p.exe {
             Some(path) => match identity.identity(path) {
                 Ok(id) if exe_ids.contains(&id) => return running(RunningBecause::SameFile),

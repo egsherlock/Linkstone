@@ -4,4 +4,4 @@
  * The contract's `ErrorCode`, plus `notAvailableYet`: the look-only build cannot do this
  * yet (phase 1 of the app, before the engine is wired in).
  */
-export type ErrorCode = "fileInUse" | "accessDenied" | "programFilesNoPermission" | "ransomwareProtection" | "notEnoughSpace" | "gameRunning" | "otherWindow" | "busy" | "unknown" | "notAvailableYet" | "notBuiltYet" | "mainChangedSince" | "planChanged";
+export type ErrorCode = "fileInUse" | "accessDenied" | "programFilesNoPermission" | "ransomwareProtection" | "notEnoughSpace" | "gameRunning" | "otherWindow" | "busy" | "unknown" | "notAvailableYet" | "notBuiltYet" | "mainChangedSince" | "planChanged" | "destinationInsideGame" | "destinationNotUsable" | "nothingToBackUp";

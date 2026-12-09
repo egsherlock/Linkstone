@@ -277,17 +277,35 @@ pub async fn undo(
     .await
 }
 
-/// Not built yet, in any build: a full backup needs a save dialog and the zip writer.
+/// "Back up everything now": the native folder picker for the destination, then the
+/// backup on a worker thread with progress. Works in both builds (it never writes under a
+/// game folder). A cancelled picker answers with no `path`.
 #[tauri::command]
 pub async fn backup_everything(
+    app: AppHandle,
+    core: Core<'_>,
     version_id: String,
     on_progress: Channel<ProgressEvent>,
 ) -> Res<BackupResult> {
-    let _ = (version_id, on_progress);
-    Err(UiError::new(
-        crate::wire::ErrorCode::NotBuiltYet,
-        "backing up everything is not built yet",
-    ))
+    blocking(core, move |c| {
+        let picked = app
+            .dialog()
+            .file()
+            .blocking_pick_folder()
+            .and_then(|p| p.into_path().ok());
+        c.backup_everything(&version_id, picked, &forward(on_progress))
+    })
+    .await
+}
+
+/// "Cancel" on a running backup: it stops between files and keeps its unfinished folder.
+#[tauri::command]
+pub async fn cancel_backup(core: Core<'_>) -> Res<()> {
+    blocking(core, |c| {
+        c.cancel_backup();
+        Ok(())
+    })
+    .await
 }
 
 /// Not in this phase: the sign-in check of ARCHITECTURE 6.8.

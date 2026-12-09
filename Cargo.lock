@@ -2100,6 +2100,7 @@ name = "linkstone-app"
 version = "0.1.0"
 dependencies = [
  "jiff 1.1.0",
+ "linkstone-backup",
  "linkstone-core",
  "linkstone-engine",
  "linkstone-scan",
@@ -2121,6 +2122,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "linkstone-backup"
+version = "0.1.0"
+dependencies = [
+ "jiff 1.1.0",
+ "linkstone-core",
+ "linkstone-testkit",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "linkstone-core"
 version = "0.1.0"
 dependencies = [
@@ -2131,6 +2144,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "tempfile",
  "thiserror 2.0.21",
  "uuid",
  "windows-sys 0.101.0",
@@ -2141,6 +2155,7 @@ name = "linkstone-engine"
 version = "0.1.0"
 dependencies = [
  "jiff 1.1.0",
+ "libc",
  "linkstone-core",
  "linkstone-testkit",
  "proptest",
@@ -2158,6 +2173,7 @@ version = "0.1.0"
 dependencies = [
  "insta",
  "jiff 1.1.0",
+ "linkstone-backup",
  "linkstone-core",
  "linkstone-engine",
  "linkstone-testkit",
@@ -2179,6 +2195,7 @@ name = "linkstone-testkit"
 version = "0.1.0"
 dependencies = [
  "jiff 1.1.0",
+ "libc",
  "linkstone-core",
  "sha2",
  "tempfile",

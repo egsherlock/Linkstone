@@ -65,7 +65,11 @@ fn real_core(app_dir: PathBuf, version: String, webview_version: Option<String>)
         user_profile: user_profile(),
         app_version: version,
         webview_version,
-        run_from_zip: std::env::current_exe().is_ok_and(|p| run_from_zip(&p)),
+        // macOS: an app run from the Downloads folder is moved to a random read-only place
+        // (App Translocation): the same advice as running from a zip.
+        run_from_zip: std::env::current_exe().is_ok_and(|p| {
+            run_from_zip(&p) || linkstone_core::platform::location::is_app_translocated(&p)
+        }),
         game_wait: Duration::from_secs(2),
     })
 }
@@ -180,6 +184,7 @@ pub fn run() {
             commands::preview_undo,
             commands::undo,
             commands::backup_everything,
+            commands::cancel_backup,
             commands::get_settings,
             commands::set_settings,
             commands::set_account_prefs,

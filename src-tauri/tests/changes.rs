@@ -268,6 +268,7 @@ fn link_req(id: &str, include: &[u32], main: Option<u32>) -> BuildPlanRequest {
         winner: None,
         skip_read_only: None,
         take_over: None,
+        copy_reset_main: None,
     }
 }
 
@@ -623,8 +624,8 @@ fn unlink_all_then_link_again() {
     assert_same(&main_before, &fx.main_snap(1));
     let d = detail(&core, &id);
     assert_eq!(st(&d), ["main", "notLinked", "notLinked"], "{d}");
-    // Unlinked on purpose: switched off, so the card does not ask to link them again.
-    assert_eq!(d["card"]["kind"], json!("linked"), "{d}");
+    // Nothing but the main is linked: the "nothing linked yet" card, never `linked`.
+    assert_eq!(d["card"], json!({"kind": "notLinked", "count": 2}), "{d}");
     let before = fx.snap();
     run(&core, link_req(&id, &[2, 3], None), 2);
     assert!(fx.linked_to(2, 1) && fx.linked_to(3, 1));
@@ -1461,7 +1462,7 @@ fn unlink_all_switches_every_account_off() {
     assert_eq!(prefs_include(&fx, &id, 2), json!(false));
     assert_eq!(prefs_include(&fx, &id, 3), json!(false));
     let d = detail(&core, &id);
-    assert_eq!(d["card"]["kind"], json!("linked"), "{d}");
+    assert_eq!(d["card"], json!({"kind": "notLinked", "count": 2}), "{d}");
 }
 
 #[test]
@@ -1606,4 +1607,256 @@ fn an_entry_from_before_a_main_change_names_the_old_main_until_changed_back() {
         e.get("notUndoable").is_none() && e.get("mainThen").is_none(),
         "{e}"
     );
+}
+
+// ---------------------------------------------------------------------------------------
+// Copy switches, the reset guard, what an account had before linking, backups
+
+fn with_camera() -> LinkSet {
+    LinkSet {
+        camera: true,
+        ..LinkSet::default()
+    }
+}
+
+/// The settings switches the app evaluates with are the saved ones.
+fn switch_camera(core: &AppCore, on: bool) {
+    let mut s = core.get_settings();
+    s.link.camera = on;
+    core.set_settings(s);
+}
+
+#[test]
+fn camera_settings_are_copied_as_chosen_and_watched() {
+    let fx = Fx::retail();
+    std::fs::write(
+        fx.account_dir(1).join("config-cache.wtf"),
+        b"SET cameraDistanceMaxZoomFactor \"2.6\"\nSET cameraSmoothStyle \"0\"\nSET uiScale \"0.8\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        fx.account_dir(2).join("config-cache.wtf"),
+        b"SET cameraDistanceMaxZoomFactor \"1.9\"\nSET uiScale \"1.0\"\nSET ownThing \"1\"\n",
+    )
+    .unwrap();
+    let core = fx.start();
+    let id = fx.id(&core);
+    switch_camera(&core, true);
+    let mut r = link_req(&id, &[2, 3], Some(1));
+    r.link = with_camera();
+    let plan = core.build_plan(r).unwrap();
+    let two = to_json(&plan.accounts[0]);
+    assert!(
+        two["loses"].as_array().unwrap().contains(&json!("camera")),
+        "{two}"
+    );
+    let changes = two["settingChanges"]
+        .as_array()
+        .expect("settingChanges")
+        .clone();
+    assert_eq!(changes[0]["group"], json!("camera"), "{two}");
+    assert_eq!(changes[0]["changed"], json!(1), "{two}");
+    assert_eq!(changes[0]["added"], json!(1), "{two}");
+    let res = apply(&core, &plan);
+    assert_eq!(res.done, 2, "{res:?}");
+    let after = std::fs::read_to_string(fx.account_dir(2).join("config-cache.wtf")).unwrap();
+    assert!(
+        after.contains("cameraDistanceMaxZoomFactor \"2.6\""),
+        "{after}"
+    );
+    assert!(
+        after.contains("uiScale \"1.0\""),
+        "only the chosen group travels: {after}"
+    );
+    assert!(after.contains("ownThing"), "{after}");
+    let h = to_json(&core.history(Some(&id)).unwrap());
+    assert!(
+        h["entries"][0]["things"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("camera")),
+        "{h}"
+    );
+    assert_eq!(st(&detail(&core, &id)), ["main", "linked", "linked"]);
+
+    // The main's camera changes: the ordinary update card names the camera.
+    std::fs::write(
+        fx.account_dir(1).join("config-cache.wtf"),
+        b"SET cameraDistanceMaxZoomFactor \"2.0\"\nSET cameraSmoothStyle \"0\"\nSET uiScale \"0.8\"\n",
+    )
+    .unwrap();
+    let d = detail(&core, &id);
+    assert_eq!(d["card"]["kind"], json!("mainChanged"), "{d}");
+    assert_eq!(d["card"]["things"], json!(["camera"]), "{d}");
+    // Switched off, the camera stops counting.
+    switch_camera(&core, false);
+    let d = detail(&core, &id);
+    assert_eq!(d["card"]["kind"], json!("linked"), "{d}");
+}
+
+#[test]
+fn old_saved_switches_load_and_drop() {
+    let fx = Fx::retail();
+    let dir = fx.app_dir.path().join("io.example.linkstone");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("app-settings.json"),
+        br#"{"schema":1,"link":{"addonSettings":true,"keybinds":false,"macros":true,"hudLayout":true,"gameSettings":true,"chatWindows":true},"showHiddenVersions":false,"includeOldAccounts":false,"foundLinkedDismissed":[]}"#,
+    )
+    .unwrap();
+    let core = fx.start();
+    let s = to_json(&core.get_settings());
+    assert_eq!(
+        s["link"],
+        json!({"addonSettings": true, "keybinds": false, "macros": true, "hudLayout": true,
+               "camera": false, "nameplates": false, "chatOptions": false, "gameplayOptions": false})
+    );
+}
+
+#[test]
+fn a_main_that_looks_wiped_is_left_out_until_answered() {
+    let binds: String = (0..40).map(|i| format!("bind {i} ACTION{i}\n")).collect();
+    let fx = Fx::retail();
+    std::fs::write(fx.account_dir(1).join("bindings-cache.wtf"), &binds).unwrap();
+    let core = fx.start();
+    let id = fx.id(&core);
+    first_run(&fx, &core, &id);
+    // The main's keybinds are wiped (a fresh install, a reset).
+    std::fs::write(
+        fx.account_dir(1).join("bindings-cache.wtf"),
+        b"bind 1 JUMP\n",
+    )
+    .unwrap();
+    let plan = core.build_plan(req(&id, PlanKind::Update)).unwrap();
+    let q = to_json(&plan.questions);
+    assert_eq!(q[0]["kind"], json!("mainLooksReset"), "{q}");
+    assert_eq!(q[0]["thing"], json!("keybinds"), "{q}");
+    assert_eq!(q[0]["before"], json!(40), "{q}");
+    assert_eq!(q[0]["now"], json!(1), "{q}");
+    // Unanswered: the keybinds stay as they are on the accounts.
+    let _ = apply(&core, &plan);
+    assert_eq!(
+        std::fs::read_to_string(fx.account_dir(2).join("bindings-cache.wtf")).unwrap(),
+        binds
+    );
+    // Answered: copied.
+    let mut r = req(&id, PlanKind::Update);
+    r.copy_reset_main = Some(vec![linkstone_app::wire::LinkThing::Keybinds]);
+    let plan = core.build_plan(r).unwrap();
+    assert!(plan.questions.is_empty(), "{plan:?}");
+    let res = apply(&core, &plan);
+    assert!(res.done >= 1, "{res:?}");
+    assert_eq!(
+        std::fs::read(fx.account_dir(2).join("bindings-cache.wtf")).unwrap(),
+        b"bind 1 JUMP\n"
+    );
+}
+
+#[test]
+fn before_linking_names_the_entry_that_holds_it() {
+    let fx = Fx::retail();
+    let core = fx.start();
+    let id = fx.id(&core);
+    let op = first_run(&fx, &core, &id).history_id.unwrap();
+    let d = detail(&core, &id);
+    assert_eq!(row(&d, 2)["beforeLinking"]["historyId"], json!(op), "{d}");
+    assert!(row(&d, 2)["beforeLinking"]["when"].is_string());
+    assert!(row(&d, 1).get("beforeLinking").is_none());
+    // Bringing it back for that account alone is accepted.
+    let pv = to_json(&core.preview_undo(&op, Some(&[acc(2)])).unwrap());
+    assert_eq!(pv["comesBack"], json!([acc(2)]));
+}
+
+#[test]
+fn a_backup_copies_the_settings_folder_and_is_listed() {
+    let fx = Fx::retail();
+    let core = fx.start();
+    let id = fx.id(&core);
+    let dest = tempfile::tempdir().unwrap();
+    let before = fx.snap();
+    let events = Events::default();
+    let r = core
+        .backup_everything(&id, Some(dest.path().to_path_buf()), &|e| events.push(e))
+        .unwrap();
+    let path = PathBuf::from(r.path.clone().expect("a folder"));
+    assert!(path.starts_with(dest.path()) && path.is_dir(), "{r:?}");
+    assert!(r.files.unwrap() > 0 && r.bytes > 0, "{r:?}");
+    assert!(r.unfinished.is_none() && r.cancelled.is_none(), "{r:?}");
+    assert!(events.has("backupProgress"));
+    assert_same(&before, &fx.snap());
+    let h = to_json(&core.history(Some(&id)).unwrap());
+    let e = &h["entries"][0];
+    assert_eq!(e["kind"], json!("backup"), "{h}");
+    assert_eq!(e["savedTo"], json!(path.to_string_lossy()), "{h}");
+    assert_eq!(e["undoable"], json!(false));
+    assert_eq!(e["backup"], json!({"kind": "ok"}));
+    assert_eq!(
+        core.restore_point_folder(e["id"].as_str().unwrap())
+            .unwrap(),
+        path
+    );
+    // Cancel picker: nothing happens.
+    let none = core.backup_everything(&id, None, &|_| {}).unwrap();
+    assert!(none.path.is_none() && none.bytes == 0);
+}
+
+#[test]
+fn a_backup_never_writes_under_a_game_folder_and_refuses_one_as_destination() {
+    let fx = Fx::retail();
+    let core = fx.start();
+    let id = fx.id(&core);
+    let before = fx.snap();
+    // Inside the game: refused with its own code.
+    let e = core
+        .backup_everything(&id, Some(fx.v.path().to_path_buf()), &|_| {})
+        .unwrap_err();
+    assert_eq!(e.code, ErrorCode::DestinationInsideGame, "{e:?}");
+    let missing = core
+        .backup_everything(&id, Some(fx.app_dir.path().join("no such folder")), &|_| {})
+        .unwrap_err();
+    assert_eq!(missing.code, ErrorCode::DestinationNotUsable, "{missing:?}");
+    // During a backup, the read-only wrapper still refuses any write under the game.
+    let dest = tempfile::tempdir().unwrap();
+    let tried = AtomicBool::new(false);
+    let fs = core.platform().fs.clone();
+    let target = fx.v.path().join("WTF").join("during-backup.txt");
+    let r = core
+        .backup_everything(&id, Some(dest.path().to_path_buf()), &|_| {
+            if !tried.swap(true, Ordering::SeqCst) {
+                assert!(fs.write_new_file(&target, b"x").is_err());
+            }
+        })
+        .unwrap();
+    assert!(tried.load(Ordering::SeqCst) && r.path.is_some());
+    assert!(!target.exists());
+    // The game running blocks a backup.
+    fx.game.running.store(true, Ordering::SeqCst);
+    let e = core
+        .backup_everything(&id, Some(dest.path().to_path_buf()), &|_| {})
+        .unwrap_err();
+    assert_eq!(e.code, ErrorCode::GameRunning, "{e:?}");
+    fx.game.running.store(false, Ordering::SeqCst);
+    assert_same(&before, &fx.snap());
+}
+
+#[test]
+fn a_cancelled_backup_is_listed_unfinished_and_kept() {
+    let fx = Fx::retail();
+    let core = fx.start();
+    let id = fx.id(&core);
+    let dest = tempfile::tempdir().unwrap();
+    let r = core
+        .backup_everything(&id, Some(dest.path().to_path_buf()), &|_| {
+            core.cancel_backup()
+        })
+        .unwrap();
+    assert_eq!(r.cancelled, Some(true), "{r:?}");
+    assert_eq!(r.unfinished, Some(true), "{r:?}");
+    let path = PathBuf::from(r.path.unwrap());
+    assert!(path.is_dir(), "the unfinished folder is never removed");
+    let h = to_json(&core.history(Some(&id)).unwrap());
+    let e = &h["entries"][0];
+    assert_eq!(e["kind"], json!("backup"));
+    assert_eq!(e["backup"]["kind"], json!("partial"), "{h}");
+    assert_eq!(e["savedTo"], json!(path.to_string_lossy()));
 }

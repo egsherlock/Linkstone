@@ -19,6 +19,7 @@ pub const COMMANDS: &[&str] = &[
     "preview_undo",
     "undo",
     "backup_everything",
+    "cancel_backup",
     "get_settings",
     "set_settings",
     "set_account_prefs",
@@ -34,7 +35,8 @@ pub const COMMANDS: &[&str] = &[
 
 // Commands that would change game files. In the look-only build each one answers
 // `notAvailableYet` (recover_pending answers an empty report), except
-// `backup_everything`, which answers `notBuiltYet` in every build until it is built.
+// `backup_everything` and `cancel_backup`, which work in every build: a backup never
+// writes under a game folder.
 pub const WRITE_COMMANDS: &[&str] = &[
     "recover_pending",
     "build_plan",
@@ -42,6 +44,5 @@ pub const WRITE_COMMANDS: &[&str] = &[
     "cancel_waiting",
     "preview_undo",
     "undo",
-    "backup_everything",
     "set_update_notice",
 ];
