@@ -727,6 +727,41 @@ Eye lands on: the Retail card and its "Change main" button. Acceptable.
    the page.
 4. `18-safe-panel`: good. Icons 16 px stroke 1.75; "Got it" primary is right.
 
+### 5.10a Backups (as built 2026-12-09 night, `src/screens/Backups.tsx`)
+
+The owner's picture `backups-page.png`, the parts that work today. Same shell, column
+(760 px) and type as History and Settings.
+1. **Rail:** Backups, History, Settings under the versions, same item recipe, lucide
+   `Archive` 16 px stroke 1.75. Top bar (one version): the same three as `TopLink`s.
+2. **Title:** `display`, takes focus on arrival (`tabIndex -1`, no ring), then one `body`
+   `ink-2` line saying what a full backup is.
+3. **Back up now card:** a list-group surface (`surface`, 1 px `line`, radius card, 20 / 16
+   padding) holding `title` "Last full backup: …" over a `small` `ink-2` meta line, the
+   primary `md` "Back up now" (archive icon) at the right; under 560 px it drops below,
+   full width. Running: the title names the version, the 6 px bar and the counts
+   (`small`, tabular, `role=status`, polite) replace the meta line, and a secondary
+   "Cancel" takes the button's place. The row keeps a 46 px minimum and the meta line
+   its 20 px from the first paint, so nothing moves as the overview loads. Results sit
+   under a 1 px divider inside the card: 20 px version icon, name `medium`, outcome
+   `ink-2`, a tick (`ink-2`) or amber circle at the right. A whole-press refusal is a
+   `warn` notice inside the card.
+4. **Backup folder:** `small` `ink-2` heading (focusable target for "See the backup
+   folder"), one row in a surface box: folder icon `ink-3`, path `body`, sizes `small`
+   `ink-3` (height reserved), "Show in folder" text button and `sm` "Change" at the right.
+   State, warnings and the after-change line are `InlineNote`s under a divider.
+5. **Your full backups / In an earlier folder:** list groups like History's, rows 12 px
+   vertical padding, title `body` `medium` with the "First" mark as a `caption` chip on
+   `raised`; meta `small` `ink-2` joined by " · "; problem lines `small` with a 14 px amber
+   icon (the words carry the state). "Show in folder" text button at the right; a set of
+   several versions shows "Show in folder:" then one named text button per version.
+   The page scrolls; no virtualising.
+6. **Not built yet:** the picture's "Automatic backups" group (two switches, the "How
+   often" segmented control, the background switch) and "What is kept" ("Backups kept"
+   segmented control). Their place is between the Back up now card and "Backup folder";
+   the picture's "Backup folder" row sat inside "What is kept" and is its own group until
+   then. No new motion: `fade-in` on the page, `rise-in` on results and notices, the
+   existing bar transition.
+
 ### 5.11 Look-only states (`90-look-*`, `92-look-only-*`)
 
 1. `92-look-only-home` offers an enabled "Fix now" primary under a notice saying this copy

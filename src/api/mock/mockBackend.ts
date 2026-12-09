@@ -10,6 +10,8 @@ import type {
   BackupsOverview,
   BackUpNowResult,
   BackupFolderChange,
+  BackupFolderView,
+  BackupSet,
   BackupState,
   PartialCounts,
   AccountId,
@@ -43,8 +45,8 @@ import { accountStatus, versionState } from '../../logic/status';
 import { defaultLinkSet, enabledThings } from '../../logic/loses';
 import { pickTopCharacters, sortCharacters } from '../../logic/accounts';
 import { isOld } from '../../logic/time';
-import { isTestVersion } from '../../logic/versions';
-import { scenarios, type MockAccount, type MockVersion, type ScenarioData, type ScenarioName } from './scenarios';
+import { isTestVersion, versionLabel } from '../../logic/versions';
+import { scenarios, type MockAccount, type MockBackupSeed, type MockVersion, type ScenarioData, type ScenarioName } from './scenarios';
 
 interface Snapshot {
   mainId: string | null;
@@ -1007,26 +1009,179 @@ export class MockBackend implements Backend {
     };
   }
 
-  // ------------------------------------------------------------ the Backups page (minimal: the page is not built yet)
+  // ------------------------------------------------------------ the Backups page (CONTRACT "full backups")
 
   private backupSettings: BackupSettings = { beforeChange: true, scheduled: false, howOften: 'weekly', keep: 5, background: false };
+  private folderView: BackupFolderView | null = null;
+  private backupSets: BackupSet[] | null = null;
+  private backupElsewhere: BackupSet[] | null = null;
+  /** Tests: what the next "Change" in the folder picker does. */
+  folderPick: 'accept' | 'cancel' | UiError = 'accept';
+
+  private seedSet(seed: MockBackupSeed): BackupSet {
+    const d = new Date();
+    d.setDate(d.getDate() - seed.daysAgo);
+    if (seed.hour !== undefined) d.setHours(seed.hour, 12 + (seed.daysAgo % 40), 0, 0);
+    if (d.getTime() > Date.now()) d.setTime(Date.now() - 60_000);
+    const when = d.toISOString();
+    const reason = seed.reason ?? 'byHand';
+    return {
+      setId: this.nextId('set'),
+      when,
+      reason,
+      versions: seed.versions.map((v) => ({
+        backupId: this.nextId('b'),
+        versionId: v.versionId,
+        ...(v.label ? { label: v.label } : {}),
+        when,
+        bytes: v.bytes,
+        files: v.files,
+        state: v.state ?? { kind: 'ok' },
+        reason,
+        ...(v.first ? { first: true } : {}),
+        ...(v.gameStarted ? { gameStarted: true } : {}),
+      })),
+    };
+  }
+
+  private backupsState() {
+    const seed = this.w.backups ?? {};
+    if (!this.folderView) {
+      this.folderView = {
+        path: ['C:', 'Users', 'Player', 'Linkstone backups'].join(String.fromCharCode(92)),
+        state: 'ok',
+        isDefault: true,
+        willBeMade: true,
+        freeBytes: 182 * 1024 ** 3,
+        warnings: [],
+        ...clone(seed.folder ?? {}),
+      };
+      if (this.folderView.willBeMade === false) delete this.folderView.willBeMade;
+      // Free space is measured only on a folder that is there.
+      if (this.folderView.state !== 'ok') delete this.folderView.freeBytes;
+    }
+    if (!this.backupSets) this.backupSets = (seed.sets ?? []).map((x) => this.seedSet(x));
+    if (!this.backupElsewhere) this.backupElsewhere = (seed.elsewhere ?? []).map((x) => this.seedSet(x));
+    return { folder: this.folderView, sets: this.backupSets, elsewhere: this.backupElsewhere };
+  }
 
   async backupsOverview(): Promise<BackupsOverview> {
-    await this.delay(50);
+    await this.delay(120);
+    const { folder, sets, elsewhere } = this.backupsState();
+    const all = [...sets, ...elsewhere].sort((a, b) => b.when.localeCompare(a.when));
     return {
       settings: clone(this.backupSettings),
-      folder: { path: ['C:', 'Users', 'Player', 'Linkstone backups'].join(String.fromCharCode(92)), state: 'ok', isDefault: true, willBeMade: true, warnings: [] },
-      record: 'ok',
-      sets: [],
-      elsewhere: [],
+      folder: clone(folder),
+      record: this.w.backups?.record ?? 'ok',
+      ...(all[0] ? { lastSet: clone(all[0]) } : {}),
+      sets: clone(sets),
+      elsewhere: clone(elsewhere),
       background: { on: false, registered: false },
     };
   }
 
+  /** Like the core: every version on the rail into the backup folder, one after another, one set. */
   async backUpNow({ versionIds }: { versionIds?: string[] }, onProgress: OnProgress): Promise<BackUpNowResult> {
-    void onProgress;
-    await this.delay(50);
-    return { setId: 'set-mock', versions: (versionIds ?? []).map((versionId) => ({ versionId, error: { code: 'notAvailableYet' } })) };
+    await this.delay(250);
+    const st = this.backupsState();
+    const folder = st.folder;
+    if (folder.state === 'missing') throw { code: 'destinationNotUsable', detail: 'missing' } satisfies UiError;
+    if (folder.state === 'notChosen') throw { code: 'destinationNotUsable', detail: 'notChosen' } satisfies UiError;
+    if (folder.state === 'notUsable') throw folder.refused === 'insideGame' ? ({ code: 'destinationInsideGame' } satisfies UiError) : ({ code: 'destinationNotUsable', detail: folder.refused } satisfies UiError);
+    const seed = this.w.backups ?? {};
+    const ids = versionIds ?? this.w.versions.filter((v) => !v.oldInstall || this.settings.showHiddenVersions).map((v) => v.id);
+    this.backupCancelled = false;
+    const setId = this.nextId('set');
+    const when = new Date().toISOString();
+    const out: BackUpNowResult['versions'] = [];
+    const made: BackupSet['versions'] = [];
+    for (const versionId of ids) {
+      if (this.backupCancelled) {
+        out.push({ versionId, notStarted: true });
+        continue;
+      }
+      if (this.gameRunning(versionId)) {
+        out.push({ versionId, error: { code: 'gameRunning' } });
+        continue;
+      }
+      if (seed.noSpaceFor === versionId) {
+        out.push({ versionId, error: { code: 'notEnoughSpace', drive: 'C:', neededBytes: 1.3 * 1024 ** 3, freeBytes: 400 * 1024 ** 2 } });
+        continue;
+      }
+      if (seed.nothingFor === versionId) {
+        out.push({ versionId, error: { code: 'nothingToBackUp', detail: 'noSettingsFolder' } });
+        continue;
+      }
+      const big = versionId === 'wow';
+      const filesTotal = big ? 3310 : 1180;
+      const bytesTotal = Math.round((big ? 318 : 94) * 1024 ** 2);
+      const steps = this.speed === 0 ? 2 : 10;
+      let files = 0;
+      let bytes = 0;
+      let gameStarted = false;
+      onProgress({ kind: 'backupProgress', versionId, filesDone: 0, filesTotal, bytesDone: 0, bytesTotal });
+      for (let i = 1; i <= steps; i++) {
+        await this.delay(this.w.backup?.slow ? 700 : 160);
+        if (this.speed === 0) await new Promise((r) => setTimeout(r, 1));
+        if (this.backupCancelled) break;
+        if (seed.gameOpensDuring === versionId && i / steps >= 0.5) {
+          gameStarted = true;
+          break;
+        }
+        files = Math.round((filesTotal * i) / steps);
+        bytes = Math.round((bytesTotal * i) / steps);
+        onProgress({ kind: 'backupProgress', versionId, filesDone: files, filesTotal, bytesDone: bytes, bytesTotal });
+      }
+      const unfinished = files < filesTotal;
+      const backupId = this.nextId('b');
+      const v = this.w.versions.find((x) => x.id === versionId);
+      const firstEver = !unfinished && ![...st.sets, ...st.elsewhere].some((s) => s.versions.some((x) => x.versionId === versionId && x.state.kind === 'ok'));
+      made.push({
+        backupId,
+        versionId,
+        ...(v ? { label: versionLabel(v.code, v.expansion) } : {}),
+        when,
+        bytes,
+        files,
+        state: unfinished ? { kind: 'unfinished', have: files, total: filesTotal } : { kind: 'ok' },
+        reason: 'byHand',
+        ...(firstEver ? { first: true } : {}),
+        ...(gameStarted ? { gameStarted: true } : {}),
+      });
+      out.push({
+        versionId,
+        result: {
+          path: [folder.path ?? '', `${versionId} ${when.slice(0, 10)}${unfinished ? ' (unfinished)' : ''}`].join(String.fromCharCode(92)),
+          bytes,
+          files,
+          backupId,
+          ...(this.w.backup?.notCopied && !unfinished ? { filesNotCopied: this.w.backup.notCopied } : {}),
+          ...(unfinished ? { unfinished: true } : {}),
+          ...(this.backupCancelled ? { cancelled: true } : {}),
+          ...(gameStarted ? { gameStarted: true } : {}),
+        },
+      });
+      this.historyList.unshift({
+        id: backupId,
+        versionId,
+        when,
+        kind: 'backup',
+        accountIds: [],
+        things: [],
+        undoable: false,
+        backup: unfinished ? { kind: 'partial', have: files, total: filesTotal } : { kind: 'ok' },
+        restorePointBytes: bytes,
+        savedTo: folder.path,
+        reason: 'byHand',
+        snapshot: null,
+      });
+    }
+    if (made.length) {
+      st.sets.unshift({ setId, when, reason: 'byHand', versions: made });
+      delete folder.willBeMade;
+      folder.bytesUsed = (folder.bytesUsed ?? 0) + made.reduce((sum, m) => sum + m.bytes, 0);
+    }
+    return { setId, versions: out };
   }
 
   async setBackupSettings(change: BackupSettingsChange): Promise<BackupsOverview> {
@@ -1034,11 +1189,25 @@ export class MockBackend implements Backend {
     return this.backupsOverview();
   }
 
+  /** Like the core: the picker opens; cancelled changes nothing; old backups stay where they are. */
   async changeBackupFolder(): Promise<BackupFolderChange> {
-    return { changed: false, folder: (await this.backupsOverview()).folder };
+    await this.delay(400);
+    const st = this.backupsState();
+    const pick = this.folderPick;
+    if (pick === 'cancel') return { changed: false, folder: clone(st.folder) };
+    if (typeof pick === 'object') throw clone(pick);
+    // The backups made in the folder before stay listed, under the earlier folder.
+    this.backupElsewhere = [...st.sets, ...st.elsewhere].sort((a, b) => b.when.localeCompare(a.when));
+    this.backupSets = [];
+    this.folderView = { path: ['D:', 'Backups', 'Linkstone'].join(String.fromCharCode(92)), state: 'ok', isDefault: false, freeBytes: 640 * 1024 ** 3, warnings: [] };
+    this.backupSettings = { ...this.backupSettings, folder: this.folderView.path };
+    return { changed: true, folder: clone(this.folderView) };
   }
 
-  async revealBackupFolder() {}
+  async revealBackupFolder() {
+    const { folder } = this.backupsState();
+    if (folder.state === 'missing' || folder.willBeMade) throw { code: 'destinationNotUsable', detail: 'missing' } satisfies UiError;
+  }
 
   async getSettings() {
     return clone(this.settings);

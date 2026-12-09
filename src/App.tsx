@@ -23,6 +23,7 @@ import { Working } from './screens/Working';
 import { Shell, VersionPage, type Banner, type Section } from './screens/Home';
 import { HistoryPage } from './screens/History';
 import { SettingsPage } from './screens/Settings';
+import { BackupsPage } from './screens/Backups';
 import { ChangeMain } from './screens/ChangeMain';
 import { LinkAll, LinkAllRun, type LinkAllItem, type LinkAllMemo } from './screens/LinkAll';
 import { offersLinkAll } from './logic/linkAll';
@@ -326,6 +327,10 @@ export function App({ backend, now = () => new Date() }: { backend: Backend; now
     }
     if (screen === 'unlink' && account) {
       setView({ name: 'shell', versionId: v.id, section: 'version', autoUnlink: account });
+      return true;
+    }
+    if (screen === 'backups') {
+      setView({ name: 'shell', versionId: v.id, section: 'backups' });
       return true;
     }
     if (screen === 'settings' || screen === 'safe') {
@@ -663,6 +668,7 @@ export function App({ backend, now = () => new Date() }: { backend: Backend; now
               {view.section === 'settings' && (
                 <SettingsPage autoOpen={view.autoOpen} />
               )}
+              {view.section === 'backups' && <BackupsPage />}
             </div>
           </Shell>
         );

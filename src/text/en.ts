@@ -1084,6 +1084,82 @@ export const t = {
   useOwnSettings: (name: string) => `Use ${name}'s settings`, // CLARITY
   confirmTitle: (name: string) => `Make ${name} your main?`, // new wording, owner has not reviewed
   pickFirst: 'Pick an account first.', // new wording, owner has not reviewed
+
+  // ---------------------------------------------------------------- the Backups page
+  // All new wording, owner has not reviewed (the page itself is his picture). "Full backup"
+  // is a copy of all the game settings; plain "backup" stays the small copies Undo keeps.
+  backups: 'Backups',
+  backupsIntro: 'A full backup is a copy of all your game settings, for every version, in a folder you can open.',
+  backUpNow: 'Back up now',
+  lastFullBackup: (when: string) => `Last full backup: ${when}`,
+  noFullBackups: 'No full backups yet',
+  noFullBackupsHint: 'Back up now to keep a copy of all your game settings.',
+  whenToday: (time: string) => `today, ${time}`,
+  whenYesterday: (time: string) => `yesterday, ${time}`,
+  setToday: (time: string) => `Today, ${time}`,
+  setYesterday: (time: string) => `Yesterday, ${time}`,
+  backingUpVersion: (version: string) => `Backing up ${version}…`,
+  backingUpStarting: 'Getting ready…',
+  cancelBackupLabel: 'Cancel the full backup',
+  outcomeDone: (size: string, files: number) => `Backed up: ${size}, ${files.toLocaleString('en-GB')} ${files === 1 ? 'file' : 'files'}.`,
+  outcomeGameStarted: (files: number) =>
+    `Stopped because the game was opened. ${files.toLocaleString('en-GB')} ${files === 1 ? 'file was' : 'files were'} copied and kept as unfinished.`,
+  outcomeCancelled: (files: number) => `Cancelled. ${files.toLocaleString('en-GB')} ${files === 1 ? 'file was' : 'files were'} copied and kept as unfinished.`,
+  outcomeUnfinished: (files: number) =>
+    `Stopped before the end. ${files.toLocaleString('en-GB')} ${files === 1 ? 'file was' : 'files were'} copied and kept as unfinished.`,
+  outcomeNotStarted: 'Not started.',
+  outcomeGameRunning: 'Not backed up: the game is open. Close it, then back up again.',
+  outcomeNoSpace: (d: string, need: string, free: string) => `Not backed up: it needs ${need} free on ${driveWord()} ${d} and there is ${free}.`,
+  runFolderRefused: "Nothing was backed up: the backup folder can't be used.",
+  seeBackupFolder: 'See the backup folder',
+  backupFolderHeading: 'Backup folder',
+  folderNotChosen: 'No folder chosen yet',
+  folderWillBeMade: 'It will be made when you first back up.',
+  folderMissing: "This folder isn't there. If it's on a drive that isn't plugged in, plug it in, or choose another folder.",
+  folderRefused: (reason?: string) => {
+    switch (reason) {
+      case 'insideGame':
+        return "It's inside a World of Warcraft folder, so Linkstone won't use it. Choose a folder somewhere else.";
+      case 'insideAppData':
+        return "It's inside Linkstone's own folder, so Linkstone won't use it. Choose a folder somewhere else.";
+      case 'isLink':
+        return "It's a shortcut to another folder, so Linkstone won't use it. Choose an ordinary folder.";
+      case 'readOnly':
+        return "It can't be written to. Choose another folder.";
+      case 'unreadable':
+        return "Linkstone couldn't open it. Choose another folder.";
+      default:
+        return "Linkstone can't save into it. Choose an ordinary folder.";
+    }
+  },
+  folderUsed: (size: string) => `Full backups here use ${size}`,
+  folderFree: (size: string) => `${size} free`,
+  folderChanged: 'Backups already made stay where they are.',
+  changeFolderLabel: 'Change the backup folder',
+  showFolderLabel: 'Show in folder: the backup folder',
+  folderCloud: (service?: string) =>
+    service
+      ? `This folder is kept in ${service}, so every full backup is uploaded there too.`
+      : 'This folder is kept in a cloud folder, so every full backup is uploaded too.',
+  folderRemovable: "This folder is on a removable drive. Full backups can only be made while it's plugged in.",
+  folderNetwork: 'This folder is on a network drive. Full backups need it to be reachable, and may be slow.',
+  folderSameDrive: 'This folder is on the same drive as the game. For more safety, choose another drive.',
+  yourBackupsHeading: 'Your full backups',
+  backupsEmpty: 'Full backups you make will be listed here.',
+  backupReason: (reason: string) => (reason === 'beforeChange' ? 'Before a change' : reason === 'scheduled' ? 'On a schedule' : 'Made by you'),
+  firstMark: 'First',
+  firstFor: (version: string) => `First for ${version}`,
+  setMissing: (version: string) => `${version}: its folder isn't there any more.`,
+  setUnfinished: (version: string, have: number, total: number) =>
+    `${version}: unfinished, ${have.toLocaleString('en-GB')} of ${total.toLocaleString('en-GB')} files.`,
+  setGameStarted: (version: string, have: number, total: number) =>
+    `${version}: unfinished, stopped when the game was opened (${have.toLocaleString('en-GB')} of ${total.toLocaleString('en-GB')} files).`,
+  setDamaged: (version: string) => `${version}: damaged. Its list of files is missing or has changed.`,
+  showInFolder: 'Show in folder',
+  showBackupLabel: (version: string, when: string) => `Show in folder: ${version}'s full backup from ${when}`,
+  elsewhereHeading: 'In an earlier folder',
+  elsewhereHint: 'Made in another folder. Linkstone leaves them where they are.',
+  recordLost: 'Linkstone no longer has its list of earlier full backups, so some may be missing here. The backups themselves are untouched.',
 };
 
 /** Every user-facing string, flattened, for the word tests. */

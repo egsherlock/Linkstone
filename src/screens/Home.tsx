@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { motion } from 'motion/react';
-import { Check, ChevronRight, Layers, CircleAlert, CircleDashed, History as HistoryIcon, Info, OctagonAlert, Settings as SettingsIcon } from 'lucide-react';
+import { Archive, Check, ChevronRight, Layers, CircleAlert, CircleDashed, History as HistoryIcon, Info, OctagonAlert, Settings as SettingsIcon } from 'lucide-react';
 import type { AccountView, Attention, UiError, VersionDetail, VersionSummary } from '../api/types';
 import { AttentionNotice } from '../components/AttentionNotice';
 import { ActionNotice, ReadFailed } from '../components/Failure';
@@ -29,7 +29,7 @@ import { reasonText, t } from '../text/en';
 import { tr } from '../ui/motion';
 import { Details } from './Details';
 
-export type Section = 'version' | 'history' | 'settings';
+export type Section = 'version' | 'backups' | 'history' | 'settings';
 
 /** Card actions that run a change on game files: the look-only build answers them with its note. */
 const CHANGES_GAME = new Set<CardAction>(['repair', 'update', 'manage']);
@@ -42,7 +42,7 @@ export interface Banner {
 }
 
 
-/** Rail plus main pane, shared by Home, History and Settings. */
+/** Rail plus main pane, shared by Home, Backups, History and Settings. */
 export function Shell({
   versionId,
   section,
@@ -95,6 +95,9 @@ export function Shell({
               <AppMark />
             </button>
             <nav className="flex items-center gap-1">
+              <TopLink active={section === 'backups'} icon={<Archive size={16} />} onClick={() => onSection('backups')}>
+                {t.backups}
+              </TopLink>
               <TopLink active={section === 'history'} icon={<HistoryIcon size={16} />} onClick={() => onSection('history')}>
                 {t.history}
               </TopLink>
@@ -235,17 +238,24 @@ function Rail({
         )}
       </ul>
       <div className="flex shrink-0 flex-col gap-0.5 border-t border-line px-2.5 py-2.5">
-        {(['history', 'settings'] as const).map((s) => (
-          <button key={s} type="button" aria-current={section === s ? 'page' : undefined} onClick={() => onSection(s)} title={s === 'history' ? t.history : t.settings} className={`${item(section === s)} min-h-9 py-1.5`}>
+        {pages.map(({ s, label, Icon }) => (
+          <button key={s} type="button" aria-current={section === s ? 'page' : undefined} onClick={() => onSection(s)} title={label} className={`${item(section === s)} min-h-9 py-1.5`}>
             {section === s && pill}
-            {s === 'history' ? <HistoryIcon size={16} strokeWidth={1.75} aria-hidden="true" /> : <SettingsIcon size={16} strokeWidth={1.75} aria-hidden="true" />}
-            <span className="text-body max-[700px]:sr-only">{s === 'history' ? t.history : t.settings}</span>
+            <Icon size={16} strokeWidth={1.75} aria-hidden="true" />
+            <span className="text-body max-[700px]:sr-only">{label}</span>
           </button>
         ))}
       </div>
     </nav>
   );
 }
+
+/** The pages under the versions, in the rail's order: the same whichever version was open. */
+const pages = [
+  { s: 'backups', label: t.backups, Icon: Archive },
+  { s: 'history', label: t.history, Icon: HistoryIcon },
+  { s: 'settings', label: t.settings, Icon: SettingsIcon },
+] as const;
 
 /** A rail item when the rail is folded to icons. */
 const NARROW_ITEM = 'max-[700px]:justify-center max-[700px]:px-0';

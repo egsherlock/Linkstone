@@ -1,6 +1,10 @@
 // Named scenarios for the mock backend. Character names, login names and
 // folder numbers are invented; none of them belong to anyone.
 import type {
+  BackupFolderView,
+  BackupReason,
+  BackupRecordState,
+  BackupSetState,
   QuestionKind,
   AccountCondition,
   Attention,
@@ -144,6 +148,42 @@ export interface ScenarioData {
   mainLooksReset?: { thing: LinkThing; before: number };
   /** `HistoryResult.storedBytes`. */
   storedBytes?: number;
+  /** The Backups page: the folder, the record, the sets made, and how "Back up now" goes. */
+  backups?: MockBackups;
+}
+
+/** One version of a seeded full backup. */
+export interface MockBackupSeedVersion {
+  versionId: string;
+  bytes: number;
+  files: number;
+  state?: BackupSetState;
+  first?: boolean;
+  gameStarted?: boolean;
+  /** How it was named then, for a version no longer installed. */
+  label?: string;
+}
+
+export interface MockBackupSeed {
+  daysAgo: number;
+  /** Hours past midnight, for a believable time of day. */
+  hour?: number;
+  reason?: BackupReason;
+  versions: MockBackupSeedVersion[];
+}
+
+export interface MockBackups {
+  /** Over the default: the default folder, not made yet. */
+  folder?: Partial<BackupFolderView>;
+  record?: BackupRecordState;
+  sets?: MockBackupSeed[];
+  elsewhere?: MockBackupSeed[];
+  /** This version's game is opened part-way through its backup (`gameStarted`). */
+  gameOpensDuring?: string;
+  /** This version has too little room (`notEnoughSpace`). */
+  noSpaceFor?: string;
+  /** This version has nothing to back up (`nothingToBackUp`). */
+  nothingFor?: string;
 }
 
 const MB = 1024 ** 2;
@@ -590,6 +630,73 @@ export const scenarios = {
   backupPickerCancelled: () => base({ versions: [retail(retail5()), forever()], backup: { pickerCancelled: true } }),
   backupInsideGame: () => base({ versions: [retail(retail5()), forever()], backup: { refuse: { code: 'destinationInsideGame' } } }),
   backupNothing: () => base({ versions: [retail(retail5()), forever()], backup: { refuse: { code: 'nothingToBackUp', detail: 'noSettingsFolder' } } }),
+  // ---- The Backups page (`&screen=backups`). Sample folders only: never a real person's.
+  backupsNone: () => base({ versions: [retail(retail5()), forever()] }),
+  backupsSeveral: () =>
+    base({
+      versions: [retail(retail5()), forever()],
+      backups: {
+        folder: { willBeMade: false, bytesUsed: 2_160 * MB, freeBytes: 182 * 1024 * MB },
+        sets: [
+          { daysAgo: 0, hour: 14, versions: [{ versionId: 'wow', bytes: 318 * MB, files: 3310 }, { versionId: 'wowf', bytes: 94 * MB, files: 1180 }] },
+          { daysAgo: 3, hour: 21, versions: [{ versionId: 'wow', bytes: 301 * MB, files: 1204, state: { kind: 'unfinished', have: 1204, total: 3290 } }] },
+          { daysAgo: 6, hour: 19, versions: [{ versionId: 'wow', bytes: 309 * MB, files: 3281 }, { versionId: 'wowf', bytes: 90 * MB, files: 1162 }] },
+          { daysAgo: 12, hour: 20, versions: [{ versionId: 'wow', bytes: 298 * MB, files: 3240, first: true }, { versionId: 'wowf', bytes: 88 * MB, files: 1150, first: true }] },
+        ],
+      },
+    }),
+  backupsFolderMissing: () =>
+    base({
+      versions: [retail(retail5()), forever()],
+      backups: {
+        folder: { path: 'E:\\WoW backups', isDefault: false, willBeMade: false, state: 'missing', warnings: [{ kind: 'removable' }] },
+        sets: [{ daysAgo: 9, hour: 18, versions: [{ versionId: 'wow', bytes: 305 * MB, files: 3270, first: true, state: { kind: 'missing' } }] }],
+      },
+    }),
+  backupsFolderWarnings: () =>
+    base({
+      versions: [retail(retail5()), forever()],
+      backups: {
+        folder: {
+          path: 'C:\\Users\\Player\\OneDrive\\Linkstone backups',
+          isDefault: false,
+          willBeMade: false,
+          bytesUsed: 412 * MB,
+          freeBytes: 96 * 1024 * MB,
+          warnings: [{ kind: 'cloudSynced', service: 'OneDrive' }, { kind: 'sameDriveAsGame' }],
+        },
+        sets: [{ daysAgo: 1, hour: 9, versions: [{ versionId: 'wow', bytes: 318 * MB, files: 3310, first: true }, { versionId: 'wowf', bytes: 94 * MB, files: 1180, first: true }] }],
+      },
+    }),
+  backupsFolderNotUsable: () =>
+    base({
+      versions: [retail(retail5()), forever()],
+      backups: { folder: { path: 'D:\\Games\\World of Warcraft\\Backups', isDefault: false, willBeMade: false, state: 'notUsable', refused: 'insideGame' } },
+    }),
+  backupsRecordDamaged: () =>
+    base({
+      versions: [retail(retail5()), forever()],
+      backups: {
+        record: 'damaged',
+        folder: { willBeMade: false, bytesUsed: 318 * MB, freeBytes: 182 * 1024 * MB },
+        sets: [{ daysAgo: 0, hour: 10, versions: [{ versionId: 'wow', bytes: 318 * MB, files: 3310, state: { kind: 'damaged' } }] }],
+      },
+    }),
+  backupsGameRunning: () => base({ versions: [retail(retail5()), forever()], gameRunningFor: { wowf: 600 } }),
+  backupsGameOpened: () => base({ versions: [retail(retail5()), forever()], backups: { gameOpensDuring: 'wow' } }),
+  backupsElsewhere: () =>
+    base({
+      versions: [retail(retail5()), forever()],
+      backups: {
+        folder: { path: 'F:\\Backups\\Linkstone', isDefault: false, willBeMade: false, bytesUsed: 412 * MB, freeBytes: 1_400 * 1024 * MB },
+        sets: [{ daysAgo: 0, hour: 15, versions: [{ versionId: 'wow', bytes: 318 * MB, files: 3310 }, { versionId: 'wowf', bytes: 94 * MB, files: 1180 }] }],
+        elsewhere: [
+          { daysAgo: 20, hour: 22, versions: [{ versionId: 'wow', bytes: 290 * MB, files: 3201, first: true }, { versionId: 'wowf', bytes: 85 * MB, files: 1120, first: true }] },
+          { daysAgo: 45, hour: 17, versions: [{ versionId: 'wow_classic', bytes: 120 * MB, files: 990, label: 'Cataclysm Classic', first: true }] },
+        ],
+      },
+    }),
+  backupsBusy: () => base({ versions: [retail(retail5()), forever()], fail: [{ command: 'backUpNow', code: 'busy' }] }),
   // The card names what changed (macros); the question is about the same thing, which looks reset.
   mainLooksReset: (): ScenarioData => {
     const d = scenarios.mainChanged();
@@ -1066,6 +1173,13 @@ export const scenarioGroups: { title: string; names: ScenarioName[] }[] = [
     ],
   },
   { title: 'All versions', names: ['linkAllTwo', 'linkAllLook', 'linkAllFails'] },
+  {
+    title: 'Backups',
+    names: [
+      'backupsNone', 'backupsSeveral', 'backupsFolderMissing', 'backupsFolderWarnings', 'backupsFolderNotUsable', 'backupsRecordDamaged',
+      'backupsGameRunning', 'backupsGameOpened', 'backupsElsewhere', 'backupsBusy',
+    ],
+  },
   { title: 'Change main and History', names: ['changeMain', 'changeMainMissing', 'backupMissing', 'undoAcrossMain', 'historyThree', 'unlinkAdopted', 'allUnlinked'] },
   { title: 'App notices', names: ['interrupted', 'interruptedFirstRun', 'interruptedGameOpen', 'preferencesReadOnly', 'runFromZip', 'macPreview'] },
   {

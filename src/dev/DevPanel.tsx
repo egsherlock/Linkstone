@@ -5,10 +5,10 @@ import { FlaskConical, X } from 'lucide-react';
 import { scenarioFromUrl, scenarioGroups } from '../api/mock/scenarios';
 
 // Any command can be made to reject (MockBackend reads ?fail=command:code).
-const failCommands = ['', 'scan', 'versionDetail', 'listCharacters', 'history', 'buildPlan', 'applyPlan', 'undo', 'backupEverything', 'setSettings', 'setAccountPrefs', 'previewUndo'];
+const failCommands = ['', 'scan', 'versionDetail', 'listCharacters', 'history', 'buildPlan', 'applyPlan', 'undo', 'backupEverything', 'backupsOverview', 'backUpNow', 'changeBackupFolder', 'setSettings', 'setAccountPrefs', 'previewUndo'];
 const failCodes = ['notAvailableYet', 'unknown', 'fileInUse', 'accessDenied', 'ransomwareProtection', 'notEnoughSpace', 'gameRunning', 'otherWindow', 'busy'];
 
-const screens = ['', 'pick', 'accounts', 'copy', 'linkAll', 'working', 'details', 'history', 'undo', 'settings', 'unlinkAll', 'unlink', 'safe', 'changeMain', 'changeMainConfirm', 'icons'];
+const screens = ['', 'pick', 'accounts', 'copy', 'linkAll', 'working', 'details', 'backups', 'history', 'undo', 'settings', 'unlinkAll', 'unlink', 'safe', 'changeMain', 'changeMainConfirm', 'icons'];
 
 export function DevPanel() {
   const params = new URLSearchParams(window.location.search);

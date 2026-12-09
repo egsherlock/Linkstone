@@ -327,6 +327,57 @@ being copied are named in the result. A backup stopped early keeps what it copie
 listed in History as unfinished. Links inside the settings folder are recorded, not
 followed.
 
+### Backups
+
+*Built 2026-12-09 night, interface on sample data only; never opened in the real window.*
+The owner's picture (`.dev/screenshots/proposals/backups-page.png`). Reached from the rail:
+"Backups", above History and Settings, with an archive-box icon; in the top bar when there is
+only one version. The same page whichever version was open. On this page a **full backup**
+is a copy of all the game settings of every version on the rail; plain "backup" elsewhere
+still means the small copies kept for Undo, and none of those words changed.
+
+- **Back up now.** One card: "Last full backup: today, 14:02" (or "4 days ago" with the exact
+  day and time beside the versions and size), or "No full backups yet" with "Back up now to
+  keep a copy of all your game settings." The primary "Back up now" backs up every version on
+  the rail into the backup folder, no picker. While it runs: "Backing up Retail…", the thin
+  bar, "1,204 of 3,310 files · 127 MB of 318 MB", and Cancel in the button's place. After, one
+  line per version: "Backed up: 318 MB, 3,310 files.", files that could not be copied (the
+  existing line), "Stopped because the game was opened.", "Cancelled.", "Stopped before the
+  end." (each with the count copied and "kept as unfinished"), "Not started.", "Not backed up:
+  the game is open. Close it, then back up again.", "Not backed up: it needs 1.3 GB free on
+  drive C: and there is 400 MB.", or the existing nothing-to-back-up line. A tick or an amber
+  mark beside each, never colour alone. A refusal of the whole press: "busy" in the existing
+  words; a folder that cannot be used as "Nothing was backed up: the backup folder can't be
+  used." with "See the backup folder", which takes focus to the folder row.
+- **Backup folder.** The path as a person reads it ("Linkstone backups", "E: › WoW backups";
+  the user folder's own name is left out, the full path is the tooltip), "Full backups here
+  use 2.1 GB · 182.0 GB free", "Show in folder" (only when the folder is there) and "Change"
+  (the system's folder picker; cancelled changes nothing). States, one line each: the default
+  not made yet ("It will be made when you first back up."); missing ("This folder isn't
+  there. If it's on a drive that isn't plugged in, plug it in, or choose another folder.");
+  not usable, with the reason (inside a game folder, inside Linkstone's own folder, a shortcut
+  to another folder, read-only, unreadable, not an ordinary folder). Warnings, never refusals,
+  one calm line each: kept in OneDrive (the service named when known), a removable drive, a
+  network drive, the same drive as the game ("For more safety, choose another drive.").
+  After a change: "Backups already made stay where they are." A refused folder uses the
+  existing backup refusal words.
+- **Your full backups.** Newest first, one row per press: when ("Today, 14:02", "8 Dec,
+  21:14"), why ("Made by you"; "Before a change" and "On a schedule" are worded for later),
+  which versions, total size, and a quiet "First" mark ("First for Retail" when only one of
+  the set's versions is its first). A line per version that is not fine: its folder is gone,
+  unfinished with counts (and "stopped when the game was opened"), or damaged. "Show in
+  folder" per backup: one button for a one-version set, a named button per version for a
+  set of several. Backups made in another folder are under "In an earlier folder". When the
+  record of backups could not be read: "Linkstone no longer has its list of earlier full
+  backups, so some may be missing here. The backups themselves are untouched." With none:
+  "Full backups you make will be listed here."
+- **Not built, though in the picture:** "Automatic backups" (before linking, on a schedule,
+  how often, running in the background) and "What is kept" (how many). The core stores
+  those values and nothing acts on them, so no switch for them is shown; they go between
+  "Back up now" and the folder when they are built. Works the same in the look-only build.
+- The older "Back up everything now" in History and "Back up everything first" on the link
+  flow are unchanged: they still ask for a folder each time.
+
 ### Settings
 
 - **The same page whichever version was last open:** no version card. A version's main is

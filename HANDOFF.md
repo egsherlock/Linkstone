@@ -123,9 +123,17 @@ To build next (the owner has agreed the shape of 1; the rest are drawn or asked 
    a real install; the new code is not type-checked for macOS or Linux locally.
    **Stored but acted on by nothing yet:** `beforeChange`, `scheduled`, `howOften`,
    `keep`, `background`. The interface must not show a switch for any of them until
-   the app acts on it. Nothing in the interface uses the new commands yet.
-   **Next:** the Backups page (interface: Back up now, the folder and Change, the list),
-   then before-a-change (app and interface, reviewed), the schedule, the background
+   the app acts on it.
+   **The Backups page is built and committed** (rail entry beside History and Settings;
+   "Back up now" for every version on the rail with progress by version and Cancel; the
+   backup folder with its states, warnings, "Change" and "Show in folder"; the list of
+   full backups, the earlier-folder group, the lost-record line). "Automatic backups" and
+   "What is kept" from the owner's picture are not on it, on purpose. Checked on sample
+   data in the dev browser only (572 interface tests): never opened in the real window,
+   never run against the real `back_up_now` or `change_backup_folder`. All its wording is
+   new and unreviewed by the owner. No independent review yet. The older "Back up
+   everything first" link and History's backup button still use the folder picker.
+   **Next:** before-a-change (app and interface, reviewed), the schedule, the background
    switch (reviewed) and removal (reviewed, crash tests at every step).
    **For whoever builds the schedule:** start-up recovery returns an empty report without
    marking itself run if a backup holds the lock; harmless today, must be settled then.
