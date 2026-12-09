@@ -17,6 +17,22 @@ and is wired into the app only with the Cargo feature `changes`. No build with `
 on has been run against a real install. What is not built or not verified is listed in
 `docs/ARCHITECTURE.md` section 11.
 
+## Every session
+
+- **Start with `HANDOFF.md`:** where the build stands, what is in flight, what needs the
+  owner's word, and what to do next. Then read the docs the task touches (table below).
+- **Sessions for this project start in this folder.** The session the owner talks to is
+  the overseeing session: it plans, gives build work to subagents, reviews what they
+  return, runs the gates itself and commits. Give each subagent one crate or area so two
+  never edit the same files, and have them build with `cargo -p <crate>`: the crates share
+  one build folder, and a crate left broken mid-edit stops everyone else compiling.
+- **Verify, don't trust.** A subagent's report is not proof. Re-run the gates, read the
+  code that touches files, and check new text for personal details before committing.
+- **Before finishing:** update `HANDOFF.md` (state, in flight, next), fix any doc found
+  wrong, and commit locally with a plain message. Push only with the owner's word.
+- The interface's dev server is in `.claude/launch.json` as `linkstone-ui` (`npm run dev`,
+  port 1420). Add `?scenario=<name>` to the address to see a mock scenario.
+
 ## Docs: where and when to read
 
 | File | Read before |
