@@ -659,6 +659,19 @@ If you have only one licence, steps 6 to 12 cannot be done. Send steps 1 to 5 an
   & Documents is on (its mirror folder exists in iCloud Drive), and any folder on the way
   carrying the dataless placeholder flag (`SF_DATALESS`). The scan crate adds a Dropbox
   folder named in its `info.json` and Google Drive's default folders.
+- **The default backup folder is in `~/Documents`** ("Linkstone backups"; in `~` when
+  `~/Documents` is not a plain folder). macOS guards Documents with a one-time Files and
+  Folders prompt ("Linkstone would like to access files in your Documents folder"). It
+  will come at the first look inside `~/Documents`: that may be the Backups page's own
+  check of whether the folder is there, not only the first backup. **INFERENCE**. If the
+  person says no, macOS answers "operation not permitted" from then on and does not ask
+  again: the page shows the folder as not usable (`unreadable`), or a backup is refused
+  with `destinationNotUsable` (`missing:`, "could not be made"), and nothing is recorded.
+  The way back is System Settings > Privacy & Security > Files and Folders, or choosing
+  another folder. **INFERENCE** from the code; the fallback to `~` is not taken in this
+  case, because `~/Documents` itself is still a plain folder. With iCloud Desktop &
+  Documents on, the default folder carries the cloud warning (the mirror-folder check
+  above). Never tried on a Mac.
 - **Time Machine** stores the link, not what it points to (**INFERENCE**; a 2012 report,
   https://regex.info/blog/2012-11-20/2144 , no Apple doc). The main's real folder is backed
   up once, which is what we want. `/Applications` is backed up by default **UNVERIFIED**.

@@ -12,7 +12,7 @@ use std::path::{Component, Path, PathBuf};
 
 use linkstone_backup::{self as backup, MANIFEST_FILE, NativeTimes, Parts};
 use linkstone_core::model::EncodedPath;
-use linkstone_core::platform::{Node, digest_of};
+use linkstone_core::platform::{LinkOps, Node, digest_of};
 use linkstone_scan::checks;
 
 use super::{AppCore, lock};
@@ -23,7 +23,8 @@ use crate::wire::{
     BackupsOverview, ErrorCode, UiError,
 };
 
-/// The default backup folder's name, in the person's user folder.
+/// The default backup folder's name, in the person's Documents folder (or, when that is
+/// not there, their user folder).
 pub const DEFAULT_FOLDER: &str = "Linkstone backups";
 
 /// What the checks found about a folder for backups.
@@ -53,11 +54,31 @@ fn same_folder(a: &Path, b: &Path) -> bool {
     checks::is_within(a, b) && checks::is_within(b, a)
 }
 
+/// Where the default backup folder goes: "Linkstone backups" in `documents` when that is
+/// an absolute path to a plain folder now (inspected without following links: a link, a
+/// file, nothing there or a failed look all count as not), otherwise in the user folder
+/// `user`. `None` only when there is no user folder either. Reads only.
+pub(crate) fn default_folder_in(
+    links: &dyn LinkOps,
+    documents: Option<&Path>,
+    user: Option<&Path>,
+) -> Option<PathBuf> {
+    let documents = documents
+        .filter(|d| d.is_absolute() && matches!(links.inspect(d), Ok(Node::Directory { .. })));
+    documents.or(user).map(|base| base.join(DEFAULT_FOLDER))
+}
+
 impl AppCore {
-    /// The default backup folder: "Linkstone backups" in the person's user folder (the
-    /// same user folder the report hides). `None` when there is no user folder.
+    /// The default backup folder: "Linkstone backups" in the person's Documents folder,
+    /// or in the user folder when Documents is not found or not a plain folder
+    /// ([`default_folder_in`]). Worked out each time it is asked for, so it follows the
+    /// disk; backups already made keep their own recorded place.
     fn default_backup_folder(&self) -> Option<PathBuf> {
-        self.user_profile.as_ref().map(|u| u.join(DEFAULT_FOLDER))
+        default_folder_in(
+            self.platform.links.as_ref(),
+            self.documents.as_deref(),
+            self.user_profile.as_deref(),
+        )
     }
 
     /// The backup folder now, and whether it is the default.
@@ -447,5 +468,59 @@ impl AppCore {
             Ok(Node::Directory { .. }) => Ok(path),
             _ => Err(UiError::new(ErrorCode::DestinationNotUsable, "missing")),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use linkstone_core::platform::Native;
+    use linkstone_testkit::TestDir;
+    use linkstone_testkit::tree::{junction, mkdir, write};
+
+    #[test]
+    fn the_default_folder_goes_in_documents_else_the_user_folder() {
+        let t = TestDir::new();
+        let g = t.guard();
+        let links = Native::default();
+        let user = t.join("Users").join("Sam");
+        mkdir(g, &t.join("Users"));
+        mkdir(g, &user);
+        let documents = user.join("OneDrive").join("Documents");
+        mkdir(g, &user.join("OneDrive"));
+        mkdir(g, &documents);
+        let pick = |d: Option<&Path>, u: Option<&Path>| default_folder_in(&links, d, u);
+
+        // Documents, wherever the system says it is.
+        assert_eq!(
+            pick(Some(&documents), Some(&user)),
+            Some(documents.join(DEFAULT_FOLDER))
+        );
+        assert_eq!(
+            pick(Some(&documents), None),
+            Some(documents.join(DEFAULT_FOLDER))
+        );
+        // Not found, not there, relative, a file, a link: the user folder.
+        let gone = user.join("Gone");
+        let file = user.join("a file");
+        write(g, &file, b"x");
+        let link = user.join("Linked Documents");
+        junction(g, &link, &documents);
+        for d in [
+            None,
+            Some(gone.as_path()),
+            Some(Path::new("Documents")),
+            Some(&file),
+            Some(&link),
+        ] {
+            assert_eq!(
+                pick(d, Some(&user)),
+                Some(user.join(DEFAULT_FOLDER)),
+                "{d:?}"
+            );
+        }
+        // Neither: no default.
+        assert_eq!(pick(None, None), None);
+        assert_eq!(pick(Some(&gone), None), None);
     }
 }

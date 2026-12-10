@@ -5,8 +5,9 @@
 //! part-way, the page's states, a damaged or missing record, and a backup and a change
 //! never overlapping. Runs in both builds; the overlap with a change needs `changes`.
 //!
-//! The person's user folder is a folder inside the test folder; nothing outside the temp
-//! folders is read or written, and every test that backs up checks the game is unchanged.
+//! The person's user folder and Documents folder are folders inside the test folder;
+//! nothing outside the temp folders is read or written, and every test that backs up
+//! checks the game is unchanged.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -135,6 +136,10 @@ impl Fx {
                 .add_character("Mirage Raceway", "Oakhand");
         }
         mkdir(install.guard(), &install.test_dir().join("Home"));
+        mkdir(
+            install.guard(),
+            &install.test_dir().join("Home").join("Documents"),
+        );
         let game = Arc::new(Game {
             running: AtomicBool::new(false),
             unreadable: AtomicBool::new(false),
@@ -154,7 +159,18 @@ impl Fx {
         self.install.test_dir().join("Home")
     }
 
+    /// The person's Documents folder, as the system names it.
+    fn documents(&self) -> PathBuf {
+        self.home().join("Documents")
+    }
+
+    /// The default backup folder: in Documents.
     fn default_folder(&self) -> PathBuf {
+        self.documents().join("Linkstone backups")
+    }
+
+    /// Where the default backup folder goes when Documents cannot be used.
+    fn fallback_folder(&self) -> PathBuf {
         self.home().join("Linkstone backups")
     }
 
@@ -172,6 +188,7 @@ impl Fx {
             session: Arc::new(FixedSession(Session::normal())),
             sync_roots: Vec::new(),
             user_profile: Some(self.home()),
+            documents: Some(self.documents()),
             app_version: "0.1.0-test".into(),
             webview_version: None,
             run_from_zip: false,
@@ -1107,12 +1124,27 @@ fn a_backup_and_a_change_never_overlap() {
 // ---------------------------------------------------------------------------------------
 // R6-1: no user name in a backup's error details
 
-/// A start whose user folder is `<test>/Users/<user>` and whose platform goes through a
-/// fault injector (counters reset once the app has started).
+/// A start whose user folder is `<test>/Users/<user>`, whose Documents folder is
+/// `<test>/Users/<user>/Documents`, and whose platform goes through a fault injector
+/// (counters reset once the app has started).
 fn faulty_start(fx: &Fx, user: &str) -> (AppCore, Arc<linkstone_testkit::FaultyPlatform>, PathBuf) {
+    faulty_start_in(fx, user, &["Documents"])
+}
+
+/// As [`faulty_start`], with Documents at `<user folder>/<documents...>` (made here).
+fn faulty_start_in(
+    fx: &Fx,
+    user: &str,
+    documents: &[&str],
+) -> (AppCore, Arc<linkstone_testkit::FaultyPlatform>, PathBuf) {
     let home = fx.install.test_dir().join("Users").join(user);
     mkdir(fx.install.guard(), &fx.install.test_dir().join("Users"));
     mkdir(fx.install.guard(), &home);
+    let mut docs = home.clone();
+    for name in documents {
+        docs = docs.join(name);
+        mkdir(fx.install.guard(), &docs);
+    }
     let faulty = Arc::new(linkstone_testkit::FaultyPlatform::native());
     let core = fx.start_with(|c| {
         let mut p = faulty.platform();
@@ -1120,6 +1152,7 @@ fn faulty_start(fx: &Fx, user: &str) -> (AppCore, Arc<linkstone_testkit::FaultyP
         p.processes = fx.game.clone();
         c.platform = p;
         c.user_profile = Some(home.clone());
+        c.documents = Some(docs.clone());
     });
     faulty.reset();
     (core, faulty, home)
@@ -1146,23 +1179,101 @@ fn assert_no_user_name(fx: &Fx, user: &str, e: &UiError) {
     );
 }
 
+/// The default folder in Documents (plain, and redirected into OneDrive) that the system
+/// refuses to make, as Windows' controlled folder access does: the whole call is refused
+/// with `destinationNotUsable`, the detail names no user, nothing is made or recorded.
 #[test]
 fn the_default_backup_folder_that_cannot_be_made_names_no_user() {
+    for documents in [&["Documents"][..], &["OneDrive", "Documents"][..]] {
+        let fx = Fx::new(false);
+        let user = "Sam Fakename";
+        let (core, faulty, home) = faulty_start_in(&fx, user, documents);
+        let default = documents
+            .iter()
+            .fold(home.clone(), |p, n| p.join(n))
+            .join("Linkstone backups");
+        assert_eq!(
+            core.backups_overview().folder.path.as_deref(),
+            Some(&*default.to_string_lossy())
+        );
+        faulty.inject_named(
+            linkstone_testkit::ops::CREATE_DIR,
+            1,
+            linkstone_testkit::Fault::access_denied(),
+        );
+        let e = core.back_up_now(None, &no_progress()).unwrap_err();
+        assert_code(&e, ErrorCode::DestinationNotUsable, None);
+        let d = e.detail.clone().unwrap();
+        assert!(d.starts_with("missing:"), "{d}");
+        assert!(d.contains("could not be made"), "{d}");
+        assert!(d.contains("Linkstone backups"), "{d}");
+        // Its last two names only: Documents and the folder itself.
+        assert!(d.contains("Documents"), "{d}");
+        assert_no_user_name(&fx, user, &e);
+        assert!(!default.exists());
+        assert!(!home.join("Linkstone backups").exists());
+        // Nothing recorded; the page still says the first backup will make it.
+        let o = core.backups_overview();
+        assert!(o.sets.is_empty() && o.elsewhere.is_empty(), "{o:?}");
+        assert_eq!(o.folder.will_be_made, Some(true));
+        assert!(!fx.app_dir().join("backups.json").exists());
+        fx.assert_game_untouched();
+    }
+}
+
+/// Controlled folder access lets the default folder be made but refuses what goes in
+/// it: the backup's own folder (nothing made, nothing recorded, that version's line
+/// says so), or a folder inside it part-way (recorded as unfinished, never as kept).
+#[test]
+fn writes_refused_inside_the_default_folder_are_said_and_never_recorded_as_kept() {
     let fx = Fx::new(false);
     let user = "Sam Fakename";
     let (core, faulty, home) = faulty_start(&fx, user);
+    let default = home.join("Documents").join("Linkstone backups");
+    // The backup's own folder, inside the default folder just made.
     faulty.inject_named(
         linkstone_testkit::ops::CREATE_DIR,
-        1,
+        2,
         linkstone_testkit::Fault::access_denied(),
     );
-    let e = core.back_up_now(None, &no_progress()).unwrap_err();
-    assert_code(&e, ErrorCode::DestinationNotUsable, None);
-    let d = e.detail.clone().unwrap();
-    assert!(d.contains("could not be made"), "{d}");
-    assert!(d.contains("Linkstone backups"), "{d}");
-    assert_no_user_name(&fx, user, &e);
-    assert!(!home.join("Linkstone backups").exists());
+    let r = core.back_up_now(None, &no_progress()).unwrap();
+    assert_eq!(r.versions.len(), 1, "{r:?}");
+    let e = r.versions[0].error.as_ref().expect("the refusal is said");
+    assert_no_user_name(&fx, user, e);
+    assert!(
+        r.versions[0]
+            .result
+            .as_ref()
+            .is_none_or(|x| x.backup_id.is_none()),
+        "{r:?}"
+    );
+    assert!(default.is_dir());
+    assert_eq!(std::fs::read_dir(&default).unwrap().count(), 0);
+    let o = core.backups_overview();
+    assert!(o.sets.is_empty() && o.elsewhere.is_empty(), "{o:?}");
+
+    // A folder inside the backup, part-way.
+    faulty.reset();
+    faulty.inject_named(
+        linkstone_testkit::ops::CREATE_DIR,
+        2,
+        linkstone_testkit::Fault::access_denied(),
+    );
+    let r = core.back_up_now(None, &no_progress()).unwrap();
+    let line = &r.versions[0];
+    let e = line.error.as_ref().expect("the stop is said");
+    assert_no_user_name(&fx, user, e);
+    let id = line
+        .result
+        .as_ref()
+        .and_then(|x| x.backup_id.clone())
+        .expect("a backup whose folder was made is recorded");
+    assert_eq!(line.result.as_ref().unwrap().unfinished, Some(true));
+    let o = core.backups_overview();
+    assert!(
+        matches!(line_of(&o, &id).state, BackupSetState::Unfinished { .. }),
+        "{o:?}"
+    );
     fx.assert_game_untouched();
 }
 
@@ -1542,5 +1653,159 @@ fn a_read_only_folder_is_refused_only_where_it_cannot_be_written() {
             Some("readOnly"),
         );
     }
+    fx.assert_game_untouched();
+}
+
+// ---------------------------------------------------------------------------------------
+// The default folder: in Documents, else the user folder
+
+#[test]
+fn the_default_folder_is_in_documents_else_in_the_user_folder() {
+    let fx = Fx::new(false);
+    let path_of = |core: &AppCore| core.backups_overview().folder.path;
+    let shown = |p: PathBuf| Some(p.to_string_lossy().into_owned());
+
+    // Documents found and a plain folder.
+    let core = fx.start();
+    let o = core.backups_overview().folder;
+    assert_eq!(o.path, shown(fx.default_folder()));
+    assert!(o.is_default);
+    assert_eq!(o.state, BackupFolderState::Ok);
+    assert_eq!(o.will_be_made, Some(true));
+    drop(core);
+
+    // Not found by the system: the user folder.
+    let core = fx.start_with(|c| c.documents = None);
+    assert_eq!(path_of(&core), shown(fx.fallback_folder()));
+    drop(core);
+
+    // Named but not there, a file, a link: the user folder.
+    let gone = fx.home().join("Gone");
+    let file = fx.home().join("a file");
+    linkstone_testkit::tree::write(fx.install.guard(), &file, b"x");
+    let link = fx.home().join("Linked Documents");
+    junction(fx.install.guard(), &link, &fx.documents());
+    for d in [gone, file, link] {
+        let core = fx.start_with(|c| c.documents = Some(d.clone()));
+        let o = core.backups_overview().folder;
+        assert_eq!(o.path, shown(fx.fallback_folder()), "{d:?}");
+        assert!(o.is_default && o.will_be_made == Some(true), "{o:?}");
+        drop(core);
+    }
+
+    // A backup made with the fallback goes into the user folder, nowhere else.
+    let core = fx.start_with(|c| c.documents = None);
+    let r = core.back_up_now(None, &no_progress()).unwrap();
+    assert!(r.versions.iter().all(|v| v.error.is_none()), "{r:?}");
+    assert!(fx.fallback_folder().is_dir());
+    assert!(!fx.default_folder().exists());
+    drop(core);
+
+    // Neither: no default, and "Back up now" says none was chosen.
+    let core = fx.start_with(|c| {
+        c.documents = None;
+        c.user_profile = None;
+    });
+    let o = core.backups_overview().folder;
+    assert_eq!(o.path, None);
+    assert_eq!(o.state, BackupFolderState::NotChosen);
+    let e = core.back_up_now(None, &no_progress()).unwrap_err();
+    assert_code(&e, ErrorCode::DestinationNotUsable, Some("notChosen"));
+    fx.assert_game_untouched();
+}
+
+/// A backup made into the old default (the user folder) is still listed, under
+/// "elsewhere", once the default is in Documents: each record carries its own place.
+#[test]
+fn a_backup_in_the_old_default_folder_is_still_listed() {
+    let fx = Fx::new(false);
+    let core = fx.start_with(|c| c.documents = None);
+    let r = core.back_up_now(None, &no_progress()).unwrap();
+    let old = r.versions[0].result.as_ref().unwrap().clone();
+    let old_id = old.backup_id.clone().unwrap();
+    assert!(PathBuf::from(old.path.as_deref().unwrap()).starts_with(fx.fallback_folder()));
+    let retail = fx.retail_id(&core);
+    drop(core);
+
+    let core = fx.start();
+    let o = core.backups_overview();
+    assert_eq!(
+        o.folder.path.as_deref(),
+        Some(&*fx.default_folder().to_string_lossy())
+    );
+    assert_eq!(o.folder.will_be_made, Some(true));
+    assert!(o.sets.is_empty(), "{o:?}");
+    assert_eq!(o.elsewhere.len(), 1);
+    assert_eq!(line_of(&o, &old_id).state, BackupSetState::Ok);
+    assert_eq!(o.last_set.as_ref().unwrap().versions[0].backup_id, old_id);
+    // In History, at its own place, and "Show in File Explorer" finds it.
+    let h = to_json(&core.history(Some(&retail)).unwrap());
+    let entry = &h["entries"].as_array().unwrap()[0];
+    assert_eq!(entry["savedTo"], json!(old.path.as_deref().unwrap()));
+    assert_eq!(entry["backup"], json!({"kind": "ok"}));
+    assert_eq!(
+        core.restore_point_folder(&old_id).unwrap(),
+        PathBuf::from(old.path.as_deref().unwrap())
+    );
+
+    // A new backup goes into Documents; the old one stays listed where it is.
+    let r = core.back_up_now(None, &no_progress()).unwrap();
+    let new_id = r.versions[0]
+        .result
+        .as_ref()
+        .unwrap()
+        .backup_id
+        .clone()
+        .unwrap();
+    let o = core.backups_overview();
+    assert_eq!(o.sets.len(), 1);
+    assert_eq!(o.elsewhere.len(), 1);
+    assert_eq!(line_of(&o, &new_id).state, BackupSetState::Ok);
+    assert_eq!(line_of(&o, &old_id).state, BackupSetState::Ok);
+    fx.assert_game_untouched();
+}
+
+/// Documents redirected into OneDrive: the default folder, not made yet, carries the
+/// cloud warning (from where it will be made); a warning never refuses.
+#[test]
+fn a_default_folder_in_a_cloud_synced_documents_is_warned() {
+    let fx = Fx::new(false);
+    let onedrive = fx.home().join("OneDrive");
+    let documents = onedrive.join("Documents");
+    mkdir(fx.install.guard(), &onedrive);
+    mkdir(fx.install.guard(), &documents);
+    let core = fx.start_with(|c| {
+        c.documents = Some(documents.clone());
+        c.sync_roots = vec![SyncRoot {
+            provider: CloudProvider::OneDrive,
+            path: onedrive.clone(),
+        }];
+    });
+    let f = core.backups_overview().folder;
+    assert_eq!(
+        f.path.as_deref(),
+        Some(&*documents.join("Linkstone backups").to_string_lossy())
+    );
+    assert_eq!(f.will_be_made, Some(true));
+    assert_eq!(f.state, BackupFolderState::Ok);
+    assert!(
+        f.warnings.contains(&BackupFolderWarning::CloudSynced {
+            service: Some("OneDrive".into())
+        }),
+        "{:?}",
+        f.warnings
+    );
+    // Once made, still warned.
+    let r = core.back_up_now(None, &no_progress()).unwrap();
+    assert!(r.versions.iter().all(|v| v.error.is_none()), "{r:?}");
+    let f = core.backups_overview().folder;
+    assert!(f.will_be_made.is_none());
+    assert!(
+        f.warnings
+            .iter()
+            .any(|w| matches!(w, BackupFolderWarning::CloudSynced { .. })),
+        "{:?}",
+        f.warnings
+    );
     fx.assert_game_untouched();
 }

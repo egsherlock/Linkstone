@@ -7,9 +7,11 @@ import { calendarDays, dayAndTime, formatBytes, timeOfDay, timeWords } from './t
 import { fullLabelOf } from './versions';
 
 /**
- * A folder as a person reads it: "Linkstone backups" under the user folder, otherwise the
- * drive then each folder, joined with "›". The user folder's own name is left out: it is
- * the person's account name, and "C: › Users › …" says nothing they need.
+ * A folder as a person reads it: under the user folder, each folder from there ("Documents ›
+ * Linkstone backups", the default; "OneDrive › Documents › Linkstone backups" where OneDrive
+ * keeps Documents), otherwise the drive then each folder, joined with "›". The user folder's
+ * own name is left out: it is the person's account name, and "C: › Users › …" says nothing
+ * they need.
  */
 export function readablePath(path: string): string {
   const parts = path.split(/[\\/]+/).filter(Boolean);

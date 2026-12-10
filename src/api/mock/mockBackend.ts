@@ -1051,7 +1051,8 @@ export class MockBackend implements Backend {
     const seed = this.w.backups ?? {};
     if (!this.folderView) {
       this.folderView = {
-        path: ['C:', 'Users', 'Player', 'Linkstone backups'].join(String.fromCharCode(92)),
+        // The default: "Linkstone backups" in the person's Documents folder.
+        path: ['C:', 'Users', 'Player', 'Documents', 'Linkstone backups'].join(String.fromCharCode(92)),
         state: 'ok',
         isDefault: true,
         willBeMade: true,

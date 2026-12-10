@@ -56,8 +56,14 @@ fn user_profile() -> Option<PathBuf> {
     std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from)
 }
 
-/// The real machine's core: real platform, real probes, the app data folder.
-fn real_core(app_dir: PathBuf, version: String, webview_version: Option<String>) -> AppCore {
+/// The real machine's core: real platform, real probes, the app data folder, and the
+/// person's Documents folder as Tauri's path resolver gives it (`documents`).
+fn real_core(
+    app_dir: PathBuf,
+    documents: Option<PathBuf>,
+    version: String,
+    webview_version: Option<String>,
+) -> AppCore {
     let processes = Arc::new(CachedProcesses::new(Duration::from_millis(1500)));
     AppCore::new(CoreConfig {
         app_dir,
@@ -66,6 +72,7 @@ fn real_core(app_dir: PathBuf, version: String, webview_version: Option<String>)
         session: Arc::new(CachedSession::new(Duration::from_secs(30))),
         sync_roots: checks::known_sync_roots(),
         user_profile: user_profile(),
+        documents,
         app_version: version,
         webview_version,
         // macOS: an app run from the Downloads folder is moved to a random read-only place
@@ -138,8 +145,14 @@ pub fn run() {
                 }
             };
             let app_dir = app.path().app_local_data_dir()?;
+            // Where the default backup folder goes. Windows: the Documents known folder,
+            // wherever it was redirected (OneDrive, another drive); macOS: `~/Documents`;
+            // Linux: the XDG documents folder from the user-dirs settings. Resolved once,
+            // with no program run; not found, the backup folder goes in the user folder.
+            let documents = app.path().document_dir().ok();
             let core = real_core(
                 app_dir,
+                documents,
                 app.package_info().version.to_string(),
                 Some(webview_version),
             );

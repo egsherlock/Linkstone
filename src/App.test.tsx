@@ -1619,6 +1619,31 @@ describe('old installs and hidden versions, in the version list', () => {
     await screen.findByRole('heading', { name: 'Retail (old install)' });
   });
 
+  it('gives the versions and the pages each their own selection background, so it never travels between them', async () => {
+    const user = userEvent.setup();
+    await start('oldInstall');
+    const pill = (button: HTMLElement) => button.querySelector<HTMLElement>(':scope > [data-rail-selection]');
+    const retail = () => within(rail()).getByRole('button', { name: /^Retail$/ });
+    const settings = () => within(rail()).getByRole('button', { name: 'Settings' });
+    expect(pill(retail())?.dataset).toMatchObject({ railSelection: 'versions', shown: 'true' });
+    expect(pill(settings())).toBeNull();
+    await user.click(settings());
+    await screen.findByText('What Linkstone copies');
+    // The version's background stays on Retail and fades out; Settings has the pages' own.
+    expect(pill(retail())?.dataset).toMatchObject({ railSelection: 'versions', shown: 'false' });
+    expect(pill(settings())?.dataset).toMatchObject({ railSelection: 'pages', shown: 'true' });
+    // Between two pages, the pages' background moves; the versions' does not.
+    await user.click(within(rail()).getByRole('button', { name: 'History' }));
+    expect(pill(settings())).toBeNull();
+    expect(pill(within(rail()).getByRole('button', { name: 'History' }))?.dataset).toMatchObject({ railSelection: 'pages', shown: 'true' });
+    expect(pill(retail())?.dataset.shown).toBe('false');
+    // Back to Retail: its own background shows again; the pages' fades out on History.
+    await user.click(retail());
+    expect(pill(retail())?.dataset).toMatchObject({ railSelection: 'versions', shown: 'true' });
+    expect(pill(within(rail()).getByRole('button', { name: 'History' }))?.dataset.shown).toBe('false');
+    expect(within(rail()).getAllByRole('button').filter((b) => pill(b)?.dataset.shown === 'true')).toEqual([retail()]);
+  });
+
   it('offers Hide on every row, by pointer and by keyboard, but never on the last version shown', async () => {
     const user = userEvent.setup();
     await start('oldInstall');

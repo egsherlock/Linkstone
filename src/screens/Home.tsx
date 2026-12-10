@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
-import { motion } from 'motion/react';
+import { motion, useReducedMotion } from 'motion/react';
 import { Archive, Check, ChevronRight, ChevronUp, Eye, EyeOff, Layers, CircleAlert, CircleDashed, History as HistoryIcon, Info, OctagonAlert, Settings as SettingsIcon } from 'lucide-react';
 import type { AccountView, Attention, UiError, VersionDetail, VersionSummary } from '../api/types';
 import { AttentionNotice } from '../components/AttentionNotice';
@@ -26,6 +26,7 @@ import { checkedWords } from '../logic/time';
 import { fullLabelOf, labelOf, railItems, shownVersions } from '../logic/versions';
 import { reasonText, t } from '../text/en';
 import { tr } from '../ui/motion';
+import { firstSelection, nextSelection, pillsOn, type GroupSelection } from '../logic/railSelection';
 import { Details } from './Details';
 
 export type Section = 'version' | 'backups' | 'history' | 'settings';
@@ -335,7 +336,33 @@ function Rail({
     setFocusNext({ to: 'row', id: v.id });
   };
 
-  const pill = <motion.span layoutId="rail-selection" transition={tr.move} className="absolute inset-0 -z-10 rounded-control bg-raised" />;
+  // The selected item's background: one per group, so it slides between two versions or between
+  // two pages, but never travels from one group to the other; there it fades out and in (MOTION.md 4).
+  const reduced = useReducedMotion() ?? false;
+  const versionSelected = section === 'version' ? current : null;
+  const pageSelected = section === 'version' ? null : section;
+  const [versionPill, setVersionPill] = useState(() => firstSelection(versionSelected));
+  const [pagePill, setPagePill] = useState(() => firstSelection(pageSelected));
+  const nextVersionPill = nextSelection(versionPill, versionSelected, reduced);
+  if (nextVersionPill !== versionPill) setVersionPill(nextVersionPill);
+  const nextPagePill = nextSelection(pagePill, pageSelected, reduced);
+  if (nextPagePill !== pagePill) setPagePill(nextPagePill);
+  // Each rail draws its own: arriving from another screen never slides in from where an old rail had it.
+  const railId = useId();
+  const pills = (group: 'versions' | 'pages', s: GroupSelection, at: string) =>
+    pillsOn(s, at).map((p) => (
+      <motion.span
+        key={p.gen}
+        layoutId={`rail-selection-${railId}-${group}-${p.gen}`}
+        data-rail-selection={group}
+        data-shown={p.on}
+        aria-hidden="true"
+        initial={p.gen === 0 ? false : { opacity: 0 }}
+        animate={{ opacity: p.on ? 1 : 0 }}
+        transition={{ layout: tr.move, opacity: p.on ? tr.fadeIn : tr.fadeOut }}
+        className="pointer-events-none absolute inset-0 -z-10 rounded-control bg-raised"
+      />
+    ));
   const item = (active: boolean) =>
     `press relative isolate flex w-full items-center gap-3 rounded-control px-2.5 text-left ${NARROW_ITEM} ${active ? 'text-ink' : 'text-ink-2 hover:bg-hover hover:text-ink'}`;
   const open = drawer === 'open';
@@ -370,7 +397,7 @@ function Rail({
                       className={`${item(active)} group min-h-[44px] py-[7px]`}
                       title={dot ? t.railNeeds(fullLabelOf(v), card.sentence) : fullLabelOf(v)}
                     >
-                      {active && pill}
+                      {pills('versions', versionPill, v.id)}
                       <VersionIcon code={v.code} size={child ? 20 : 24} muted={v.oldInstall} />
                       {/* Long names wrap to a second line under themselves, never under the icon (FLOW 3.1). */}
                       <span className="min-w-0 flex-1 max-[700px]:sr-only">
@@ -480,7 +507,7 @@ function Rail({
       <div className="flex shrink-0 flex-col gap-0.5 border-t border-line px-2.5 py-2.5">
         {pages.map(({ s, label, Icon }) => (
           <button key={s} type="button" aria-current={section === s ? 'page' : undefined} onClick={() => onSection(s)} title={label} className={`${item(section === s)} min-h-9 py-1.5`}>
-            {section === s && pill}
+            {pills('pages', pagePill, s)}
             <Icon size={16} strokeWidth={1.75} aria-hidden="true" />
             <span className="text-body max-[700px]:sr-only">{label}</span>
           </button>

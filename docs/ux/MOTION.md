@@ -300,7 +300,8 @@ The rail and the page header area do not move. Only the content column changes.
 - Incoming content: from 60 ms, opacity 0 to 1 and y `+4 px` to 0, 220 ms `ease-out`.
   Lists inside do not stagger on section switches (they would on every click and become
   noise).
-- Rail selection indicator: slides to the new item (section 4).
+- Rail selection indicator: slides to the new item within its group; between the versions
+  and the pages it fades out and in instead (section 4).
 - Switching between versions in the rail is the same transition.
 - Reduced: crossfade 120 out, 160 in.
 
@@ -571,12 +572,26 @@ Pressing "Link now" twice is impossible: the button is disabled from the first c
 
 ### Version list selection indicator (left rail)
 
-- The selected item's background pill is one element that slides to the new item:
-  `layoutId="rail-selection"`, 260 ms `ease-in-out`. Text colour of old and new items
-  crossfade 160 ms.
+- The rail has two groups, the versions and the pages under them (Backups, History,
+  Settings), and each has its own background pill (DECISIONS 2026-12-10, the owner's
+  words). Within a group the pill is one element that slides to the new item: a `layoutId`
+  of its own per group (`rail-selection-<rail>-versions-<n>`, `…-pages-<n>`), 260 ms
+  `ease-in-out` (`tr.move`). Text colour of old and new items crossfade 160 ms.
+- **Between the groups nothing travels.** The old group's pill fades out where it is
+  (`tr.fadeOut`, 120 ms `ease-in`) and the new group's fades in on the item chosen
+  (`tr.fadeIn`, 160 ms `ease-out`), both starting together. Each group remembers where its
+  pill sat: coming back to that item fades the same element back in from wherever its fade
+  had reached, so a quick click back and forth never flashes; coming back to another item
+  of that group draws a new element there (a new layout id, so it has nothing to slide
+  from) while the old one finishes fading. The rules are `logic/railSelection.ts`.
 - Keyboard movement through the rail does the same.
-- Reduced: the pill fades out on the old item and in on the new (120 ms each,
-  overlapping).
+- First paint: drawn in place, no animation. Each rail has its own ids, so coming back
+  from another screen never slides the pill in from where an earlier rail had it.
+- Hidden drawer: never holds the selection (a hidden version is not open). A version hidden
+  while open hands the selection to the first one still shown, which is a slide within the
+  versions.
+- Reduced: nothing slides. Within a group too, the pill fades out on the old item and in on
+  the new (120 ms out, 160 ms in, overlapping).
 
 ### The version list: Hide, the Hidden drawer, rows leaving and joining
 

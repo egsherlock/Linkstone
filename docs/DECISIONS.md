@@ -8,6 +8,21 @@ fills in the detail. Everything here stands until the owner overturns it. Entrie
 From 2026-12-09 evening the newest sections are placed first, newest at the top; the
 sections after them run oldest first, as they were written.
 
+## 2026-12-10: backups default to Documents; the rail's highlight stays in its group
+
+1. **The default folder for full backups is "Linkstone backups" in Documents** (the
+   owner's word; his picture said Documents, the first build used the user folder). He
+   asked for a sensible default on macOS and Linux as well. The overseer's detail: on
+   Windows the real Documents folder, wherever it has been moved to; on macOS
+   `~/Documents`; on Linux the XDG documents folder. If Documents cannot be found or is
+   not a plain folder, the user folder is used, as before. A Documents folder that is
+   synced to a cloud is still used; the page's existing warning says so. Known costs,
+   accepted: Windows' Controlled folder access, where a person has turned it on, can
+   refuse writes under Documents, and macOS asks once before the first write there.
+2. **The highlight in the left rail slides only inside its own group** (the owner's
+   words): between versions, and between Backups, History and Settings. Between the two
+   groups it does not travel; it fades out of one and into the other.
+
 ## 2026-12-10: the steps show as a progress bar at the bottom
 
 The owner did not like the line of dots and names at the top of the link flow. Shown four

@@ -135,7 +135,8 @@ pub struct StoredBackupSettings {
     pub how_often: HowOften,
     /// 3, 5 or 10; anything else reads as 5.
     pub keep: u8,
-    /// The folder the person chose; `None`: "Linkstone backups" in their user folder.
+    /// The folder the person chose; `None`: "Linkstone backups" in their Documents folder
+    /// (or their user folder when Documents cannot be used).
     pub folder: Option<linkstone_core::model::EncodedPath>,
     pub background: bool,
 }

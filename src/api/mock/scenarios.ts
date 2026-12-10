@@ -660,8 +660,9 @@ export const scenarios = {
       versions: [retail(retail5()), forever()],
       backups: {
         folder: {
-          path: 'C:\\Users\\Player\\OneDrive\\Linkstone backups',
-          isDefault: false,
+          // The default, in a Documents folder that OneDrive has taken over.
+          path: 'C:\\Users\\Player\\OneDrive\\Documents\\Linkstone backups',
+          isDefault: true,
           willBeMade: false,
           bytesUsed: 412 * MB,
           freeBytes: 96 * 1024 * MB,

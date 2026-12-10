@@ -3,7 +3,7 @@ import type { BackupFolderView, BackupSet } from '../api/types';
 import { t } from '../text/en';
 import { firstMark, folderExists, folderStateLine, outcomeOf, readablePath, relativeWhen, setStateLine, setTitle, warningText } from './backups';
 
-const folder = (over: Partial<BackupFolderView>): BackupFolderView => ({ path: 'C:\\Users\\Player\\Linkstone backups', state: 'ok', isDefault: true, warnings: [], ...over });
+const folder = (over: Partial<BackupFolderView>): BackupFolderView => ({ path: 'C:\\Users\\Player\\Documents\\Linkstone backups', state: 'ok', isDefault: true, warnings: [], ...over });
 
 describe('readablePath', () => {
   it('leaves out the user folder and joins the rest', () => {
@@ -11,6 +11,15 @@ describe('readablePath', () => {
     expect(readablePath('/Users/player/Linkstone backups')).toBe('Linkstone backups');
     expect(readablePath('D:\\Backups\\WoW #2')).toBe('D: › Backups › WoW #2');
     expect(readablePath('\\\\nas\\share\\wow')).toBe('nas › share › wow');
+  });
+
+  it('reads the default in Documents on every system, OneDrive and a moved Documents included', () => {
+    expect(readablePath('C:\\Users\\Player\\Documents\\Linkstone backups')).toBe('Documents › Linkstone backups');
+    expect(readablePath('C:\\Users\\Player\\OneDrive\\Documents\\Linkstone backups')).toBe('OneDrive › Documents › Linkstone backups');
+    expect(readablePath('C:\\Users\\Player\\OneDrive - Contoso\\Documents\\Linkstone backups')).toBe('OneDrive - Contoso › Documents › Linkstone backups');
+    expect(readablePath('/Users/player/Documents/Linkstone backups')).toBe('Documents › Linkstone backups');
+    expect(readablePath('/home/player/Documents/Linkstone backups')).toBe('Documents › Linkstone backups');
+    expect(readablePath('D:\\Documents\\Linkstone backups')).toBe('D: › Documents › Linkstone backups');
   });
 });
 

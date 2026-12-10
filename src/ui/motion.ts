@@ -30,6 +30,9 @@ export const tr = {
   expand: { duration: dur.expand, ease: ease.out },
   collapse: { duration: 0.2, ease: ease.in },
   bar: { duration: dur.bar, ease: ease.out },
+  /** A background appearing or leaving in place, with no travel: the rail's selection between its groups. */
+  fadeIn: { duration: dur.quick, ease: ease.out },
+  fadeOut: { duration: dur.fast, ease: ease.in },
 } as const;
 
 /** Stagger delay for the i-th row: only the first six stagger (MOTION.md 1). */

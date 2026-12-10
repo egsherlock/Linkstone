@@ -106,8 +106,9 @@ It needs only the WebView2 Runtime. It writes: its app data folder (`preferences
 what its run created, any damaged or too large one of those files kept beside itself as
 `<name>.<stamp>.damaged`, and logs; section 6.10), the WebView2 user-data folder, the
 backup folder: the one the person chose and Linkstone remembers, or by default
-"Linkstone backups" in their user folder, made by the first backup that needs it (6.13;
-never under a game folder), a folder picked each time for "Back up everything now", and,
+"Linkstone backups" in their Documents folder (in their user folder when Documents is not
+found or not a plain folder), made by the first backup that needs it (6.13; never under a
+game folder), a folder picked each time for "Back up everything now", and,
 only in the `changes` build and only inside each game version it changes, that version's
 `Linkstone` folder (journal, lock, restore points). No admin rights and no registry writes (the
 sign-in entry for the update notice is designed, not built; 6.8).
@@ -438,8 +439,12 @@ last two names (`short_path`). Both go through one function (`shown_names`), wor
 the whole path before it is shortened, that shows as `*`:
 
 - the user name: the name directly after a `Users` folder (Windows and macOS, any case)
-  or a `home` folder (Linux), so the default backup folder shows as
-  `*\Linkstone backups` and a picked `Desktop` as `*\Desktop`;
+  or a `home` folder (Linux), so a picked `Desktop` shows as `*\Desktop` and the default
+  backup folder in the user folder as `*\Linkstone backups`. The default in Documents shows
+  as `Documents\Linkstone backups` (its last two names), wherever Documents is:
+  `...\Users\<name>\Documents`, `...\Users\<name>\OneDrive\Documents`, or redirected where
+  no `Users` or `home` folder is above it (`D:\Sam\Documents`), so the user name never
+  reaches a detail;
 - the account folder (the Battle.net account number): the name after an `Account` folder
   that directly follows `WTF` (any case), or that starts a path relative to `WTF`;
 - when the path goes on into a realm and a character folder, those two. The account's
@@ -740,8 +745,19 @@ Built, and available in both builds, because it never writes under a game folder
 - **Full backups in the app** (step 2; `src-tauri/src/core/backup.rs`,
   `src-tauri/src/core/backup_page.rs`, `src-tauri/src/backups.rs`): `back_up_now` backs up
   one version or every version on the rail into **the backup folder** with no picker, as one
-  set; the default folder is "Linkstone backups" in the person's user folder, made by the
-  first backup that needs it through the backup's own writer. A folder is refused when it is
+  set; the default folder is "Linkstone backups" in the person's Documents folder, made by
+  the first backup that needs it through the backup's own writer. Documents is what Tauri's
+  path resolver gives at start-up (`document_dir`, from the `dirs` crate already in the
+  tree; no program is run): on Windows the Documents known folder (`FOLDERID_Documents`,
+  so a folder redirected into OneDrive or onto another drive is followed), on macOS
+  `~/Documents`, on Linux `XDG_DOCUMENTS_DIR` from `user-dirs.dirs`. It is passed in as
+  `CoreConfig.documents` beside `user_profile` (tests set both to temp folders) and looked
+  at each time the default is worked out (`backup_page::default_folder_in`): not found,
+  not absolute, or not a plain folder now (nothing there, a file, a link), and the default
+  is "Linkstone backups" in the user folder instead; with neither there is no default
+  (`notChosen`). Backups already made keep the place their record names (`root`,
+  `folder`), so a change of default moves nothing and they stay listed, under
+  "elsewhere" when not in the current folder. A folder is refused when it is
   a game or version folder or inside one, inside the app data folder, a link, or not a
   plain, writable, readable folder; it is warned about (never refused) when cloud-synced,
   removable, on a network, or on a game's drive. Changing it moves nothing. Each backup is

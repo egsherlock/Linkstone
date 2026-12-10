@@ -19,7 +19,7 @@ scheduled: boolean, howOften: HowOften,
  */
 keep: 3 | 5 | 10, 
 /**
- * The folder chosen; absent: the default ("Linkstone backups" in the user folder).
+ * The folder chosen; absent: the default ("Linkstone backups" in Documents).
  */
 folder?: string, 
 /**

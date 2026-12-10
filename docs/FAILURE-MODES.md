@@ -885,10 +885,22 @@ folder, the record and the timing. **As built** for each, tested on fake install
 **BK-01 The backup folder is missing.** A folder the person chose is gone (an unplugged
 drive, renamed, removed). Never made again in its place: the page shows it `missing` and
 `back_up_now` is refused (`destinationNotUsable`, `missing`) until the drive is back or
-another folder is chosen. The default folder ("Linkstone backups" in the user folder) is
-different: it is made, one level, by the first backup that needs it, through the backup's
-own writer, and only when a version is about to be backed up (not when the page is looked
-at, not when every version's game is running). Its parent must be a plain folder.
+another folder is chosen. The default folder ("Linkstone backups" in the person's
+Documents folder, or in the user folder when Documents is not found or is not a plain
+folder: nothing there, a file, a link) is different: it is made, one level, by the first
+backup that needs it, through the backup's own writer, and only when a version is about to
+be backed up (not when the page is looked at, not when every version's game is running).
+Its parent must be a plain folder; Documents is only chosen when it is one. A Documents
+folder that goes away later only moves the default to the user folder; backups already
+made stay listed at their recorded place. When the system refuses to make the default
+folder (controlled folder access guards Documents on Windows, PM-07; a "no" to the macOS
+Files and Folders prompt, `MAC.md`), `back_up_now` is refused as a whole
+(`destinationNotUsable`, detail starting `missing:` with "the backup folder could not be
+made", the user name hidden) and nothing is recorded. When the folder is made but what goes
+in it is refused, that version's line says the backup stopped: refused before its own
+folder exists, nothing is recorded; refused part-way, it is recorded unfinished, never as
+kept. Tested by fault injection with access denied (`src-tauri/tests/backups.rs`); the
+error codes controlled folder access really returns are still UNVERIFIED (PM-07).
 
 **BK-02 The folder is a game or version folder, or inside one.** Refused when chosen and
 again before every backup (`destinationInsideGame`), by identity and by path form against
@@ -899,7 +911,7 @@ inside a game folder whatever the checks said.
 **BK-03 The folder is inside Linkstone's own data folder.** Refused (`destinationNotUsable`,
 `insideAppData`), by the same identity and path-form checks: backups there would be lost
 with the app data and would mix with the record. A folder that merely contains the app data
-folder (the user folder) is allowed.
+folder (the user folder) is allowed. The default folder in Documents is never inside it.
 
 **BK-04 The folder itself is a link** (junction, symbolic link, another reparse point).
 Refused (`destinationNotUsable`, `isLink`), so the backups' real place is the one the page

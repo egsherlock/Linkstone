@@ -53,6 +53,11 @@ pub struct CoreConfig {
     pub sync_roots: Vec<SyncRoot>,
     /// Replaced by `%USERPROFILE%` or `~` in the report.
     pub user_profile: Option<PathBuf>,
+    /// The person's Documents folder as the system names it (Windows: the Documents known
+    /// folder, wherever it was redirected; macOS: `~/Documents`; Linux: the XDG documents
+    /// folder). The default backup folder goes in it; `None`, or not a plain folder when
+    /// looked at, and it goes in the user folder instead.
+    pub documents: Option<PathBuf>,
     pub app_version: String,
     pub webview_version: Option<String>,
     pub run_from_zip: bool,
@@ -82,6 +87,7 @@ pub struct AppCore {
     session: Arc<dyn SessionProbe>,
     sync_roots: Vec<SyncRoot>,
     user_profile: Option<PathBuf>,
+    documents: Option<PathBuf>,
     app_version: String,
     webview_version: Option<String>,
     run_from_zip: bool,
@@ -252,6 +258,7 @@ impl AppCore {
             session: config.session,
             sync_roots: config.sync_roots,
             user_profile: config.user_profile,
+            documents: config.documents,
             app_version: config.app_version,
             webview_version: config.webview_version,
             run_from_zip: config.run_from_zip,

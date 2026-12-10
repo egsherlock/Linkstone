@@ -176,7 +176,7 @@ describe('the backup folder', () => {
     const backend = await start('backupsSeveral');
     const reveal = vi.spyOn(backend, 'revealBackupFolder');
     await openBackups(user);
-    expect(within(folderSection()).getByText('Linkstone backups')).toBeTruthy();
+    expect(within(folderSection()).getByText('Documents › Linkstone backups')).toBeTruthy();
     expect(within(folderSection()).getByText('Full backups here use 2.1 GB · 182.0 GB free')).toBeTruthy();
     await user.click(within(folderSection()).getByRole('button', { name: t.showFolderLabel }));
     expect(reveal).toHaveBeenCalledTimes(1);
@@ -203,7 +203,7 @@ describe('the backup folder', () => {
     const user = userEvent.setup();
     await start('backupsFolderWarnings');
     await openBackups(user);
-    expect(within(folderSection()).getByText('OneDrive › Linkstone backups')).toBeTruthy();
+    expect(within(folderSection()).getByText('OneDrive › Documents › Linkstone backups')).toBeTruthy();
     expect(within(folderSection()).getByText('This folder is kept in OneDrive, so every full backup is uploaded there too.')).toBeTruthy();
     expect(within(folderSection()).getByText(t.folderSameDrive)).toBeTruthy();
   });
@@ -215,7 +215,7 @@ describe('the backup folder', () => {
     await openBackups(user);
     await user.click(screen.getByRole('button', { name: t.changeFolderLabel }));
     await waitFor(() => expect((screen.getByRole('button', { name: t.changeFolderLabel }) as HTMLButtonElement).disabled).toBe(false));
-    expect(within(folderSection()).getByText('Linkstone backups')).toBeTruthy();
+    expect(within(folderSection()).getByText('Documents › Linkstone backups')).toBeTruthy();
     expect(screen.queryByText(t.folderChanged)).toBeNull();
     expect(screen.queryByRole('heading', { name: t.elsewhereHeading })).toBeNull();
   });

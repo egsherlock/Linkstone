@@ -1141,7 +1141,7 @@ pub struct BackupSettings {
     /// How many of the newest are kept besides the first (stored only: nothing is removed).
     #[ts(type = "3 | 5 | 10")]
     pub keep: u8,
-    /// The folder chosen; absent: the default ("Linkstone backups" in the user folder).
+    /// The folder chosen; absent: the default ("Linkstone backups" in Documents).
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub folder: Option<String>,
@@ -1169,7 +1169,7 @@ pub enum BackupFolderState {
     Missing,
     /// It is there but cannot take backups: `refused` says why.
     NotUsable,
-    /// No folder chosen and no user folder to put the default in.
+    /// No folder chosen, and no Documents or user folder to put the default in.
     NotChosen,
 }
 

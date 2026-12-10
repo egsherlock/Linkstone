@@ -148,9 +148,21 @@ To build next (the owner has agreed the shape of 1; the rest are drawn or asked 
    marking itself run if a backup holds the lock; harmless today, must be settled then.
    **For whoever builds removal:** file identities may not be stable on FAT or exFAT;
    removal must fail safe there (keep the backup).
-   Put to the owner and not answered: the default folder (his picture said Documents),
-   and what to call full backups on screen now that restore points are already called
-   backups.
+   **The default folder is now "Linkstone backups" in Documents** (his word, 2026-12-10;
+   `docs/DECISIONS.md` top section): the real Documents folder on Windows, `~/Documents`
+   on macOS, the XDG documents folder on Linux, else the user folder. Not decided: on
+   macOS, a "no" to the system's Documents prompt leaves the default not usable rather
+   than falling back to the user folder. Controlled folder access refusing a write under
+   Documents gives the generic refusal, not the PM-07 wording; its real error codes are
+   unverified. The app crate cannot be type-checked for macOS or Linux on this PC (native
+   build scripts fail first); CI does that.
+   Put to the owner and not answered: what to call full backups on screen now that
+   restore points are already called backups; whether to add "Remove from list" for an
+   old install (gone from the list and from Hidden, nothing on disk touched).
+   **The rail's highlight stays in its group** (his word, 2026-12-10): it slides between
+   versions and between Backups, History and Settings, and fades between the two groups.
+   Checked frame by frame in the dev browser (`.dev/screenshots/94-rail-*.png`), not in
+   the real window.
    **The step indicator is built** (his choice, `docs/DECISIONS.md` top section): the
    dots at the top are gone; the three stages are a progress bar in the footer, above the
    buttons, in the first run and "Link all versions". Checked in the dev browser at

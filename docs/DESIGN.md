@@ -388,8 +388,11 @@ still means the small copies kept for Undo, and none of those words changed.
   mark beside each, never colour alone. A refusal of the whole press: "busy" in the existing
   words; a folder that cannot be used as "Nothing was backed up: the backup folder can't be
   used." with "See the backup folder", which takes focus to the folder row.
-- **Backup folder.** The path as a person reads it ("Linkstone backups", "E: › WoW backups";
-  the user folder's own name is left out, the full path is the tooltip), "Full backups here
+- **Backup folder.** The default is "Linkstone backups" in the person's Documents folder
+  (DECISIONS 2026-12-10; the user folder when Documents cannot be found). The path as a
+  person reads it ("Documents › Linkstone backups"; "OneDrive › Documents › Linkstone
+  backups" where OneDrive keeps Documents; "E: › WoW backups"; the user folder's own name is
+  left out, the full path is the tooltip), "Full backups here
   use 2.1 GB · 182.0 GB free", "Show in folder" (only when the folder is there) and "Change"
   (the system's folder picker; cancelled changes nothing). States, one line each: the default
   not made yet ("It will be made when you first back up."); missing ("This folder isn't

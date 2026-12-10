@@ -131,7 +131,9 @@ not visibly change. Spread the steps:
 ```
 Ratios of the quietest text on the new steps: `ink-3` on hover 4.98, on press 4.62 (pass).
 Selected rail item uses `raised`, not `hover`, so hover on an unselected item is distinct
-from selection.
+from selection. The `raised` background belongs to its group: the versions have one and the
+pages (Backups, History, Settings) have another. It slides within a group and fades
+between the two, never travelling across the rail (MOTION.md 4, DECISIONS 2026-12-10).
 
 Optional, only if class colours look noisy on the navy (section 3): drop the neutrals'
 blue by about a third (`canvas #0e1219`, `surface #141921`, `raised #1a202b`,
