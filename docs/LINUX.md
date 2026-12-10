@@ -296,8 +296,13 @@ they stand at the time of writing.
   process's short name and its path as the first command-line word, with the Wine loader
   as the image; and a Windows program under Wine wrote a file through a relative symbolic
   link to a folder, replaced it the way a save does (write a temporary file, then move it
-  over), and the link was still a link afterwards. Not shown: the real game doing the
-  same, older Wine, Proton.
+  over), and the link was still a link afterwards. The release run of the same day showed
+  the same on Ubuntu 22.04 with Wine 6.0.3 (image `/usr/lib/wine/wine64`), and on both
+  Linkstone's own check saw the process by its short names alone and by its command line
+  alone (`wine_live.rs`), and no longer once Wine was closed. Every download of `v0.1.0`
+  was started on GitHub's Ubuntu 22.04 and 24.04 machines (the AppImage and the installed
+  deb) and showed the "not found" screen. Not shown: the real game doing the same, Proton,
+  a launcher's own Wine build.
 - **What CI cannot prove:** the real game under Wine (its process name, its saving through
   the link, patches); where real launchers put prefixes; real `product.db` contents in a
   prefix; any desktop other than a bare X server; Wayland.

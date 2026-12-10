@@ -7,24 +7,88 @@ what needs the owner's word, what to do next. Detail lives in `docs/`.
 this folder from now on (the project began inside the owner's WoW Toolkit project, which
 keeps the original research in its `docs/account-link-tool.md`).
 
-## In flight (2026-12-10, overnight, the owner asleep)
+## The first release is out (2026-12-10, morning)
 
-The owner's word, in full, is in `docs/DECISIONS.md` (top section): the repo is public
-(done), publish release `v0.1.0` with downloads for Windows, macOS and Linux, "handle this
-all yourself". He gave his word for the push, the tag, the release and the visibility
-change for this piece of work only. Order of work: Linux support in the Rust crates (the
-Wine-aware game-running check first, it is the safety net), wording per system, packaging
-and CI, an independent review, the release workflow run on GitHub with a smoke start of
-every download, then publish and update the README. Linux tests run for real in WSL with
-`wsl -d Ubuntu -- bash <scratchpad>/wsl/cargo.sh test -p <crate>` (build output in WSL's
-`/tmp`; WSL has Rust but no WebKitGTK and no sudo, so the app crate builds on Linux only
-in CI). Until this section is removed, assume the work may be half done: check
-`git status`, `git log origin/main..main` and the GitHub release page before trusting
-anything below.
+**`v0.1.0` is published** at https://github.com/egsherlock/Linkstone/releases/tag/v0.1.0,
+built from `058f2ee` by `.github/workflows/release.yml` (run by hand; publishing the draft
+made the tag). The repo is public. The owner's word for all of it is in
+`docs/DECISIONS.md` (top section); it covered that night's pushes, the visibility change
+and this one release, and nothing after it. The next push, tag or release needs his word
+again.
+
+Downloads: `Linkstone-0.1.0-windows.exe`, `Linkstone-0.1.0-macos.dmg` (universal, ad-hoc
+signed, not notarized), `Linkstone-0.1.0-linux.AppImage`, `Linkstone-0.1.0-linux.deb`,
+`SHA256SUMS.txt`. Every hash was checked after download, and the public links answer
+without signing in.
+
+**What was really run, and where:**
+- Every download was started once on a fresh GitHub machine with no game (Windows Server
+  2025, macOS 26, Ubuntu 22.04 and 24.04; the AppImage and the installed deb both). Each
+  stayed up, showed the "not found" screen in that system's words, and logged
+  "this build can change game files: yes". The overseer looked at every screenshot.
+- Tests at `058f2ee`: Windows and Linux in `test.yml` (the whole workspace, the app
+  included, on both); macOS in the release run (the whole workspace and the app with
+  `changes`). Locally: 655 Rust tests on Windows, 179 of the app with `changes`, 707
+  interface tests, 516 Rust tests in WSL.
+- **The Linux game check against a real Wine process** (GitHub's runners, Wine 10.0 and
+  Wine 6.0.3): a program started by Wine as `Wow.exe` shows that name as its short name
+  and its path as a command-line word, with the Wine loader as the image; Linkstone's own
+  check saw it, by the short names alone and by the command line alone, and stopped
+  seeing it once Wine was closed. A Windows program under Wine wrote and replaced files
+  through a relative symbolic link to a folder, and the link was still a link.
+- Two independent reviews that night: L5 (Linux and Mac safety, 8 findings, all fixed or
+  recorded) and R8 (the release, CI and the front page, 11 findings; the open ones are
+  below).
+
+**Not run, and the release notes and README say so:** the Mac app on a real Mac; anything
+against the game on a Mac or under Wine; the real game seen by the Linux game check (only
+a renamed notepad); Proton, Lutris and Bottles in fact (the places Linkstone looks for
+their Wine folders come from general knowledge); the Windows exe of this release on the
+owner's PC (his own run was on 2026-12-09's build; `target/release/linkstone.exe` on disk
+is still the 05:03 build from `9672a30`, older than the release). `docs/LINUX.md` has a
+tester's checklist, as `docs/MAC.md` has.
+
+**Open, for the owner:**
+- **A licence.** There is no LICENSE file, so the code is "all rights reserved" though
+  public. The downloads bundle open-source libraries without a notices file (review
+  R8-6): a `THIRD-PARTY-NOTICES.txt` should be made (for example with `cargo about`) and
+  attached to the next release.
+- **Apple notarization** needs his Apple developer account (99 USD a year). Until then a
+  Mac user must run one Terminal line; the README and the notes say why.
+- **Windows code signing**: not done; SmartScreen warns, and the README says how to go on.
+- The repo's social preview image (`docs/images/social-preview.jpg`) can only be set by
+  him, in the repo's settings.
+- New wording he has not reviewed: every macOS and Linux string (marked in `en.ts`), the
+  "Remove" label, the deb's long description in `src-tauri/tauri.linux.conf.json`.
+- `test.yml` still runs its macOS job only weekly, on tags and by hand (it was set that
+  way when macOS minutes cost money; the repo is public now, so they are free). Running it
+  on every push would have caught that night's Mac-only test failure a day earlier.
+
+**Open, smaller:** the README's macOS steps could offer System Settings, Privacy &
+Security, "Open Anyway" before the Terminal line (R8-7; not verified on a Mac for an
+ad-hoc signed app); `release.yml` builds Linux on `ubuntu-22.04`, which GitHub removes on
+2027-04-17 (move to 24.04 before then); cloud folders (`~/Dropbox` and the like) are not
+recognised on Linux; an immutable file (`chattr +i`) is refused cleanly but with a vague
+reason (PM-11); WebKitGTK's blank-window fault on some graphics drivers was not seen in
+CI and no workaround is set (where one would go: `src-tauri/src/main.rs`, before the app
+starts).
+
+**How Linux is tested here:** the crates other than the app run for real in WSL (Ubuntu,
+Rust installed, no sudo), with the build output in WSL's own `/tmp`:
+`wsl -d Ubuntu -- bash <script> test -p <crate>` from PowerShell, where the script does
+`cd` into the repo under `/mnt/`, sets `CARGO_TARGET_DIR=/tmp/linkstone-target` and runs
+`~/.cargo/bin/cargo "$@"`. The app crate needs WebKitGTK and builds on Linux only in CI.
+
+**How to release next time:** raise the version in the root `Cargo.toml` and
+`src-tauri/tauri.conf.json`, push with the owner's word, run `release.yml` by hand from
+`main`, read the run (the older-Wine steps in the Linux job only warn), look at every
+`smoke-*` screenshot, write what changed at the top of the draft's notes, publish with
+the owner's word. Publishing creates the tag; the run the tag starts sees the release is
+out and stops without building.
 
 ## Where it stands
 
-Linkstone is built. It has not been released. **The owner has run it for real** (2026-12-09,
+Linkstone is built and released (above). **The owner has run it for real** (2026-12-09,
 about 15:00, his own doing, on the exe built that afternoon). What his recordings and
 message show, and no more: on Retail he opened the review from the "found already linked"
 note and pressed Link now on eight accounts the old script had linked; the run finished
@@ -82,7 +146,7 @@ in `docs/DECISIONS.md` (top section), then asked for a different shape for them,
 pictures in `.dev/screenshots/proposals/` (not in git). He said "all looks awesome" to the
 flow and Settings pictures, and chose the flat class icons.
 
-Pushed to GitHub (`origin/main`) at `2433000` on 2026-12-10 with the owner's word; anything after that is local only until he says push again. GitHub renders the new front page (checked through its API, not by eye: the repo is private and the in-app browser is not signed in). `target/release/linkstone.exe` was rebuilt at 05:03 on 2026-12-10 from
+Pushed to GitHub through the release of 2026-12-10 (top section). `target/release/linkstone.exe` was rebuilt at 05:03 on 2026-12-10 from
 `9672a30` (the app that changes files; it has the Backups page with the Documents default,
 the Hidden drawer, the progress bar, the rail highlight change, Remove from list and logo A). No agent has launched it; the owner has not yet tried it.
 - **The step flow** (interface only): linking is three pages, Main, Accounts and "What to
@@ -189,11 +253,10 @@ To build next (the owner has agreed the shape of 1; the rest are drawn or asked 
    icon's 16 to 48 px sizes draw the mark larger. The exe's own icon is only seen after a
    rebuild and has not been looked at on the taskbar.
    **The GitHub page and the release workflow are written** (`README.md`,
-   `docs/images/`, `.github/workflows/release.yml`): the workflow has never run. For the
-   owner: no LICENSE file; the repo is private, so nobody else can download until it is
-   public; no code signing; the app identifier is still provisional and the README names
-   its data folder; `package.json` says 0.0.0 and is not checked; there is no changelog
-   file. **The banner is on the page** (his yes, 2026-12-10): `docs/images/banner.jpg`,
+   `docs/images/`, `.github/workflows/release.yml`), and the workflow has made the first
+   release (top section). For the owner: no LICENSE file; no code signing; `package.json`
+   says 0.0.0 and is not checked; there is no changelog file (the release notes carry
+   what changed). **The banner is on the page** (his yes, 2026-12-10): `docs/images/banner.jpg`,
    the logo carved into a stone with the tagline "Set it up once. Play it on every
    account."; the stone picture was made for the project from the logo on the owner's fal
    account (about 31 cents), and it is not Blizzard's art. Its sources and the script that
@@ -361,8 +424,8 @@ these; the game is closed whenever Linkstone runs. A is the main, B another acco
 - Link from Home goes through the review screen; Update and Fix stay one press.
 - Deleting old backups from inside Linkstone: not built, on purpose, until asked for.
 - The update notice: hidden, not built.
-- App identifier (`io.github.egsherlock.linkstone` is provisional), code signing on
-  Windows, open source or private.
+- Code signing on Windows; a licence (the repo is public with none). The app identifier
+  `io.github.egsherlock.linkstone` is final.
 - macOS: Apple's developer programme, a Mac owner to test (`docs/MAC.md` has the tester's
   checklist), minimum macOS 12, the privacy-prompt sentences in `src-tauri/Info.plist`.
 
@@ -434,7 +497,8 @@ types pushed ahead of the interface that uses them broke CI.
 2. The rest of the first real run (checklist above: he went straight to Retail and all
    eight accounts, so steps 6 to 9 on one account that was not linked before are still
    worth doing), then the in-game test.
-3. Fix what those find. Then decide: signing, the first release, who tests on a Mac.
+3. Fix what those find. Then decide: a licence, signing, who tests on a Mac and on Linux
+   (`docs/MAC.md` and `docs/LINUX.md` have the checklists).
 4. Smaller things left open on purpose: the scan crate still reports copied game options
    as one "game settings" thing internally (the app translates it); the tester's Mac
    checklist in `docs/MAC.md` has never been walked.

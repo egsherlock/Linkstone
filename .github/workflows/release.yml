@@ -46,6 +46,7 @@ jobs:
     outputs:
       version: ${{ steps.read.outputs.version }}
       tag: ${{ steps.read.outputs.tag }}
+      published: ${{ steps.read.outputs.published }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -57,6 +58,8 @@ jobs:
           EVENT: ${{ github.event_name }}
           REF_TYPE: ${{ github.ref_type }}
           REF_NAME: ${{ github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           cargo_version="$(node -e '
@@ -84,6 +87,15 @@ jobs:
           fi
           echo "version=${cargo_version}" >> "${GITHUB_OUTPUT}"
           echo "tag=${tag}" >> "${GITHUB_OUTPUT}"
+          # Publishing a draft that was made by a run by hand creates the tag, and the tag
+          # starts this workflow again. That second run has nothing to do: the release is
+          # out. It stops here, green, without building anything (seen at v0.1.0).
+          published=false
+          if [ "${EVENT}" = "push" ] && [ "$(gh release view "${tag}" --repo "${REPO}" --json isDraft --jq '.isDraft' 2>/dev/null || true)" = "false" ]; then
+            echo "::notice::Release ${tag} is already published; nothing to build."
+            published=true
+          fi
+          echo "published=${published}" >> "${GITHUB_OUTPUT}"
 
   # ---------------------------------------------------------------------------------------
   # Builds. Job ids match test.yml's, so the Rust cache test.yml saved for that job is read
@@ -93,6 +105,7 @@ jobs:
     # Every gate of test.yml's Windows job, then the exe. A failing gate stops the run
     # before anything is built, so a release never comes from a failing tree.
     needs: version
+    if: needs.version.outputs.published != 'true'
     runs-on: windows-latest
     timeout-minutes: 90
     env:
@@ -163,6 +176,7 @@ jobs:
     # dmg. NOT NOTARIZED: there is no Apple developer account (DECISIONS 2026-12-10, night,
     # item 5), so a downloaded copy opens only after its quarantine mark is removed.
     needs: version
+    if: needs.version.outputs.published != 'true'
     runs-on: macos-latest
     timeout-minutes: 120
     env:
@@ -230,6 +244,7 @@ jobs:
     # image is deprecated and is due to go on 2027-04-17; move to ubuntu-24.04 before then.
     # The Rust gates, the live Wine checks, then the AppImage and the deb, x86_64 only.
     needs: version
+    if: needs.version.outputs.published != 'true'
     runs-on: ubuntu-22.04
     timeout-minutes: 120
     env:
