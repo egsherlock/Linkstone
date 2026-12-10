@@ -23,6 +23,15 @@ Windows 10 and 11 · no installer · no administrator rights
        alt="Linkstone's home screen for Retail: WoW1 is the main, and WoW2 to WoW5 are each marked Linked, with their characters in class colours">
 </p>
 
+**Linkstone is a small app for World of Warcraft players with more than one account.** It
+links every account's addon settings to your main's, copies over your keybinds, macros and
+UI layout, and backs up everything it touches first, so you never set the same thing up
+twice.
+
+<sub>For the technically minded: it replaces each account's `SavedVariables` folder (inside
+`WTF`) with a link to your main's, a junction on Windows and a symbolic link (symlink) on
+macOS and Linux, keeps a backup of what was there, and can undo it.</sub>
+
 If you have more than one WoW licence on one Battle.net account (WoW1, WoW2 and so on),
 each one keeps its own addon settings, keybinds, macros and HUD layout. Change an addon
 setting on one and you have to do it again on every other. Linkstone links your other
