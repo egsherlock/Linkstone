@@ -15,7 +15,9 @@
     "tauri": "tauri",
     "app:dev": "tauri dev",
     "app:build": "tauri build --no-bundle --features changes",
-    "app:build:look-only": "npm run build && cargo build --release -p linkstone-app --features tauri/custom-protocol --target-dir target/look-only"
+    "app:build:mac": "tauri build --target universal-apple-darwin --bundles app,dmg --features changes",
+    "app:build:linux": "tauri build --bundles appimage,deb --features changes",
+    "app:build:look-only":"npm run build && cargo build --release -p linkstone-app --features tauri/custom-protocol --target-dir target/look-only"
   },
   "dependencies": {
     "@fontsource-variable/cinzel": "5.3.1",

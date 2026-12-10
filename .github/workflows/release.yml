@@ -1,11 +1,23 @@
-# Windows release (ARCHITECTURE 8.2). Runs on a pushed tag vX.Y.Z, or by hand from a branch.
-# It runs every Windows gate, builds the exe people use exactly as `npm run app:build` does
-# (the `changes` feature on), names it Linkstone-X.Y.Z.exe with its SHA-256, and makes a
-# DRAFT release. The owner reads the draft and publishes it by hand; nothing here publishes.
+# One release, three systems (DECISIONS 2026-12-10, night; ARCHITECTURE 8.2). Runs on a
+# pushed tag vX.Y.Z, or by hand from a branch.
+#
+#   version            the tag and the version in the code agree
+#   windows, macos,    each runs its system's test gates, then builds the app that changes
+#   linux              files (the `changes` feature, as `npm run app:build` does on Windows)
+#                      and uploads its downloads as an artifact
+#   smoke-*            a fresh machine with no build tools and no game fetches that artifact,
+#                      starts the app, checks it is still running after 20 seconds, takes a
+#                      screenshot (artifact smoke-<system>) and closes it. With no game the
+#                      app can only show its "not found" screen; nothing can be changed.
+#   release            only when every build and every smoke start passed: SHA256SUMS.txt
+#                      over the four downloads and a DRAFT release. The owner reads the draft
+#                      and publishes it by hand; nothing here publishes.
+#
 # Run by hand, the draft names the tag vX.Y.Z on the commit it was built from, and GitHub
 # creates that tag only when the draft is published.
-# Actions are pinned by commit as in test.yml; the release itself is made with the gh CLI
-# that GitHub's runners already have, so no other action is trusted with a write token.
+# Actions are pinned by commit as in test.yml; artifacts are fetched and the release is made
+# with the gh CLI that GitHub's runners already have, so no other action is trusted with a
+# token. No secret beyond GITHUB_TOKEN.
 name: release
 
 on:
@@ -25,7 +37,7 @@ env:
 
 jobs:
   version:
-    # Fails in seconds, before any Windows minute is spent, if the tag and the version
+    # Fails in seconds, before any build minute is spent, if the tag and the version
     # in the code disagree. The version lives in the root Cargo.toml ([workspace.package],
     # inherited by every crate) and in src-tauri/tauri.conf.json (what the app reports).
     # package.json's version is not used: it is a private package and stays 0.0.0.
@@ -73,12 +85,16 @@ jobs:
           echo "version=${cargo_version}" >> "${GITHUB_OUTPUT}"
           echo "tag=${tag}" >> "${GITHUB_OUTPUT}"
 
-  build:
+  # ---------------------------------------------------------------------------------------
+  # Builds. Job ids match test.yml's, so the Rust cache test.yml saved for that job is read
+  # (never written from a release run), except on Linux, where the image differs.
+
+  windows:
     # Every gate of test.yml's Windows job, then the exe. A failing gate stops the run
     # before anything is built, so a release never comes from a failing tree.
     needs: version
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
     env:
       VERSION: ${{ needs.version.outputs.version }}
     steps:
@@ -90,7 +106,6 @@ jobs:
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          # Read the cache test.yml saved; never write one from a release run.
           save-if: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -121,39 +136,407 @@ jobs:
         run: npm run app:build
 
       # ---- Code signing goes here, when there is a certificate (ARCHITECTURE 3.5). ----
-      # Sign target/release/linkstone.exe before it is renamed and hashed, so the published
-      # hash is the signed file's. Not done yet: there is no certificate. Any signing secret
-      # is added to this job only, never to the release job.
+      # Sign target/release/linkstone.exe before it is copied below, so the uploaded file,
+      # and the hash the release job writes, are the signed file's. Not done yet: there is
+      # no certificate. Any signing secret is added to this job only, never to the release
+      # job.
 
-      - name: Name the exe and write its SHA-256
+      - name: Name the exe
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $name = "Linkstone-$($env:VERSION).exe"
+          $name = "Linkstone-$($env:VERSION)-windows.exe"
           New-Item -ItemType Directory -Force -Path 'out' | Out-Null
           Copy-Item -LiteralPath 'target/release/linkstone.exe' -Destination "out/$name"
-          $hash = (Get-FileHash -LiteralPath "out/$name" -Algorithm SHA256).Hash.ToLowerInvariant()
-          # The usual sha256sum format: hash, two spaces, file name.
-          Set-Content -LiteralPath "out/$name.sha256" -Value "$hash  $name" -Encoding ascii
-          Write-Output "$name SHA-256 $hash"
+          Get-Item -LiteralPath "out/$name" | Format-List Name, Length
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: linkstone-release
-          path: |
-            out/Linkstone-*.exe
-            out/Linkstone-*.exe.sha256
+          name: linkstone-windows
+          path: out/Linkstone-*-windows.exe
           if-no-files-found: error
           retention-days: 7
 
+  macos:
+    # The Rust gates on macOS (the web gates are the same on every system and run in the
+    # Windows job), then one universal app (Apple silicon and Intel) with the changes
+    # feature, ad-hoc signed (signingIdentity "-" in src-tauri/tauri.macos.conf.json) in a
+    # dmg. NOT NOTARIZED: there is no Apple developer account (DECISIONS 2026-12-10, night,
+    # item 5), so a downloaded copy opens only after its quarantine mark is removed.
+    needs: version
+    runs-on: macos-latest
+    timeout-minutes: 120
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          components: clippy
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Rust tests (fake installs in temp folders only; real symlinks on APFS)
+        run: cargo test --workspace --no-fail-fast
+      - name: The app that can change files, end to end on fake installs
+        run: |
+          cargo clippy -p linkstone-app --features changes --all-targets -- -D warnings
+          cargo test --no-fail-fast -p linkstone-app --features changes
+
+      # ---- Notarization goes here, when there is an Apple developer account. ----
+      # Tauri signs and notarizes during the build when these are set (MAC.md section 5;
+      # v2.tauri.app/distribute/sign/macos): APPLE_CERTIFICATE, APPLE_CERTIFICATE_PASSWORD,
+      # APPLE_SIGNING_IDENTITY, and APPLE_ID, APPLE_PASSWORD, APPLE_TEAM_ID (or the App
+      # Store Connect API key). Add them as an env: block on the build step below only,
+      # never to the release job, and change signingIdentity in tauri.macos.conf.json.
+      - name: Build the universal app and dmg (npm run app:build:mac, with the changes feature)
+        run: npm run app:build:mac
+      - name: Check the signature and the architectures, and name the dmg
+        shell: bash
+        run: |
+          set -euo pipefail
+          bundle="target/universal-apple-darwin/release/bundle"
+          app="${bundle}/macos/Linkstone.app"
+          exe="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "${app}/Contents/Info.plist")"
+          codesign --verify --deep --strict --verbose=2 "${app}"
+          codesign -dv "${app}" 2>&1 | grep -E 'Identifier|Signature|flags|Format' || true
+          echo "lipo -archs ${exe}: $(lipo -archs "${app}/Contents/MacOS/${exe}")"
+          lipo -archs "${app}/Contents/MacOS/${exe}" | grep -qw arm64 || { echo "::error::no arm64 slice"; exit 1; }
+          lipo -archs "${app}/Contents/MacOS/${exe}" | grep -qw x86_64 || { echo "::error::no x86_64 slice"; exit 1; }
+          shopt -s nullglob
+          dmgs=("${bundle}"/dmg/*.dmg)
+          [ "${#dmgs[@]}" -eq 1 ] || { echo "::error::expected one dmg, found ${#dmgs[@]}"; exit 1; }
+          mkdir -p out
+          cp "${dmgs[0]}" "out/Linkstone-${VERSION}-macos.dmg"
+          ls -l out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linkstone-macos
+          path: out/Linkstone-*-macos.dmg
+          if-no-files-found: error
+          retention-days: 7
+
+  linux:
+    # Built on the oldest Ubuntu GitHub still offers (22.04, glibc 2.35; Tauri builds Linux
+    # apps on the oldest system they should run on: v2.tauri.app/distribute/appimage). The
+    # image is deprecated and is due to go on 2027-04-17; move to ubuntu-24.04 before then.
+    # The Rust gates, the live Wine checks, then the AppImage and the deb, x86_64 only.
+    needs: version
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # test.yml's Linux cache is built on a newer Ubuntu; its build scripts would not
+          # run here. A key of its own, and never saved from a release run: a cold build.
+          prefix-key: v0-rust-ubuntu-22.04
+          save-if: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+      - name: Tauri's Linux build prerequisites, Wine and a virtual screen
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev \
+            libayatana-appindicator3-dev librsvg2-dev \
+            wine wine64 xvfb xauth
+      - run: npm ci
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Rust tests (fake installs in temp folders only; real symlinks)
+        run: cargo test --workspace --no-fail-fast
+      - name: The app that can change files, end to end on fake installs
+        run: |
+          cargo clippy -p linkstone-app --features changes --all-targets -- -D warnings
+          cargo test --no-fail-fast -p linkstone-app --features changes
+      # The same two live checks test.yml runs on every push, here against this older
+      # Ubuntu's older Wine, as extra evidence. test.yml is the gate; a failure here is
+      # shown as a warning and must be read before the draft is published, but it does not
+      # stop the build (review R8-1: the script has only ever run on a newer Wine).
+      - name: The game-running check sees a real Wine process (older Wine; evidence only)
+        continue-on-error: true
+        run: bash scripts/ci-wine-check.sh process
+      - name: A Windows program under Wine writes through a symlink (older Wine; evidence only)
+        continue-on-error: true
+        run: bash scripts/ci-wine-check.sh link
+
+      - name: Build the AppImage and the deb (npm run app:build:linux, with the changes feature)
+        run: npm run app:build:linux
+      - name: Look at the packages and name them
+        shell: bash
+        run: |
+          set -euo pipefail
+          bundle="target/release/bundle"
+          shopt -s nullglob
+          appimages=("${bundle}"/appimage/*.AppImage)
+          debs=("${bundle}"/deb/*.deb)
+          [ "${#appimages[@]}" -eq 1 ] || { echo "::error::expected one AppImage, found ${#appimages[@]}"; exit 1; }
+          [ "${#debs[@]}" -eq 1 ] || { echo "::error::expected one deb, found ${#debs[@]}"; exit 1; }
+          echo "--- deb control"
+          dpkg-deb -f "${debs[0]}"
+          echo "--- deb contents"
+          dpkg-deb -c "${debs[0]}"
+          echo "--- .desktop entry"
+          dpkg-deb --fsys-tarfile "${debs[0]}" | tar -xO --wildcards '*.desktop' || echo "::warning::no .desktop file found in the deb"
+          echo "--- glibc symbols the app needs (highest)"
+          objdump -T target/release/linkstone | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -n 3 || true
+          mkdir -p out
+          cp "${appimages[0]}" "out/Linkstone-${VERSION}-linux.AppImage"
+          cp "${debs[0]}" "out/Linkstone-${VERSION}-linux.deb"
+          ls -l out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linkstone-linux
+          path: |
+            out/Linkstone-*-linux.AppImage
+            out/Linkstone-*-linux.deb
+          if-no-files-found: error
+          retention-days: 7
+
+  # ---------------------------------------------------------------------------------------
+  # Smoke starts: a fresh machine, the downloaded file only, no checkout and no build tools.
+  # Each fails if the app has exited 20 seconds after it was started. The screenshot is
+  # uploaded even when the start fails, so a person can look at the real window.
+
+  smoke-windows:
+    needs: [version, windows]
+    runs-on: windows-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read # fetch this run's artifact with gh
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      RUN_ID: ${{ github.run_id }}
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - name: Fetch the exe
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          gh run download $env:RUN_ID --repo $env:REPO --name linkstone-windows --dir dl
+          if ($LASTEXITCODE -ne 0) { throw "gh run download failed" }
+          Get-ChildItem -Recurse dl
+      - name: Start it, check it is still running after 20 seconds, take a screenshot, close it
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path 'smoke' | Out-Null
+          $exe = (Resolve-Path -LiteralPath "dl/Linkstone-$($env:VERSION)-windows.exe").Path
+          $p = Start-Process -FilePath $exe -PassThru
+          Start-Sleep -Seconds 20
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $bmp = New-Object System.Drawing.Bitmap $bounds.Width, $bounds.Height
+          $g = [System.Drawing.Graphics]::FromImage($bmp)
+          $g.CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
+          $bmp.Save((Join-Path (Get-Location) 'smoke/windows.png'), [System.Drawing.Imaging.ImageFormat]::Png)
+          $g.Dispose(); $bmp.Dispose()
+          $p.Refresh()
+          if ($p.HasExited) { throw "Linkstone exited within 20 seconds (exit code $($p.ExitCode))" }
+          Write-Output "Running: pid $($p.Id), window title '$($p.MainWindowTitle)'"
+          [void]$p.CloseMainWindow()
+          if (-not $p.WaitForExit(15000)) { Stop-Process -Id $p.Id -Force; Write-Output "Closed by force" }
+          $logs = Join-Path $env:LOCALAPPDATA 'io.github.egsherlock.linkstone/logs'
+          if (Test-Path -LiteralPath $logs) { Copy-Item -Recurse -LiteralPath $logs -Destination 'smoke/logs' }
+          # The app's own startup line says whether this build can change game files
+          # (review R8-9). Shown here so it is read before the draft is published.
+          $said = Get-ChildItem -Recurse -File -Path 'smoke' | Select-String -SimpleMatch 'this build can change game files' | Select-Object -First 3
+          if ($said) { $said | ForEach-Object { Write-Output "Log: $($_.Line)" } } else { Write-Output "::warning::The app's log line about changing game files was not found (smoke-windows)" }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: smoke-windows
+          path: smoke/
+          if-no-files-found: warn
+          retention-days: 7
+
+  smoke-macos:
+    needs: [version, macos]
+    runs-on: macos-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read # fetch this run's artifact with gh
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      RUN_ID: ${{ github.run_id }}
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - name: Fetch the dmg
+        run: |
+          set -euo pipefail
+          gh run download "${RUN_ID}" --repo "${REPO}" --name linkstone-macos --dir dl
+          ls -lR dl
+      - name: Copy the app out of the dmg, start it, check it after 20 seconds, take a screenshot, close it
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p smoke
+          mnt="${RUNNER_TEMP}/linkstone-dmg"
+          apps="${RUNNER_TEMP}/linkstone-apps"
+          mkdir -p "${mnt}" "${apps}"
+          hdiutil attach -nobrowse -readonly -mountpoint "${mnt}" "dl/Linkstone-${VERSION}-macos.dmg"
+          ls -la "${mnt}"
+          ditto "${mnt}/Linkstone.app" "${apps}/Linkstone.app"
+          hdiutil detach "${mnt}"
+          app="${apps}/Linkstone.app"
+          codesign --verify --deep --strict --verbose=2 "${app}"
+          exe="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "${app}/Contents/Info.plist")"
+          echo "lipo -archs: $(lipo -archs "${app}/Contents/MacOS/${exe}")"
+          "${app}/Contents/MacOS/${exe}" > smoke/stdout.log 2>&1 &
+          pid=$!
+          sleep 20
+          screencapture -x smoke/macos.png || echo "::warning::screencapture failed"
+          if ! kill -0 "${pid}" 2>/dev/null; then
+            wait "${pid}" || code=$?
+            echo "::error::Linkstone exited within 20 seconds (exit code ${code:-0})"
+            cat smoke/stdout.log || true
+            exit 1
+          fi
+          echo "Running: pid ${pid}"
+          kill -TERM "${pid}" || true
+          for _ in $(seq 1 15); do kill -0 "${pid}" 2>/dev/null || break; sleep 1; done
+          kill -0 "${pid}" 2>/dev/null && { kill -KILL "${pid}" || true; echo "Closed by force"; }
+          logs="${HOME}/Library/Logs/io.github.egsherlock.linkstone"
+          if [ -d "${logs}" ]; then cp -R "${logs}" smoke/logs; fi
+          # The app's own startup line says whether this build can change game files
+          # (review R8-9). Shown here so it is read before the draft is published.
+          grep -rhs 'this build can change game files' smoke/ | head -n 3 | sed 's/^/Log: /' | grep .             || echo "::warning::The app's log line about changing game files was not found"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: smoke-macos
+          path: smoke/
+          if-no-files-found: warn
+          retention-days: 7
+
+  smoke-linux:
+    # The oldest image (what it was built on) and the newest. The AppImage first, on a
+    # machine without WebKitGTK installed, then the deb installed with apt.
+    needs: [version, linux]
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [ubuntu-22.04, ubuntu-24.04]
+    runs-on: ${{ matrix.image }}
+    timeout-minutes: 15
+    permissions:
+      actions: read # fetch this run's artifact with gh
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      RUN_ID: ${{ github.run_id }}
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - name: Fetch the AppImage and the deb
+        run: |
+          set -euo pipefail
+          gh run download "${RUN_ID}" --repo "${REPO}" --name linkstone-linux --dir dl
+          ls -lR dl
+      - name: A virtual screen, a screenshot tool and the FUSE 2 library AppImages need
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xvfb imagemagick x11-utils dbus
+          # An AppImage leaves the graphics libraries to the system it runs on, as every
+          # AppImage does; a desktop has them, GitHub's server image does not (the first
+          # rehearsal stopped on libEGL.so.1). Mesa's, with its software renderer.
+          sudo apt-get install -y --no-install-recommends libegl1 libgl1 libgles2 libgbm1 libgl1-mesa-dri
+          # FUSE 2 is libfuse2t64 from Ubuntu 24.04, libfuse2 before.
+          sudo apt-get install -y --no-install-recommends libfuse2t64 || sudo apt-get install -y --no-install-recommends libfuse2
+      - name: Start the AppImage, then the installed deb
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p smoke
+          Xvfb :99 -screen 0 1280x800x24 > smoke/xvfb.log 2>&1 &
+          export DISPLAY=:99
+          sleep 2
+
+          # $1 label, $2 the program, then its arguments. Starts it in its own D-Bus
+          # session, waits 20 seconds, takes a screenshot, fails if it has exited, closes it.
+          smoke() {
+            local label="$1"; shift
+            dbus-run-session -- "$@" > "smoke/${label}.log" 2>&1 &
+            local pid=$!
+            sleep 20
+            import -window root "smoke/${label}.png" || echo "::warning::screenshot failed (${label})"
+            echo "--- Windows on the screen (${label}):"
+            xwininfo -root -tree | grep -i linkstone || echo "  no window named Linkstone"
+            if ! kill -0 "${pid}" 2>/dev/null; then
+              echo "::error::${label}: Linkstone exited within 20 seconds"
+              cat "smoke/${label}.log" || true
+              return 1
+            fi
+            echo "${label}: running"
+            pkill -TERM -x linkstone || true
+            for _ in $(seq 1 15); do kill -0 "${pid}" 2>/dev/null || break; sleep 1; done
+            if kill -0 "${pid}" 2>/dev/null; then pkill -KILL -x linkstone || true; kill -KILL "${pid}" || true; echo "closed by force"; fi
+            wait "${pid}" 2>/dev/null || true
+          }
+
+          appimage="dl/Linkstone-${VERSION}-linux.AppImage"
+          # The executable bit is lost in an artifact, as it is in a browser download.
+          chmod +x "${appimage}"
+          if ! smoke appimage "./${appimage}"; then
+            echo "--- Libraries the AppImage's program cannot find:"
+            ( cd "${RUNNER_TEMP}" && "${GITHUB_WORKSPACE}/${appimage}" --appimage-extract > /dev/null ) || true
+            ldd "${RUNNER_TEMP}/squashfs-root/usr/bin/linkstone" | grep 'not found' || echo "  none"
+            exit 1
+          fi
+
+          deb="dl/Linkstone-${VERSION}-linux.deb"
+          sudo apt-get install -y "./${deb}"
+          pkg="$(dpkg-deb -f "${deb}" Package)"
+          bin="$(dpkg -L "${pkg}" | grep '^/usr/bin/' | head -n 1)"
+          echo "Installed ${pkg}; program ${bin}"
+          if ! smoke deb "${bin}"; then
+            echo "--- Libraries the installed program cannot find:"
+            ldd "${bin}" | grep 'not found' || echo "  none"
+            exit 1
+          fi
+          logs="${HOME}/.local/share/io.github.egsherlock.linkstone/logs"
+          if [ -d "${logs}" ]; then cp -R "${logs}" smoke/logs; fi
+          # The app's own startup line says whether this build can change game files
+          # (review R8-9). Shown here so it is read before the draft is published.
+          grep -rhs 'this build can change game files' smoke/ | head -n 3 | sed 's/^/Log: /' | grep .             || echo "::warning::The app's log line about changing game files was not found"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: smoke-linux-${{ matrix.image }}
+          path: smoke/
+          if-no-files-found: warn
+          retention-days: 7
+
+  # ---------------------------------------------------------------------------------------
+
   release:
-    # The only job with a write token. It runs no project code: it fetches the two files
-    # the build job made and hands them to gh. --draft: the owner publishes by hand.
-    needs: [version, build]
+    # The only job with a write token. It runs no project code: it fetches the four
+    # downloads the build jobs made, hashes them and hands them to gh. --draft: the owner
+    # publishes by hand.
+    needs: [version, windows, macos, linux, smoke-windows, smoke-macos, smoke-linux]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: write # create the draft release
-      actions: read # fetch this run's artifact with gh
+      actions: read # fetch this run's artifacts with gh
     env:
       GH_TOKEN: ${{ github.token }}
       REPO: ${{ github.repository }}
@@ -162,12 +545,29 @@ jobs:
       VERSION: ${{ needs.version.outputs.version }}
       TAG: ${{ needs.version.outputs.tag }}
     steps:
-      - name: Fetch the exe and its hash
+      - name: Fetch the four downloads and write SHA256SUMS.txt
         shell: bash
         run: |
           set -euo pipefail
-          gh run download "${RUN_ID}" --repo "${REPO}" --name "linkstone-release" --dir "out"
-          ls -l "out"
+          gh run download "${RUN_ID}" --repo "${REPO}" --name linkstone-windows --dir dl/windows
+          gh run download "${RUN_ID}" --repo "${REPO}" --name linkstone-macos --dir dl/macos
+          gh run download "${RUN_ID}" --repo "${REPO}" --name linkstone-linux --dir dl/linux
+          mkdir out
+          for f in "windows/Linkstone-${VERSION}-windows.exe" \
+                   "macos/Linkstone-${VERSION}-macos.dmg" \
+                   "linux/Linkstone-${VERSION}-linux.AppImage" \
+                   "linux/Linkstone-${VERSION}-linux.deb"; do
+            [ -f "dl/${f}" ] || { echo "::error::missing ${f}"; ls -lR dl; exit 1; }
+            mv "dl/${f}" out/
+          done
+          # The usual sha256sum format: hash, two spaces, file name.
+          ( cd out && sha256sum \
+              "Linkstone-${VERSION}-windows.exe" \
+              "Linkstone-${VERSION}-macos.dmg" \
+              "Linkstone-${VERSION}-linux.AppImage" \
+              "Linkstone-${VERSION}-linux.deb" > SHA256SUMS.txt )
+          ls -l out
+          cat out/SHA256SUMS.txt
       - name: Refuse if a release for this version already exists
         shell: bash
         run: |
@@ -177,38 +577,109 @@ jobs:
             echo "::error::A release named ${TAG} already exists (perhaps a draft). Delete it or raise the version."
             exit 1
           fi
-      - name: Create the draft release
+      - name: Write the release notes
         shell: bash
         run: |
           set -euo pipefail
-          exe="Linkstone-${VERSION}.exe"
-          hash="$(cut -d ' ' -f 1 "out/${exe}.sha256")"
+          win="Linkstone-${VERSION}-windows.exe"
+          mac="Linkstone-${VERSION}-macos.dmg"
+          appimage="Linkstone-${VERSION}-linux.AppImage"
+          deb="Linkstone-${VERSION}-linux.deb"
+          fence='```'
           {
             echo "<!-- Draft made by the release workflow from ${SHA}. Write what changed for players above the download notes, then publish. -->"
             echo
             echo "## Download"
             echo
-            echo "Download **${exe}** below, put it anywhere and double-click it. There is no installer."
+            echo "| System | File | How to start it |"
+            echo "|---|---|---|"
+            echo "| Windows 10 or 11 | **${win}** | Put it anywhere and double-click it. There is no installer. |"
+            echo "| macOS 12 or later, Apple silicon or Intel (preview) | **${mac}** | Open it, drag Linkstone to Applications, then run the one Terminal line below. |"
+            echo "| Linux, 64-bit PC (preview) | **${appimage}** | Make it runnable, then run it (see below). |"
+            echo "| Debian, Ubuntu and similar, 64-bit PC (preview) | **${deb}** | Install it with apt, then start Linkstone from your app menu. |"
+            echo
+            echo "## Windows"
+            echo
+            echo "An earlier build was used by its author on his own World of Warcraft install; the newest screens have not yet been tried on a real install. Press **Back up now** before you link anything."
             echo
             echo "Linkstone is not code-signed yet, so Windows may say \"Windows protected your PC\". Click **More info**, then **Run anyway**."
             echo
-            echo "SHA-256 of ${exe}:"
+            echo "## macOS (preview)"
             echo
-            echo "\`\`\`"
-            echo "${hash}"
-            echo "\`\`\`"
+            echo "This is a preview. It has never been opened on a real Mac and has never been run against a real World of Warcraft install: it has only been built and started on GitHub's test machines, which have no game."
             echo
-            echo "To check your download, paste this into PowerShell and compare the result with the code above:"
+            echo "It is not notarized by Apple (that needs a paid Apple developer account), so macOS will not open it at first. After dragging Linkstone to Applications, open Terminal and run this line once, then open Linkstone as usual:"
             echo
-            echo "\`\`\`powershell"
-            echo "Get-FileHash \"\$HOME\\Downloads\\${exe}\""
-            echo "\`\`\`"
-          } > "notes.md"
+            echo "${fence}"
+            echo 'xattr -dr com.apple.quarantine "/Applications/Linkstone.app"'
+            echo "${fence}"
+            echo
+            echo "You will need to do this again after each update."
+            echo
+            echo "## Linux (preview)"
+            echo
+            echo "This is a preview. It has never been run against a real World of Warcraft install: it has only been built and started on GitHub's test machines, which have no game. On Linux the game runs through Wine (Lutris, Bottles, Steam Proton or a plain Wine prefix); Linkstone runs on its own and works on the game's files inside the Wine prefix."
+            echo
+            echo "AppImage: in a terminal, in the folder you downloaded it to:"
+            echo
+            echo "${fence}"
+            echo "chmod +x ${appimage}"
+            echo "./${appimage}"
+            echo "${fence}"
+            echo
+            echo "If it does not start, install your distribution's FUSE 2 package (on Ubuntu 24.04 and later \`libfuse2t64\`, before that \`libfuse2\`)."
+            echo
+            echo "deb: needs WebKitGTK 4.1, which apt installs with it (Ubuntu 22.04, Debian 12 or newer):"
+            echo
+            echo "${fence}"
+            echo "sudo apt install ./${deb}"
+            echo "${fence}"
+            echo
+            echo "## Checksums"
+            echo
+            echo "SHA256SUMS.txt:"
+            echo
+            echo "${fence}"
+            cat out/SHA256SUMS.txt
+            echo "${fence}"
+            echo
+            echo "To check a download, compare the code one of these prints with the line for that file above."
+            echo
+            echo "Windows (PowerShell; it prints the code in capital letters, which is the same code):"
+            echo
+            echo "${fence}powershell"
+            echo "Get-FileHash \"\$HOME\\Downloads\\${win}\""
+            echo "${fence}"
+            echo
+            echo "macOS (Terminal):"
+            echo
+            echo "${fence}"
+            echo "shasum -a 256 ~/Downloads/${mac}"
+            echo "${fence}"
+            echo
+            echo "Linux (with SHA256SUMS.txt downloaded to the same folder; it checks every file you have and says OK for each):"
+            echo
+            echo "${fence}"
+            echo "sha256sum --check --ignore-missing SHA256SUMS.txt"
+            echo "${fence}"
+            echo
+            echo "---"
+            echo
+            echo "Linkstone is not made by, endorsed by or connected with Blizzard Entertainment. World of Warcraft and Battle.net are trademarks of Blizzard Entertainment, Inc."
+          } > notes.md
+          cat notes.md
+      - name: Create the draft release
+        shell: bash
+        run: |
+          set -euo pipefail
           gh release create "${TAG}" \
             --repo "${REPO}" \
             --draft \
             --target "${SHA}" \
             --title "Linkstone ${VERSION}" \
             --notes-file "notes.md" \
-            "out/${exe}" \
-            "out/${exe}.sha256"
+            "out/Linkstone-${VERSION}-windows.exe" \
+            "out/Linkstone-${VERSION}-macos.dmg" \
+            "out/Linkstone-${VERSION}-linux.AppImage" \
+            "out/Linkstone-${VERSION}-linux.deb" \
+            "out/SHA256SUMS.txt"

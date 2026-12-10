@@ -64,20 +64,54 @@ jobs:
           retention-days: 7
 
   linux:
-    # The Unix platform code (symlinks, statfs) in the core, the test kit, detection and
-    # the engine and the backup.
+    # Linux is a target (DECISIONS 2026-12-10, night): the Unix platform code (symlinks,
+    # statfs) and the whole app, look-only and with changes, then the game-running check
+    # against a real Wine process and writes through a symlink under Wine, then the web
+    # gates on a case-sensitive file system. Runs on the newest Ubuntu image (its Wine is
+    # newer than 22.04's); release.yml builds on ubuntu-22.04 and runs the Wine check there too.
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+      - name: Tauri's Linux build prerequisites, Wine and a virtual screen
+        # The first list is Tauri 2's own (v2.tauri.app/start/prerequisites); wine64 and
+        # xvfb are for the Wine check below.
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev \
+            libayatana-appindicator3-dev librsvg2-dev \
+            wine wine64 xvfb xauth
       - run: cargo fmt --all --check
-      # The app crate needs WebKitGTK on Linux, which is not a target: it is left out here.
-      - run: cargo clippy --workspace --exclude linkstone-app --all-targets -- -D warnings
-      - run: cargo test --no-fail-fast -p linkstone-core -p linkstone-testkit -p linkstone-scan -p linkstone-engine -p linkstone-backup
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Rust tests (fake installs in temp folders only; real symlinks)
+        run: cargo test --workspace --no-fail-fast
+      - name: The app that can change files, end to end on fake installs
+        if: ${{ !cancelled() }}
+        run: |
+          cargo clippy -p linkstone-app --features changes --all-targets -- -D warnings
+          cargo test --no-fail-fast -p linkstone-app --features changes
+      - name: TypeScript bindings are up to date
+        run: git diff --exit-code src/bindings
+      - name: The game-running check sees a real Wine process
+        if: ${{ !cancelled() }}
+        run: bash scripts/ci-wine-check.sh process
+      - name: A Windows program under Wine writes through a symlink
+        if: ${{ !cancelled() }}
+        run: bash scripts/ci-wine-check.sh link
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run lint
+      - run: npm run test
+      - run: npm run build
 
   deny:
     runs-on: ubuntu-latest
