@@ -67,9 +67,9 @@ in `docs/DECISIONS.md` (top section), then asked for a different shape for them,
 pictures in `.dev/screenshots/proposals/` (not in git). He said "all looks awesome" to the
 flow and Settings pictures, and chose the flat class icons.
 
-Committed locally, not pushed. `target/release/linkstone.exe` was rebuilt at 00:27 on 2026-12-10 from
-`642f6ab` (the app that changes files; it has the Backups page, the Hidden drawer, the
-review fixes and the progress bar at the bottom of the link flow). No agent has launched it; the owner has not yet tried it.
+Committed locally, not pushed. `target/release/linkstone.exe` was rebuilt at 03:29 on 2026-12-10 from
+`b42b7ad` (the app that changes files; it has the Backups page with the Documents default,
+the Hidden drawer, the review fixes, the progress bar and the rail highlight change). No agent has launched it; the owner has not yet tried it.
 - **The step flow** (interface only): linking is three pages, Main, Accounts and "What to
   copy", for one version or for every version at once ("Link all versions" in the rail).
   What is chosen on "What to copy" is saved and is what Settings shows. Settings has no
