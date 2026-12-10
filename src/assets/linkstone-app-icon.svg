@@ -1,25 +1,28 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none">
-  <!-- Linkstone app icon: the mark on a rounded dark tile. Source for the window and taskbar icons. -->
+  <!--
+    Linkstone app icon: the mark (src/assets/linkstone-mark.svg, the same geometry) on a
+    rounded dark tile. Source for the window and taskbar icons in src-tauri/icons/.
+  -->
   <defs>
     <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1">
       <stop offset="0" stop-color="#1a2435" />
       <stop offset="1" stop-color="#0d131d" />
     </linearGradient>
-    <clipPath id="ls-upper"><rect x="0" y="0" width="32" height="15.5" /></clipPath>
-    <clipPath id="ls-lower"><rect x="0" y="16.5" width="32" height="15.5" /></clipPath>
+    <clipPath id="ls-upper"><rect x="0" y="0" width="32" height="16" /></clipPath>
+    <clipPath id="ls-lower"><rect x="0" y="16" width="32" height="16" /></clipPath>
     <mask id="ls-cut-gold" maskUnits="userSpaceOnUse" x="0" y="0" width="32" height="32">
       <rect width="32" height="32" fill="#fff" />
-      <rect x="3.5" y="7" width="16" height="13" rx="5.5" stroke="#000" stroke-width="6.25" clip-path="url(#ls-upper)" />
+      <path d="M19.9 12.4C19.9 14.373 19.944 16.576 18.284 17.956C16.624 19.336 13.974 19.3 11.6 19.3C9.226 19.3 6.576 19.336 4.916 17.956C3.256 16.576 3.3 14.373 3.3 12.4C3.3 10.427 3.256 8.224 4.916 6.844C6.576 5.464 9.226 5.5 11.6 5.5C13.974 5.5 16.624 5.464 18.284 6.844C19.944 8.224 19.9 10.427 19.9 12.4Z" stroke="#000" stroke-width="6.4" clip-path="url(#ls-upper)" />
     </mask>
     <mask id="ls-cut-stone" maskUnits="userSpaceOnUse" x="0" y="0" width="32" height="32">
       <rect width="32" height="32" fill="#fff" />
-      <rect x="12.5" y="12" width="16" height="13" rx="5.5" stroke="#000" stroke-width="6.25" clip-path="url(#ls-lower)" />
+      <path d="M28.7 19.6C28.7 21.573 28.744 23.776 27.084 25.156C25.424 26.536 22.774 26.5 20.4 26.5C18.026 26.5 15.376 26.536 13.716 25.156C12.056 23.776 12.1 21.573 12.1 19.6C12.1 17.627 12.056 15.424 13.716 14.044C15.376 12.664 18.026 12.7 20.4 12.7C22.774 12.7 25.424 12.664 27.084 14.044C28.744 15.424 28.7 17.627 28.7 19.6Z" stroke="#000" stroke-width="6.4" clip-path="url(#ls-lower)" />
     </mask>
   </defs>
   <rect x="32" y="32" width="960" height="960" rx="216" fill="url(#tile)" />
   <rect x="33" y="33" width="958" height="958" rx="215" stroke="#ffffff" stroke-opacity="0.07" stroke-width="2" />
-  <svg x="192" y="192" width="640" height="640" viewBox="1.75 1.75 28.5 28.5">
-    <rect x="3.5" y="7" width="16" height="13" rx="5.5" stroke="#b9c1cf" stroke-width="3.25" mask="url(#ls-cut-stone)" />
-    <rect x="12.5" y="12" width="16" height="13" rx="5.5" stroke="#e3b45a" stroke-width="3.25" mask="url(#ls-cut-gold)" />
+  <svg x="192" y="192" width="640" height="640" viewBox="1.5 1.5 29 29">
+    <path d="M19.9 12.4C19.9 14.373 19.944 16.576 18.284 17.956C16.624 19.336 13.974 19.3 11.6 19.3C9.226 19.3 6.576 19.336 4.916 17.956C3.256 16.576 3.3 14.373 3.3 12.4C3.3 10.427 3.256 8.224 4.916 6.844C6.576 5.464 9.226 5.5 11.6 5.5C13.974 5.5 16.624 5.464 18.284 6.844C19.944 8.224 19.9 10.427 19.9 12.4Z" stroke="#b9c1cf" stroke-width="3.7" mask="url(#ls-cut-stone)" />
+    <path d="M28.7 19.6C28.7 21.573 28.744 23.776 27.084 25.156C25.424 26.536 22.774 26.5 20.4 26.5C18.026 26.5 15.376 26.536 13.716 25.156C12.056 23.776 12.1 21.573 12.1 19.6C12.1 17.627 12.056 15.424 13.716 14.044C15.376 12.664 18.026 12.7 20.4 12.7C22.774 12.7 25.424 12.664 27.084 14.044C28.744 15.424 28.7 17.627 28.7 19.6Z" stroke="#e3b45a" stroke-width="3.7" mask="url(#ls-cut-gold)" />
   </svg>
 </svg>

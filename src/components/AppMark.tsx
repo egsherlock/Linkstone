@@ -3,6 +3,7 @@ import { motion, useReducedMotion } from 'motion/react';
 import markUrl from '../assets/linkstone-mark.svg';
 import { t } from '../text/en';
 import { dur, ease } from '../ui/motion';
+import { CUT, GOLD_AT, SPLIT, STONE_AT, STROKE, VIEW_BOX, stonePath } from '../ui/markGeometry';
 
 /**
  * Linkstone's mark: two holed stones, linked (src/assets/linkstone-mark.svg).
@@ -53,11 +54,8 @@ export function BigMark({ size = 64 }: { size?: number }) {
   return <img src={markUrl} width={size} height={size} alt="" aria-hidden="true" draggable={false} className="block select-none" />;
 }
 
-// The mark's geometry, in the file's 32-unit space (its view box crops to 1.75 to 30.25).
-const STONE = { x: 3.5, y: 7, width: 16, height: 13, rx: 5.5 } as const;
-const GOLD = { x: 12.5, y: 12, width: 16, height: 13, rx: 5.5 } as const;
-const STROKE = 3.25;
-const CUT = 6.25;
+const STONE = stonePath(STONE_AT.x, STONE_AT.y);
+const GOLD = stonePath(GOLD_AT.x, GOLD_AT.y);
 
 /**
  * The one authored moment (MOTION.md 3): beside the finished headline the
@@ -69,8 +67,8 @@ const CUT = 6.25;
 export function LinkMark({ size = 28, delay = 0.08 }: { size?: number; delay?: number }) {
   const reduced = useReducedMotion();
   const id = useId().replace(/:/g, '');
-  // Units in the 32-unit space: 3 px apart each at 28 px is about 3.3 units.
-  const from = reduced ? 0 : (3 * 28.5) / size;
+  // Units in the 32-unit space: 3 px apart each at 28 px is about 3.1 units.
+  const from = reduced ? 0 : (3 * 29) / size;
   const slide = { duration: dur.bar, delay: delay + 0.08, ease: ease.out };
   const stone = { initial: { x: -from }, animate: { x: 0 }, transition: slide };
   const gold = { initial: { x: from }, animate: { x: 0 }, transition: slide };
@@ -78,7 +76,7 @@ export function LinkMark({ size = 28, delay = 0.08 }: { size?: number; delay?: n
     <motion.svg
       width={size}
       height={size}
-      viewBox="1.75 1.75 28.5 28.5"
+      viewBox={VIEW_BOX}
       fill="none"
       aria-hidden="true"
       initial={{ opacity: 0 }}
@@ -88,33 +86,33 @@ export function LinkMark({ size = 28, delay = 0.08 }: { size?: number; delay?: n
     >
       <defs>
         <clipPath id={`${id}u`}>
-          <rect x="-8" y="-8" width="48" height="23.5" />
+          <rect x="-8" y="-8" width="48" height={SPLIT + 8} />
         </clipPath>
         <clipPath id={`${id}l`}>
-          <rect x="-8" y="16.5" width="48" height="23.5" />
+          <rect x="-8" y={SPLIT} width="48" height={40 - SPLIT} />
         </clipPath>
         <mask id={`${id}g`} maskUnits="userSpaceOnUse" x="-8" y="-8" width="48" height="48">
           <rect x="-8" y="-8" width="48" height="48" fill="#fff" />
           <motion.g {...stone}>
-            <rect {...STONE} stroke="#000" strokeWidth={CUT} clipPath={`url(#${id}u)`} />
+            <path d={STONE} stroke="#000" strokeWidth={CUT} clipPath={`url(#${id}u)`} />
           </motion.g>
         </mask>
         <mask id={`${id}s`} maskUnits="userSpaceOnUse" x="-8" y="-8" width="48" height="48">
           <rect x="-8" y="-8" width="48" height="48" fill="#fff" />
           <motion.g {...gold}>
-            <rect {...GOLD} stroke="#000" strokeWidth={CUT} clipPath={`url(#${id}l)`} />
+            <path d={GOLD} stroke="#000" strokeWidth={CUT} clipPath={`url(#${id}l)`} />
           </motion.g>
         </mask>
       </defs>
       {/* The mask sits on a still group, so each cut moves only with the stone that makes it. */}
       <g mask={`url(#${id}s)`}>
         <motion.g {...stone}>
-          <rect {...STONE} stroke="#b9c1cf" strokeWidth={STROKE} />
+          <path d={STONE} stroke="#b9c1cf" strokeWidth={STROKE} />
         </motion.g>
       </g>
       <g mask={`url(#${id}g)`}>
         <motion.g {...gold}>
-          <rect {...GOLD} stroke="var(--color-accent)" strokeWidth={STROKE} />
+          <path d={GOLD} stroke="var(--color-accent)" strokeWidth={STROKE} />
         </motion.g>
       </g>
     </motion.svg>

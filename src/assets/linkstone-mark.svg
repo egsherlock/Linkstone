@@ -1,22 +1,26 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="1.75 1.75 28.5 28.5" fill="none">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="1.5 1.5 29 29" fill="none">
   <!--
-    Linkstone mark: two holed stones, linked. The stone on the left passes over
-    the gold one at the top crossing and under it at the bottom one; each gap
-    is cut with a mask, so the mark also works in a single colour (set both
-    strokes to one colour).
+    Linkstone mark: two holed stones, linked. Each stone is a rounded squircle
+    (superellipse, exponent 3.2, 16.6 by 13.8 across its stroke centre line), drawn as
+    eight curves; the gold one is the grey one moved 8.8 right and 7.2 down, so the pair
+    is centred in the 32-unit square. The stone on the left passes over the gold one at
+    the top crossing and under it at the bottom one; each gap is cut with a mask (a wider
+    copy of the stone in front, kept to its half of the square), so the mark also works in
+    a single colour (set both strokes to one colour). Same geometry as LinkMark in
+    src/components/AppMark.tsx.
   -->
   <defs>
-    <clipPath id="ls-upper"><rect x="0" y="0" width="32" height="15.5" /></clipPath>
-    <clipPath id="ls-lower"><rect x="0" y="16.5" width="32" height="15.5" /></clipPath>
+    <clipPath id="ls-upper"><rect x="0" y="0" width="32" height="16" /></clipPath>
+    <clipPath id="ls-lower"><rect x="0" y="16" width="32" height="16" /></clipPath>
     <mask id="ls-cut-gold" maskUnits="userSpaceOnUse" x="0" y="0" width="32" height="32">
       <rect width="32" height="32" fill="#fff" />
-      <rect x="3.5" y="7" width="16" height="13" rx="5.5" stroke="#000" stroke-width="6.25" clip-path="url(#ls-upper)" />
+      <path d="M19.9 12.4C19.9 14.373 19.944 16.576 18.284 17.956C16.624 19.336 13.974 19.3 11.6 19.3C9.226 19.3 6.576 19.336 4.916 17.956C3.256 16.576 3.3 14.373 3.3 12.4C3.3 10.427 3.256 8.224 4.916 6.844C6.576 5.464 9.226 5.5 11.6 5.5C13.974 5.5 16.624 5.464 18.284 6.844C19.944 8.224 19.9 10.427 19.9 12.4Z" stroke="#000" stroke-width="6.4" clip-path="url(#ls-upper)" />
     </mask>
     <mask id="ls-cut-stone" maskUnits="userSpaceOnUse" x="0" y="0" width="32" height="32">
       <rect width="32" height="32" fill="#fff" />
-      <rect x="12.5" y="12" width="16" height="13" rx="5.5" stroke="#000" stroke-width="6.25" clip-path="url(#ls-lower)" />
+      <path d="M28.7 19.6C28.7 21.573 28.744 23.776 27.084 25.156C25.424 26.536 22.774 26.5 20.4 26.5C18.026 26.5 15.376 26.536 13.716 25.156C12.056 23.776 12.1 21.573 12.1 19.6C12.1 17.627 12.056 15.424 13.716 14.044C15.376 12.664 18.026 12.7 20.4 12.7C22.774 12.7 25.424 12.664 27.084 14.044C28.744 15.424 28.7 17.627 28.7 19.6Z" stroke="#000" stroke-width="6.4" clip-path="url(#ls-lower)" />
     </mask>
   </defs>
-  <rect x="3.5" y="7" width="16" height="13" rx="5.5" stroke="#b9c1cf" stroke-width="3.25" mask="url(#ls-cut-stone)" />
-  <rect x="12.5" y="12" width="16" height="13" rx="5.5" stroke="#e3b45a" stroke-width="3.25" mask="url(#ls-cut-gold)" />
+  <path d="M19.9 12.4C19.9 14.373 19.944 16.576 18.284 17.956C16.624 19.336 13.974 19.3 11.6 19.3C9.226 19.3 6.576 19.336 4.916 17.956C3.256 16.576 3.3 14.373 3.3 12.4C3.3 10.427 3.256 8.224 4.916 6.844C6.576 5.464 9.226 5.5 11.6 5.5C13.974 5.5 16.624 5.464 18.284 6.844C19.944 8.224 19.9 10.427 19.9 12.4Z" stroke="#b9c1cf" stroke-width="3.7" mask="url(#ls-cut-stone)" />
+  <path d="M28.7 19.6C28.7 21.573 28.744 23.776 27.084 25.156C25.424 26.536 22.774 26.5 20.4 26.5C18.026 26.5 15.376 26.536 13.716 25.156C12.056 23.776 12.1 21.573 12.1 19.6C12.1 17.627 12.056 15.424 13.716 14.044C15.376 12.664 18.026 12.7 20.4 12.7C22.774 12.7 25.424 12.664 27.084 14.044C28.744 15.424 28.7 17.627 28.7 19.6Z" stroke="#e3b45a" stroke-width="3.7" mask="url(#ls-cut-gold)" />
 </svg>
