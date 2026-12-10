@@ -246,6 +246,7 @@ pub fn run() {
             commands::dismiss_question,
             commands::dismiss_found_linked,
             commands::set_version_hidden,
+            commands::set_version_removed,
             commands::backups_overview,
             commands::back_up_now,
             commands::set_backup_settings,

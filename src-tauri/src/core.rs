@@ -142,17 +142,86 @@ fn no_version(id: &str) -> UiError {
     UiError::unknown(format!("no version with id {id}"))
 }
 
-/// The hidden versions as they apply to the versions `found`: the stored set, except
-/// that when it holds every version found (the last shown one went away, say), none is
-/// hidden, so the list is never empty. The stored set is not changed by this.
-fn effective_hidden(
-    found: &std::collections::BTreeSet<String>,
-    stored: &std::collections::BTreeSet<String>,
-) -> std::collections::BTreeSet<String> {
-    if !found.is_empty() && found.is_subset(stored) {
-        stored.difference(found).cloned().collect()
-    } else {
-        stored.clone()
+/// Each version found, by id, with whether it is an old install now.
+type Found = std::collections::BTreeMap<String, bool>;
+
+fn found_in(scan: &Scan) -> Found {
+    scan.versions()
+        .map(|v| (v.id.0.clone(), v.old_install))
+        .collect()
+}
+
+/// A set of version ids.
+type Ids = std::collections::BTreeSet<String>;
+
+/// The hidden and removed versions as they are sent for the versions `found`: the one
+/// place that decides it, for `scan`, `version_detail`, `back_up_now` with no list and the
+/// refusals and settling of `set_version_hidden` and `set_version_removed`, so all of them
+/// count what is really sent.
+struct Hiding {
+    /// The stored hidden set, except as below.
+    hidden: Ids,
+    /// The stored removed ids whose version is found and an old install now, except as
+    /// below. A stored id for a version Battle.net lists again counts for nothing.
+    removed: Ids,
+}
+
+impl Hiding {
+    /// R7-1: a version that needs the person (`needs`, from [`AppCore::needs_you`]) is
+    /// sent as neither hidden nor removed, whatever is stored, so its notice never sits on
+    /// another version's page with no way to open it. The stored sets are not changed: once
+    /// it is settled it is hidden or removed again.
+    ///
+    /// The list is never empty: when no version found would be shown (every one hidden
+    /// or removed; the last shown one went away, say), the hidden ones are shown first;
+    /// only if every one is removed are the removed ones shown too. Removing is the
+    /// stronger wish ("it disappears completely"), so it is the last given up. The stored
+    /// sets are not changed by this either.
+    fn of(found: &Found, hidden: &Ids, removed: &Ids, needs: &Ids) -> Hiding {
+        let mut h = Hiding {
+            hidden: hidden
+                .iter()
+                .filter(|id| !needs.contains(*id))
+                .cloned()
+                .collect(),
+            removed: removed
+                .iter()
+                .filter(|id| found.get(*id) == Some(&true) && !needs.contains(*id))
+                .cloned()
+                .collect(),
+        };
+        if !found.is_empty() && h.shown_count(found, None) == 0 {
+            h.hidden.retain(|id| !found.contains_key(id));
+            if h.shown_count(found, None) == 0 {
+                h.removed.clear();
+            }
+        }
+        h
+    }
+
+    /// How many versions found are shown (neither hidden nor removed), `leaving_out` not
+    /// counted.
+    fn shown_count(&self, found: &Found, leaving_out: Option<&str>) -> usize {
+        found
+            .keys()
+            .filter(|id| Some(id.as_str()) != leaving_out)
+            .filter(|id| !self.hidden.contains(*id) && !self.removed.contains(*id))
+            .count()
+    }
+
+    /// Makes the stored sets what the person sees now: what [`Hiding::of`] shows because
+    /// nothing else would be shown is no longer stored as hidden or removed. Stored ids of
+    /// versions not found, or found but not an old install, are kept, and so are those
+    /// shown only because they need the person (R7-1). Callers settle a copy and keep it
+    /// only when the command is not refused (R7-9).
+    fn settle(app: &mut AppPrefs, found: &Found, needs: &Ids) -> Hiding {
+        let h = Hiding::of(found, &app.hidden_versions, &app.removed_versions, needs);
+        app.hidden_versions
+            .retain(|id| !found.contains_key(id) || h.hidden.contains(id) || needs.contains(id));
+        app.removed_versions.retain(|id| {
+            found.get(id) != Some(&true) || h.removed.contains(id) || needs.contains(id)
+        });
+        h
     }
 }
 
@@ -366,7 +435,15 @@ impl AppCore {
         };
         let scan = Arc::new(detect::scan(&self.platform, &locations, &options));
         let mut st = lock(&self.state);
-        if scan.forever_servers != forever {
+        // An old install the person removed from the list that Battle.net lists again
+        // (reinstalled) is back for good: its stored id goes, so a later uninstall shows
+        // it again rather than hiding it on its own.
+        let before = st.app.removed_versions.len();
+        for v in scan.versions().filter(|v| v.live) {
+            st.app.removed_versions.remove(&v.id.0);
+        }
+        let relisted = st.app.removed_versions.len() != before;
+        if scan.forever_servers != forever || relisted {
             st.prefs.forever_servers = scan.forever_servers.clone();
             self.save_prefs(&mut st);
         }
@@ -566,15 +643,40 @@ impl AppCore {
             self.current_scan()
         };
         let (prefs, app) = self.snapshot();
-        let hidden = Self::hidden_in(&scan, &app);
+        // Each version is evaluated once, before the list is built: whether it needs the
+        // person decides whether it is sent as hidden or removed (R7-1).
+        let evaluated: HashMap<String, Evaluated> = scan
+            .versions()
+            .map(|v| {
+                (
+                    v.id.0.clone(),
+                    self.evaluate(v, &prefs, app.include_old_accounts),
+                )
+            })
+            .collect();
+        let needs: Ids = evaluated
+            .iter()
+            .filter(|(id, e)| self.needs_you(id, &e.status))
+            .map(|(id, _)| id.clone())
+            .collect();
+        let hiding = Hiding::of(
+            &found_in(&scan),
+            &app.hidden_versions,
+            &app.removed_versions,
+            &needs,
+        );
         let ctx = ViewContext {
             now: self.now(),
             prefs: &prefs,
-            hidden_versions: &hidden,
+            hidden_versions: &hiding.hidden,
+            removed_versions: &hiding.removed,
         };
-        let evaluate = |v: &Version| {
-            let e = self.evaluate(v, &prefs, app.include_old_accounts);
-            (e.status, Some(e.checks))
+        let evaluate = |v: &Version| match evaluated.get(&v.id.0) {
+            Some(e) => (e.status.clone(), Some(e.checks.clone())),
+            None => {
+                let e = self.evaluate(v, &prefs, app.include_old_accounts);
+                (e.status, Some(e.checks))
+            }
         };
         let mut result = view::scan_result(&scan, &evaluate, &ctx);
         for v in &mut result.versions {
@@ -591,21 +693,62 @@ impl AppCore {
         (!steps.is_empty()).then(|| steps.join(" "))
     }
 
-    /// The versions hidden in `scan`, as the list shows them ([`effective_hidden`]).
-    fn hidden_in(scan: &Scan, app: &AppPrefs) -> std::collections::BTreeSet<String> {
-        let found = scan.versions().map(|v| v.id.0.clone()).collect();
-        effective_hidden(&found, &app.hidden_versions)
+    /// R7-1: whether the version needs the person now, so it is sent as neither hidden
+    /// nor removed: its evaluation says something is broken or unfinished
+    /// ([`view::needs_you`]), or the app knows of something the evaluation cannot see:
+    /// an attention item from recovery or a run (other than a leftover temporary item,
+    /// which is a quiet line and not a failure), recovery left it look-only, or a change
+    /// is running on it.
+    fn needs_you(&self, version_id: &str, status: &VersionStatus) -> bool {
+        view::needs_you(status)
+            || lock(&self.attention).get(version_id).is_some_and(|l| {
+                l.iter()
+                    .any(|a| a.kind != crate::wire::AttentionKind::UnexpectedTempItem)
+            })
+            || lock(&self.recovery).held.contains(version_id)
+            || lock(&self.running)
+                .as_ref()
+                .is_some_and(|r| r.version_id == version_id)
+    }
+
+    /// The ids in `scan` that need the person ([`AppCore::needs_you`]). Only versions
+    /// stored as hidden or removed are evaluated: for any other the answer changes
+    /// nothing that is sent.
+    fn needs_in(&self, scan: &Scan, prefs: &Preferences, app: &AppPrefs) -> Ids {
+        scan.versions()
+            .filter(|v| {
+                app.hidden_versions.contains(&v.id.0) || app.removed_versions.contains(&v.id.0)
+            })
+            .filter(|v| {
+                let e = self.evaluate(v, prefs, app.include_old_accounts);
+                self.needs_you(&v.id.0, &e.status)
+            })
+            .map(|v| v.id.0.clone())
+            .collect()
+    }
+
+    /// The versions hidden and removed in `scan`, as the list shows them ([`Hiding::of`]).
+    /// Takes no lock that is held while it runs (it evaluates versions).
+    fn hiding_in(&self, scan: &Scan, prefs: &Preferences, app: &AppPrefs) -> Hiding {
+        let needs = self.needs_in(scan, prefs, app);
+        Hiding::of(
+            &found_in(scan),
+            &app.hidden_versions,
+            &app.removed_versions,
+            &needs,
+        )
     }
 
     pub fn version_detail(&self, version_id: &str) -> Result<VersionDetail, UiError> {
         let (prefs, app) = self.snapshot();
-        let hidden = Self::hidden_in(&self.current_scan(), &app);
+        let hiding = self.hiding_in(&self.current_scan(), &prefs, &app);
         self.with_version(version_id, |v| {
             let e = self.evaluate(v, &prefs, app.include_old_accounts);
             let ctx = ViewContext {
                 now: self.now(),
                 prefs: &prefs,
-                hidden_versions: &hidden,
+                hidden_versions: &hiding.hidden,
+                removed_versions: &hiding.removed,
             };
             let mut d = view::version_detail(
                 v,
@@ -871,28 +1014,85 @@ impl AppCore {
     /// `scan` (`hidden`) and leaves it out of `back_up_now` with no list; recovery, the
     /// game check, changes, Undo and History ignore it. Refused: an unknown version (as
     /// every command refuses one), and hiding the last version still shown (`unknown`,
-    /// detail starting `lastVersionShown`).
+    /// detail starting `lastVersionShown`; a removed version is not shown either, and a
+    /// version that needs the person is, whatever is stored: R7-1). Hiding a version that
+    /// needs the person is stored, and applies once that is settled. A refused call
+    /// changes nothing, in memory or on disk (R7-9).
     pub fn set_version_hidden(&self, version_id: &str, hidden: bool) -> Result<(), UiError> {
         // The same refusal as every command's for an id not found (detect once more).
         let (scan, _) = self.version(version_id)?;
-        let found: std::collections::BTreeSet<String> =
-            scan.versions().map(|v| v.id.0.clone()).collect();
+        let found = found_in(&scan);
+        // Evaluated before the state is locked (evaluation takes that lock itself).
+        let needs = {
+            let (prefs, app) = self.snapshot();
+            self.needs_in(&scan, &prefs, &app)
+        };
         let mut st = lock(&self.state);
         let st = &mut *st;
-        // What the person sees now: if every version found was hidden, all are shown.
-        st.app.hidden_versions = effective_hidden(&found, &st.app.hidden_versions);
-        if hidden {
-            let still_shown = found
-                .iter()
-                .filter(|id| *id != version_id && !st.app.hidden_versions.contains(*id))
-                .count();
-            if still_shown == 0 {
+        // What the person sees now: if no version found was shown, all are; a version
+        // that needs the person is shown ([`Hiding`]). Settled on a copy, kept only if
+        // the command is not refused (R7-9).
+        let mut next = st.app.clone();
+        let now = Hiding::settle(&mut next, &found, &needs);
+        if hidden && now.shown_count(&found, Some(version_id)) == 0 {
+            return Err(UiError::unknown(
+                "lastVersionShown: the last version still shown cannot be hidden",
+            ));
+        }
+        let ids = found.keys().cloned().collect();
+        app_prefs::set_hidden(&mut next, version_id, hidden, &ids);
+        st.app = next;
+        self.save_prefs(st);
+        Ok(())
+    }
+
+    /// "Remove from list" on an old install, and "Put back" in Settings. Writes only the
+    /// app's own settings file, so it works the same in the look-only build. Removing
+    /// only marks the version in `scan` (`removed`) and leaves it out of everything hiding
+    /// leaves out (`back_up_now` with no list, "Next:"); recovery, the game check,
+    /// changes, Undo and History ignore it. It applies only while the version is an old
+    /// install: once Battle.net lists it again it is shown, and its stored id is dropped
+    /// when detection sees that. Independent of hiding: putting it back leaves `hidden`
+    /// as stored. Refused when removing: an unknown version (as every command refuses
+    /// one), a version that is not an old install now (`unknown`, detail starting
+    /// `notAnOldInstall`), and the last version still shown (`unknown`, detail starting
+    /// `lastVersionShown`, counted as for hiding). Putting back always works, also for an
+    /// id no longer found. Removing a version that needs the person is stored, and applies
+    /// once that is settled (R7-1). A refused call changes nothing, in memory or on disk
+    /// (R7-9).
+    pub fn set_version_removed(&self, version_id: &str, removed: bool) -> Result<(), UiError> {
+        let scan = if removed {
+            // The same refusal as every command's for an id not found (detect once more).
+            self.version(version_id)?.0
+        } else {
+            self.current_scan()
+        };
+        let found = found_in(&scan);
+        // Evaluated before the state is locked (evaluation takes that lock itself).
+        let needs = {
+            let (prefs, app) = self.snapshot();
+            self.needs_in(&scan, &prefs, &app)
+        };
+        let mut st = lock(&self.state);
+        let st = &mut *st;
+        // Settled on a copy, kept only if the command is not refused (R7-9).
+        let mut next = st.app.clone();
+        let now = Hiding::settle(&mut next, &found, &needs);
+        if removed {
+            if found.get(version_id) != Some(&true) {
                 return Err(UiError::unknown(
-                    "lastVersionShown: the last version still shown cannot be hidden",
+                    "notAnOldInstall: only an old install can be removed from the list",
+                ));
+            }
+            if now.shown_count(&found, Some(version_id)) == 0 {
+                return Err(UiError::unknown(
+                    "lastVersionShown: the last version still shown cannot be removed",
                 ));
             }
         }
-        app_prefs::set_hidden(&mut st.app, version_id, hidden, &found);
+        let ids = found.keys().cloned().collect();
+        app_prefs::set_removed(&mut next, version_id, removed, &ids);
+        st.app = next;
         self.save_prefs(st);
         Ok(())
     }

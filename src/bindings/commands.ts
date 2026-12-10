@@ -32,6 +32,7 @@ export const COMMANDS = [
   'dismiss_question',
   'dismiss_found_linked',
   'set_version_hidden',
+  'set_version_removed',
   'backups_overview',
   'back_up_now',
   'set_backup_settings',

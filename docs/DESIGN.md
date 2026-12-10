@@ -120,6 +120,16 @@ if the user presses that. A read-only game options file is always left alone, wi
   versions are indented under their parent with a slightly smaller icon. Titan Reforged has
   no icon; it keeps an empty slot so names line up.
 - The app's own window and taskbar icon is Linkstone's own mark, never a game icon.
+- **Linkstone's mark** (the owner chose "A, Linked stones, refined" on 2026-12-10): two
+  linked stones, one grey, one gold, each a rounded squircle (superellipse, exponent 3.2),
+  heavier strokes than the first mark, the pair centred in its square; the grey stone
+  passes over the gold at the top crossing and under it at the bottom. One geometry in
+  three places: `src/assets/linkstone-mark.svg` (header, start screen), the app icon
+  `src/assets/linkstone-app-icon.svg` (the mark on a dark rounded tile; the source of
+  `src-tauri/icons/`), and the finished screen's mark, drawn inline from
+  `src/ui/markGeometry.ts` so its stones can slide together; a test keeps the three equal.
+  In the Windows icon the 16, 24, 32 and 48 px sizes (and `32x32.png`) draw the mark larger
+  on a full tile, so it still reads at 16 px; the larger sizes are the source as it is.
 
 ## Characters and class colours
 
@@ -222,12 +232,35 @@ fresh press.
   line (its page title, History, Backups, the narrow rail's tooltip) it is "Retail (old
   install)".
 - **Hide.** Pointing at a version's row, or moving focus into it with the keyboard (on a
-  touch screen: while the row holds focus), shows a small "Hide" at the row's right. Screen
+  touch screen: while the row holds focus), shows a small "Hide" at the row's right (on an
+  old install's row, "Remove" instead: below). Screen
   readers always have it ("Hide Classic Era"). It is not offered on the last version still
   shown. Hiding asks nothing (it is undone from the drawer): the row folds away, and if it
   was the version open, the first version still shown opens. A refusal is said quietly under
   the row ("The last version shown can't be hidden." in a race; otherwise the usual "couldn't
   save" line).
+- **Remove (an old install only, DECISIONS 2026-12-10).** An old install's row offers
+  "Remove" where another row offers "Hide": one action a row, shown and refused the same
+  way. **The owner approved the words "Remove from list"; the row button is shortened to
+  "Remove" for width** ("Remove from list" covers the name and the "Old install" line at
+  the rail's widths), with the full meaning in its tooltip and its accessible name.
+  Awaiting his word on the short form. The tooltip, which is also the button's description
+  for keyboard and screen-reader users: "Stops showing it here and leaves it out of linking
+  and backups. Nothing on your PC is deleted. Put it back in Settings." ("Mac" on macOS).
+  Screen readers have the name "Remove Retail (old install) from the list". It asks
+  nothing: the row folds away, focus goes to the row beside it, and if it was the version
+  open, the first version still shown opens; when it leaves one version and the rail goes,
+  focus goes to the top bar's version name. A removed version is in neither the list nor the Hidden drawer, nor its count (an
+  old install that was hidden and is then removed leaves the drawer too); it is only in
+  Settings, to put back. When removing it leaves one version, the rail goes, as for a
+  single version. Refusals, under the row: "Only an old install can be removed from the
+  list." and "The last version shown can't be removed." (both races: the button is not
+  offered then), otherwise the usual "couldn't save" line. An old install already in the
+  drawer keeps "Show" there and nothing else.
+- **A hidden or removed version that needs the person comes back** (review R7-1): while its
+  card says something is broken or asks a question, recovery left a step for it, or a job
+  on it is unfinished, the core sends it neither hidden nor removed, so it is in the list
+  with its dot until that is settled; the stored mark then applies again.
 - **The Hidden line and drawer.** When anything is hidden, one quiet line sits at the foot
   of the versions, just above Backups, History and Settings, always in view: "Hidden" and
   the count, with a small chevron. Nothing at all when nothing is hidden. Pressing it opens a
@@ -240,7 +273,9 @@ fresh press.
   and never covers the logo.
 - **What hiding means.** A hidden version is left out of the list, of "Link all versions"
   (not counted, not offered), of first run's choice of version, of "Next: Forever" on a
-  finished screen, and of "Back up now" (the core leaves it out). History keeps its entries,
+  finished screen, and of "Back up now" (the core leaves it out). A removed version is left
+  out of all of those too (one rule in the interface's code, "shown" means neither hidden
+  nor removed). History keeps its entries,
   and a hidden version's page still opens from there. Nothing on disk changes; recovery,
   the game check and Undo ignore hiding.
 - **The narrow rail** (icons only): "Hide" does not fit on a row and is not offered there;
@@ -428,6 +463,14 @@ still means the small copies kept for Undo, and none of those words changed.
   set "Choose what to copy" changes.
 - **Linkstone:** "Include old accounts", "Add a folder by hand". ("Show hidden versions" is
   gone: versions are hidden and shown from the version list.)
+- **Removed from the list** (only while an old install is removed, DECISIONS 2026-12-10),
+  after Linkstone and before Help: the line "These old installs aren't shown in the list.
+  Nothing on your PC was deleted." ("Mac" on macOS), then each removed old install as a row (its icon
+  without colour, its name greyed, "Old install" under it) with "Put back". Putting back
+  returns it to the list where it was (and to the drawer if it was hidden before); its row
+  leaves here, and the section goes with the last one. Focus then goes to the next "Put
+  back" (or the one before it), and when the section has gone, to the heading of the
+  Linkstone section above.
   "Tell me if a game update breaks a link" is designed but not built, so neither the
   switch nor the finished screen's offer is shown.
 - **Help:** "Is it safe?" and "Copy report" (the report names the build, the switches and

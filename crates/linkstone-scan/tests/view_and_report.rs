@@ -106,6 +106,7 @@ fn version_views_snapshot() {
         now: now(),
         prefs: &prefs,
         hidden_versions: &hidden,
+        removed_versions: &hidden,
     };
     let mut result = view::scan_result(&scan, &evaluate, &ctx);
     for v in &mut result.versions {
@@ -176,6 +177,7 @@ fn every_version_is_sent_and_an_old_install_is_not_hidden() {
         (st, Some(found))
     };
     let mut hidden = std::collections::BTreeSet::new();
+    let none = std::collections::BTreeSet::new();
     let result = |hidden: &std::collections::BTreeSet<String>| {
         view::scan_result(
             &scan,
@@ -184,6 +186,7 @@ fn every_version_is_sent_and_an_old_install_is_not_hidden() {
                 now: now(),
                 prefs: &prefs,
                 hidden_versions: hidden,
+                removed_versions: &none,
             },
         )
     };
@@ -211,11 +214,73 @@ fn every_version_is_sent_and_an_old_install_is_not_hidden() {
         now: now(),
         prefs: &prefs,
         hidden_versions: &hidden,
+        removed_versions: &none,
     };
     assert!(
         view::version_detail(v, &st, found.as_ref(), &ctx, false)
             .version
             .hidden
+    );
+}
+
+/// A removed version is still sent, marked `removed`, but only while it is an old
+/// install: an id stored for a version Battle.net lists is not marked.
+#[test]
+fn removed_marks_only_an_old_install() {
+    let fake = Fake::new();
+    let live = fake.root("World of Warcraft", &[("wow", true, "12.1.7.71319")]);
+    live.version(VersionCode::Wow);
+    let old = fake.root("Old WoW", &[("wow", false, "10.2.0.1")]);
+    old.version(VersionCode::Wow);
+    let scan = fake.scan(vec![], vec![live.path.clone(), old.path.clone()]);
+    let prefs = Preferences::default();
+    let evaluate = |v: &linkstone_scan::detect::Version| {
+        let found = checks::blockers(
+            &fake.platform,
+            v,
+            &CheckOptions {
+                sync_roots: &[],
+                session: &FixedSession(Session::normal()),
+                need_bytes: None,
+            },
+        );
+        let st = status::evaluate(
+            &fake.platform,
+            v,
+            &StatusInput {
+                prefs: &prefs,
+                checks: &found,
+                now: now(),
+            },
+        );
+        (st, Some(found))
+    };
+    let none = std::collections::BTreeSet::new();
+    // Both ids stored as removed.
+    let removed: std::collections::BTreeSet<String> =
+        scan.versions().map(|v| v.id.0.clone()).collect();
+    let ctx = ViewContext {
+        now: now(),
+        prefs: &prefs,
+        hidden_versions: &none,
+        removed_versions: &removed,
+    };
+    let result = view::scan_result(&scan, &evaluate, &ctx);
+    let flags: Vec<(bool, bool, bool)> = result
+        .versions
+        .iter()
+        .map(|v| (v.old_install, v.hidden, v.removed))
+        .collect();
+    assert_eq!(flags, [(false, false, false), (true, false, true)]);
+    let json = serde_json::to_value(&result).unwrap();
+    assert_eq!(json["versions"][0]["removed"], serde_json::json!(false));
+    assert_eq!(json["versions"][1]["removed"], serde_json::json!(true));
+    let old_v = scan.version(&result.versions[1].id.0).unwrap();
+    let (st, found) = evaluate(old_v);
+    assert!(
+        view::version_detail(old_v, &st, found.as_ref(), &ctx, false)
+            .version
+            .removed
     );
 }
 

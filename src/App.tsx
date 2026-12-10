@@ -647,7 +647,8 @@ export function App({ backend, now = () => new Date() }: { backend: Backend; now
           />
         );
       case 'shell': {
-        const current = s.versions.find((v) => v.id === view.versionId) ?? s.versions[0];
+        // The open version went away: the first one shown, as `goHome` picks it, never a hidden or removed one (R7-4).
+        const current = s.versions.find((v) => v.id === view.versionId) ?? railItems(shownVersions(s.versions))[0]?.version ?? s.versions[0];
         return (
           <Shell
             versionId={current.id}
@@ -669,6 +670,8 @@ export function App({ backend, now = () => new Date() }: { backend: Backend; now
                   autoUnlink={view.autoUnlink}
                   banners={banners}
                   onDismissBanner={(id) => setBanners((b) => b.filter((x) => x.id !== id))}
+                  // Start-up recovery's places carry no version id on the wire (`RecoveryReport.attention`),
+                  // so the notice shows on the open page and asks with its version; a refusal is said (R7-1).
                   attention={attention}
                   onDismissAttention={() => setAttention([])}
                   onStart={(job) => start(job, { name: 'shell', versionId: current.id, section: 'version' })}

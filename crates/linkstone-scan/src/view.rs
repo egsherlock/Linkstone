@@ -577,8 +577,18 @@ pub struct VersionSummary {
     pub old_install: bool,
     /// The person hid this version (`set_version_hidden`): it sits in the hidden drawer,
     /// out of the list, "Link all versions" and "Back up now". It changes nothing else:
-    /// recovery, the game check, changes, Undo and History ignore it.
+    /// recovery, the game check, changes, Undo and History ignore it. False, whatever
+    /// was stored, while the version needs the person: something on it is broken or
+    /// unfinished (R7-1, `CONTRACT.md`); what was stored is kept, so it is hidden again
+    /// once that is settled.
     pub hidden: bool,
+    /// The person removed this old install from the list (`set_version_removed`): it is
+    /// shown nowhere but in Settings, where it can be put back, and is left out of
+    /// everything hiding leaves out. Only ever true while it is an old install: once
+    /// Battle.net lists it again it is false, whatever was stored. Independent of
+    /// `hidden`; a version can be both. False, as `hidden` is, while the version needs
+    /// the person; removed again once that is settled.
+    pub removed: bool,
     #[ts(as = "Option<TimeTs>")]
     pub last_played: Option<String>,
     pub played_account_count: u32,
@@ -649,9 +659,14 @@ pub struct MainProposalView {
 pub struct ViewContext<'a> {
     pub now: Timestamp,
     pub prefs: &'a Preferences,
-    /// The ids of the versions the person hid. Only marks them (`hidden`); every version
-    /// is still sent.
+    /// The ids of the versions to send as hidden: what the person hid, less what the app
+    /// shows anyway (a version that [`needs_you`], the never-empty rule). Only marks them
+    /// (`hidden`); every version is still sent.
     pub hidden_versions: &'a BTreeSet<String>,
+    /// The ids of the old installs to send as removed from the list, worked out as
+    /// `hidden_versions` is. Only marks them (`removed`), and only a version that is an
+    /// old install; every version is still sent.
+    pub removed_versions: &'a BTreeSet<String>,
 }
 
 fn time(t: Option<Timestamp>) -> Option<String> {
@@ -905,12 +920,14 @@ pub fn account_views(
 }
 
 /// One version's summary, from the scan and one evaluation ([`crate::status`]), with the
-/// live checks when the caller has them. `hidden`: the person hid it.
+/// live checks when the caller has them. `hidden`: the person hid it. `removed`: the
+/// person removed it from the list; ignored unless it is an old install.
 pub fn version_summary(
     version: &Version,
     status: &VersionStatus,
     checks: Option<&Checks>,
     hidden: bool,
+    removed: bool,
 ) -> VersionSummary {
     VersionSummary {
         id: version.id.clone(),
@@ -918,6 +935,7 @@ pub fn version_summary(
         expansion: version.expansion,
         old_install: version.old_install,
         hidden,
+        removed: removed && version.old_install,
         last_played: time(version.last_played()),
         played_account_count: version.played_account_count() as u32,
         first_run_state: status.first_run_state,
@@ -926,6 +944,52 @@ pub fn version_summary(
         game_running: checks.is_some_and(|c| c.game.running),
         battle_net_busy: false,
     }
+}
+
+/// R7-1: something on this version is broken or unfinished and needs the person, so a
+/// hidden or removed version is sent as neither until it is settled (the app also counts
+/// what only it knows: attention items, a recovery held, a change running). From the
+/// evaluation alone:
+///
+/// - a run left unfinished or running (`lookOnly` `waitingToTidy`);
+/// - Linkstone's own record or restore points damaged or moved (`lookOnly`
+///   `historyDamaged`, `restorePointsMoved`);
+/// - the main unusable (`lookOnly` `mainFolderMissing`, which also carries `mainUnusable`);
+/// - links broken (`patchUnlinked`, `smallFix`, the `linkBroke`, `playedWhileUnlinked` and
+///   `unpluggedDrive` questions), or any row `needsFixing`.
+///
+/// Not these, which are routine nudges or the way a PC is set up, and would otherwise keep
+/// a version the person hid from staying hidden: an update available (`mainChanged`, rows
+/// `needsUpdate`), accounts to link (`newAccount`, `notLinked`, `notSetUp`,
+/// `settingsReset`), another tool's folder (`outsideFolder`), and every other look-only
+/// reason (two mains, the drive, a cloud folder, safe mode, another window or Windows
+/// user, permissions, a newer Linkstone's history, a folder moved by another tool, the
+/// main kept outside).
+pub fn needs_you(status: &VersionStatus) -> bool {
+    use LookOnlyReason as L;
+    let card = match &status.card {
+        Card::PatchUnlinked { .. } | Card::SmallFix { .. } => true,
+        Card::AccountQuestion { question, .. } => {
+            !matches!(question, AccountQuestion::OutsideFolder)
+        }
+        Card::LookOnly { reason, .. } => matches!(
+            reason,
+            L::WaitingToTidy
+                | L::HistoryDamaged
+                | L::RestorePointsMoved
+                | L::MainFolderMissing
+                | L::MainUnusable
+        ),
+        Card::Linked { .. }
+        | Card::MainChanged { .. }
+        | Card::NewAccount { .. }
+        | Card::NotLinked { .. }
+        | Card::NotSetUp
+        | Card::SettingsReset
+        | Card::NeverPlayed
+        | Card::OnlyOneAccount => false,
+    };
+    card || status.rows.iter().any(|r| r.status == Status::NeedsFixing)
 }
 
 /// The card in the contract's terms. A version whose main is set but where no other
@@ -966,6 +1030,7 @@ pub fn version_detail(
         status,
         checks,
         ctx.hidden_versions.contains(&version.id.0),
+        ctx.removed_versions.contains(&version.id.0),
     );
     VersionDetail {
         main: status.main.clone(),
@@ -978,8 +1043,8 @@ pub fn version_detail(
 }
 
 /// Every version found, in the left rail's order: old installs after the others. Hidden
-/// versions and old installs are sent like the rest, marked (`hidden`, `oldInstall`); the
-/// interface decides where they sit. `evaluate` gives each version's evaluation and,
+/// and removed versions and old installs are sent like the rest, marked (`hidden`,
+/// `removed`, `oldInstall`); the interface decides where they sit. `evaluate` gives each version's evaluation and,
 /// optionally, its live checks.
 pub fn scan_result(
     scan: &Scan,
@@ -994,7 +1059,8 @@ pub fn scan_result(
             .map(|v| {
                 let (status, checks) = evaluate(v);
                 let hidden = ctx.hidden_versions.contains(&v.id.0);
-                version_summary(v, &status, checks.as_ref(), hidden)
+                let removed = ctx.removed_versions.contains(&v.id.0);
+                version_summary(v, &status, checks.as_ref(), hidden, removed)
             })
             .collect(),
         not_found: scan.not_found(),

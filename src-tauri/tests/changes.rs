@@ -1054,6 +1054,32 @@ fn recovery_reports_what_it_did() {
     assert!(fx.is_real(2) || fx.linked_to(2, 1));
 }
 
+/// One stored id set from Linkstone's own `app-settings.json`.
+fn stored_ids(fx: &Fx, key: &str) -> Vec<String> {
+    let path = fx
+        .app_dir
+        .path()
+        .join("io.example.linkstone")
+        .join("app-settings.json");
+    let v: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    v[key]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn stored_hidden(fx: &Fx) -> Vec<String> {
+    stored_ids(fx, "hiddenVersions")
+}
+
+fn stored_removed(fx: &Fx) -> Vec<String> {
+    stored_ids(fx, "removedVersions")
+}
+
 /// DECISIONS 2026-12-09, late: hiding is only about the list. A hidden version with an
 /// unfinished run is recovered at the next start, and a link, an update and an Undo on a
 /// hidden version work exactly as on a shown one; History keeps its entries.
@@ -1096,11 +1122,16 @@ fn a_hidden_version_is_recovered_linked_updated_and_undone_as_any_other() {
     faulty.reset();
     drop(core);
 
-    // The next start: still hidden, and recovery runs for it all the same.
+    // The next start: the interrupted run needs the person, so it is sent as shown (R7-1)
+    // while the stored set keeps it; recovery runs for it all the same, and once that is
+    // finished it is hidden again.
     let core = fx.open();
-    assert!(hidden(&core), "hidden across the restart");
+    assert!(!hidden(&core), "shown while its run is unfinished");
+    assert!(!core.version_detail(&id).unwrap().version.hidden);
+    assert!(stored_hidden(&fx).contains(&id), "the stored set is kept");
     assert!(core.build_plan(link_req(&id, &[2], Some(1))).is_err());
     let rep = to_json(&core.recover_pending());
+    assert!(hidden(&core), "hidden again once recovery has finished");
     let mentioned =
         rep["finished"].as_array().unwrap().len() + rep["rolledBack"].as_array().unwrap().len();
     assert_eq!(mentioned, 1, "{rep}");
@@ -1132,6 +1163,8 @@ fn a_hidden_version_is_recovered_linked_updated_and_undone_as_any_other() {
         st(&detail(&core, &id)),
         ["main", "needsUpdate", "needsUpdate"]
     );
+    // An update available is a routine nudge, not something broken: it stays hidden.
+    assert!(hidden(&core), "an update available does not show it");
     let updated = run(&core, req(&id, PlanKind::Update), 2);
     assert!(updated.history_id.is_some());
     assert_eq!(
@@ -1150,6 +1183,110 @@ fn a_hidden_version_is_recovered_linked_updated_and_undone_as_any_other() {
         .count();
     assert!(ours >= 4, "{h}");
     assert!(hidden(&core), "still hidden");
+}
+
+/// Removing an old install from the list is only about the list, as hiding is. A removed
+/// version with an unfinished run is recovered at the next start; the game check still
+/// holds for it; a link and an Undo on it work as on any other; History keeps its
+/// entries. While its run is unfinished it is back in the list (R7-1).
+#[test]
+fn a_removed_old_install_is_recovered_checked_linked_and_undone_as_any_other() {
+    let fx = Fx::build(
+        |v| {
+            v.add_account(acc(1))
+                .add_character("Silvermoon", "Thunderhoof");
+            v.add_account(acc(2))
+                .add_character("Silvermoon", "Embervale");
+            v.add_account(acc(3));
+        },
+        true,
+    );
+    // Battle.net lists Classic only: Retail (the version worked on) is an old install.
+    std::fs::write(
+        fx.install.root().join(".build.info"),
+        "Branch!STRING:0|Active!DEC:1|Build Key!HEX:16|CDN Key!HEX:16|Version!STRING:0|Product!STRING:0\neu|1|0123|4567|5.5.1.1|wow_classic\n",
+    )
+    .unwrap();
+    let c = fx
+        .install
+        .version("_classic_", "wow_classic", "WowClassic.exe");
+    c.add_account(acc(1))
+        .add_character("Mirage Raceway", "Oakhand");
+    c.add_account(acc(2))
+        .add_character("Mirage Raceway", "Fernwood");
+    let faulty = fx.faulty.clone().unwrap();
+    let core = fx.start();
+    let id = retail_of(&core);
+    core.set_version_removed(&id, true).unwrap();
+    let removed = |core: &AppCore| {
+        let s = core.scan(false);
+        let v = s.versions.iter().find(|v| v.id.0 == id).unwrap();
+        assert!(v.old_install, "{v:?}");
+        v.removed
+    };
+    assert!(removed(&core));
+    let before = fx.snap();
+    let main_before = fx.main_snap(1);
+
+    // A power cut mid-run on the removed version.
+    let plan = core.build_plan(link_req(&id, &[2], Some(1))).unwrap();
+    faulty.reset();
+    faulty.inject_named(ops::CREATE_DIR_LINK, 1, Fault::CrashAfter);
+    assert!(catch_crash(|| core.apply_plan(&plan.plan_id, &|_| {})).is_err());
+    faulty.reset();
+    drop(core);
+
+    // The next start: the interrupted run needs the person, so it is sent as not removed
+    // (R7-1) while the stored set keeps it; recovery runs for it all the same, and once
+    // that is finished it is removed again.
+    let core = fx.open();
+    assert!(
+        !removed(&core),
+        "back in the list while its run is unfinished"
+    );
+    assert!(!core.version_detail(&id).unwrap().version.removed);
+    assert!(stored_removed(&fx).contains(&id), "the stored set is kept");
+    assert!(core.build_plan(link_req(&id, &[2], Some(1))).is_err());
+    let rep = to_json(&core.recover_pending());
+    assert!(removed(&core), "removed again once recovery has finished");
+    let mentioned =
+        rep["finished"].as_array().unwrap().len() + rep["rolledBack"].as_array().unwrap().len();
+    assert_eq!(mentioned, 1, "{rep}");
+    assert_eq!(rep["safeMode"], json!([]));
+    assert!(fx.is_real(2) || fx.linked_to(2, 1));
+    assert_nothing_lost(&before, &fx.snap());
+    assert_same(&main_before, &fx.main_snap(1));
+
+    // The game check holds for it.
+    fx.game.running.store(true, Ordering::SeqCst);
+    assert_eq!(
+        to_json(&core.blockers(&id).unwrap()),
+        json!([{"kind": "gameRunning"}])
+    );
+    fx.game.running.store(false, Ordering::SeqCst);
+
+    // Link, then Undo, on the removed version.
+    let linked = run(&core, link_req(&id, &[2, 3], Some(1)), 2);
+    assert!(fx.linked_to(2, 1) && fx.linked_to(3, 1));
+    assert_eq!(st(&detail(&core, &id)), ["main", "linked", "linked"]);
+    let mid = fx.snap();
+    let u = core
+        .undo(linked.history_id.as_deref().unwrap(), &NO, None, &|_| {})
+        .unwrap();
+    assert_eq!(u.done, 2, "{u:?}");
+    assert!(fx.is_real(2) && fx.is_real(3));
+    assert_nothing_lost(&mid, &fx.snap());
+
+    // History keeps its entries.
+    let h = to_json(&core.history(None).unwrap());
+    let ours = h["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["versionId"] == json!(id))
+        .count();
+    assert!(ours >= 2, "{h}");
+    assert!(removed(&core), "still removed");
 }
 
 #[test]

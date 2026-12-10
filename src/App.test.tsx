@@ -1593,6 +1593,8 @@ describe('Settings: the same page whichever version was last open', () => {
 describe('old installs and hidden versions, in the version list', () => {
   const rail = () => screen.getByRole('navigation', { name: 'Game versions' });
   const line = () => within(rail()).queryByRole('button', { name: /^Hidden \d+$/ });
+  /** An old install's row in the list, by its tooltip ("Retail (old install)"). */
+  const oldRow = (name: string) => within(rail()).queryAllByRole('button').find((b) => b.title.startsWith(`${name} (old install)`)) ?? null;
   /** A scenario with some versions hidden before the app starts. */
   async function startHiding(name: ScenarioName, hide: string[], fail: MockFailure[] = []) {
     const backend = new MockBackend(name, { speed: 0, fail });
@@ -1644,10 +1646,19 @@ describe('old installs and hidden versions, in the version list', () => {
     expect(within(rail()).getAllByRole('button').filter((b) => pill(b)?.dataset.shown === 'true')).toEqual([retail()]);
   });
 
-  it('offers Hide on every row, by pointer and by keyboard, but never on the last version shown', async () => {
+  it('offers Hide on every row but an old install\'s, which offers Remove, by pointer and by keyboard, but never on the last version shown', async () => {
     const user = userEvent.setup();
     await start('oldInstall');
-    for (const name of ['Retail', 'Forever', 'Retail (old install)']) within(rail()).getByRole('button', { name: `Hide ${name}` });
+    for (const name of ['Retail', 'Forever']) within(rail()).getByRole('button', { name: `Hide ${name}` });
+    // One action a row (DECISIONS 2026-12-10): the old install's is Remove, with what it means as its tooltip.
+    expect(within(rail()).queryByRole('button', { name: 'Hide Retail (old install)' })).toBeNull();
+    const remove = within(rail()).getByRole('button', { name: 'Remove Retail (old install) from the list' });
+    expect(remove.textContent).toBe(t.removeVersion);
+    expect(remove.title).toBe(t.removeTip());
+    // The tooltip is pointer-only: the same sentence is the button's description (R7-7).
+    expect(document.getElementById(remove.getAttribute('aria-describedby')!)?.textContent).toBe(t.removeTip());
+    expect(remove.parentElement!.className).toMatch(/on-row/);
+    expect(remove.parentElement!.className).toMatch(/max-\[700px\]:hidden/);
     // Keyboard: Tab from a row reaches its Hide.
     within(rail()).getByRole('button', { name: /^Forever/ }).focus();
     await user.tab();
@@ -1810,12 +1821,184 @@ describe('old installs and hidden versions, in the version list', () => {
     screen.getByRole('button', { name: 'Done' });
   });
 
+  it('leaves a removed version out of the "Next" on the finished screen', async () => {
+    const backend = new MockBackend('firstRun', { speed: 0 });
+    // The core offers Forever next; the scan says it was removed since: "Next:" is not offered (R7-8).
+    const scan = backend.scan.bind(backend);
+    vi.spyOn(backend, 'scan').mockImplementation(async () => {
+      const s = await scan();
+      return { ...s, versions: s.versions.map((v) => (v.id === 'wowf' ? { ...v, oldInstall: true, removed: true } : v)) };
+    });
+    render(<App backend={backend} now={() => new Date()} />);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'Continue' }, { timeout: 4000 }));
+    await toCopy(user);
+    await user.click(screen.getByRole('button', { name: 'Link now' }));
+    await screen.findByText("Linked. 3 accounts now use WoW1's setup.", undefined, { timeout: 10000 });
+    expect(screen.queryByRole('button', { name: /^Next:/ })).toBeNull();
+    screen.getByRole('button', { name: 'Done' });
+  });
+
   it('keeps History for a hidden version, and its page opens from there', async () => {
     const user = userEvent.setup();
     await startHiding('historyThree', ['wow']);
     await user.click(await screen.findByRole('button', { name: 'History' }));
     await screen.findByRole('heading', { name: 'History' });
     expect(screen.getAllByText(/^Retail · /).length).toBeGreaterThan(0);
+  });
+
+  it('removes an old install: it leaves the list, is not in the drawer or its count, and focus goes to the row beside it', async () => {
+    const user = userEvent.setup();
+    const { backend } = await start('severalHidden');
+    const remove = vi.spyOn(backend, 'setVersionRemoved');
+    expect(line()?.textContent).toBe('Hidden 3');
+    await user.click(within(rail()).getByRole('button', { name: 'Remove Forever (old install) from the list' }));
+    await waitFor(() => expect(oldRow('Forever')).toBeNull());
+    expect(remove).toHaveBeenCalledWith({ versionId: 'wowf-old', removed: true });
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(line()?.textContent).toBe('Hidden 3');
+    await waitFor(() => expect(document.activeElement?.getAttribute('title')).toBe('Forever'));
+    // A hidden old install that is then removed leaves the drawer and its count too.
+    await backend.setVersionRemoved({ versionId: 'wow-old', removed: true });
+    cleanup();
+    render(<App backend={backend} now={() => new Date()} />);
+    await waitFor(() => expect(line()?.textContent).toBe('Hidden 2'), { timeout: 4000 });
+    await user.click(line()!);
+    const drawer = document.getElementById(line()!.getAttribute('aria-controls')!)!;
+    expect(within(drawer).queryByRole('button', { name: 'Show Retail (old install)' })).toBeNull();
+  });
+
+  it('moves to the first version shown when the one open is removed, and the rail goes when one version is left', async () => {
+    const user = userEvent.setup();
+    await start('oldInstall');
+    await user.click(oldRow('Retail')!);
+    await screen.findByRole('heading', { name: 'Retail (old install)' });
+    await user.click(within(rail()).getByRole('button', { name: 'Remove Retail (old install) from the list' }));
+    await screen.findByRole('heading', { name: 'Retail' });
+    await waitFor(() => expect(oldRow('Retail')).toBeNull());
+    cleanup();
+    // Retail and a removed old install only: no rail; Settings is in the top bar.
+    const backend = new MockBackend('onlyOldInstallShown', { speed: 0 });
+    await backend.setVersionHidden({ versionId: 'wow', hidden: false });
+    await backend.setVersionRemoved({ versionId: 'wow-old', removed: true });
+    render(<App backend={backend} now={() => new Date()} />);
+    await screen.findByRole('heading', { name: 'Retail' }, { timeout: 4000 });
+    expect(screen.queryByRole('navigation', { name: 'Game versions' })).toBeNull();
+    screen.getByRole('button', { name: 'Settings' });
+  });
+
+  it('says by the row when removing is refused or not saved', async () => {
+    const user = userEvent.setup();
+    const { backend } = await start('oldInstall');
+    const spy = vi.spyOn(backend, 'setVersionRemoved').mockRejectedValueOnce({ code: 'unknown', detail: 'notAnOldInstall: only an old install can be removed' });
+    const button = () => within(rail()).getByRole('button', { name: 'Remove Retail (old install) from the list' });
+    const row = button().closest('li')!;
+    await user.click(button());
+    await within(row).findByText('Only an old install can be removed from the list.');
+    spy.mockRejectedValueOnce({ code: 'unknown', detail: 'lastVersionShown: the last version still shown cannot be removed' });
+    await user.click(button());
+    await within(row).findByText("The last version shown can't be removed.");
+    spy.mockRejectedValueOnce({ code: 'accessDenied' });
+    await user.click(button());
+    await within(row).findByText(t.notSaved);
+    expect(button()).toBeTruthy();
+  });
+
+  it('offers neither Hide nor Remove when an old install is the last version shown, and the core refuses it too', async () => {
+    const { backend } = await start('onlyOldInstallShown');
+    expect(within(rail()).queryByRole('button', { name: /^(Hide|Remove) / })).toBeNull();
+    expect(line()?.textContent).toBe('Hidden 1');
+    await expect(backend.setVersionRemoved({ versionId: 'wow-old', removed: true })).rejects.toMatchObject({ code: 'unknown', detail: expect.stringMatching(/^lastVersionShown/) });
+    await expect(backend.setVersionRemoved({ versionId: 'wow', removed: true })).rejects.toMatchObject({ code: 'unknown', detail: expect.stringMatching(/^notAnOldInstall/) });
+    await backend.setVersionRemoved({ versionId: 'gone', removed: false });
+  });
+
+  it('lists removed old installs in Settings, puts one back, and the section goes with the last', async () => {
+    const user = userEvent.setup();
+    const { backend } = await start('oneRemoved');
+    expect(oldRow('Retail')).toBeNull();
+    expect(line()).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'Settings' }));
+    const section = await screen.findByRole('region', { name: t.removedHeading });
+    within(section).getByText(t.removedHint());
+    within(section).getByText('Old install');
+    expect(section.querySelectorAll('[data-muted]')).toHaveLength(1);
+    const put = vi.spyOn(backend, 'setVersionRemoved');
+    await user.click(within(section).getByRole('button', { name: 'Put back Retail (old install)' }));
+    expect(put).toHaveBeenCalledWith({ versionId: 'wow-old', removed: false });
+    await waitFor(() => expect(screen.queryByRole('region', { name: t.removedHeading })).toBeNull());
+    await waitFor(() => expect(oldRow('Retail')).not.toBeNull());
+  });
+
+  it('shows a removed old install in the list again while it needs the person, and not in Settings', async () => {
+    const user = userEvent.setup();
+    const { backend } = await start('removedNeedsYou');
+    // Its link broke: the core sends it neither removed nor hidden until that is settled (R7-1).
+    const row = oldRow('Retail');
+    expect(row).not.toBeNull();
+    expect(row!.title).toMatch(/^Retail \(old install\): .*link broke/);
+    expect((await backend.scan()).versions.find((v) => v.id === 'wow-old')).toMatchObject({ removed: false, hidden: false });
+    await user.click(screen.getByRole('button', { name: 'Settings' }));
+    await screen.findByText('What Linkstone copies');
+    expect(screen.queryByRole('region', { name: t.removedHeading })).toBeNull();
+  });
+
+  it('sends a version both hidden and removed as neither when nothing else would be shown', async () => {
+    // The core's order (R7-6): hidden marks go first; only if still nothing is shown, removed ones.
+    const backend = new MockBackend('onlyOldInstallShown', { speed: 0 });
+    await backend.setVersionHidden({ versionId: 'wow-old', hidden: true }).catch(() => undefined);
+    const marks = async () => Object.fromEntries((await backend.scan()).versions.map((v) => [v.id, { hidden: v.hidden, removed: v.removed }]));
+    // Retail hidden, the old install the last one shown: hiding it is refused, so it is shown.
+    expect(await marks()).toEqual({ wow: { hidden: true, removed: false }, 'wow-old': { hidden: false, removed: false } });
+    // Show Retail, remove and hide the old install, then hide Retail again through the stored set.
+    await backend.setVersionHidden({ versionId: 'wow', hidden: false });
+    await backend.setVersionRemoved({ versionId: 'wow-old', removed: true });
+    await backend.setVersionHidden({ versionId: 'wow-old', hidden: true });
+    expect(await marks()).toEqual({ wow: { hidden: false, removed: false }, 'wow-old': { hidden: true, removed: true } });
+    (backend as unknown as { hiddenVersions: Set<string> }).hiddenVersions.add('wow');
+    // Nothing would be shown: hidden is cleared for every version; Retail is shown, the old install stays removed.
+    expect(await marks()).toEqual({ wow: { hidden: false, removed: false }, 'wow-old': { hidden: false, removed: true } });
+    // Every version an old install, hidden and removed: then removed is cleared too, so both are shown.
+    const inner = backend as unknown as { w: { versions: { id: string; oldInstall: boolean }[] }; removedVersions: Set<string> };
+    inner.w.versions.find((v) => v.id === 'wow')!.oldInstall = true;
+    inner.removedVersions.add('wow');
+    expect(await marks()).toEqual({ wow: { hidden: false, removed: false }, 'wow-old': { hidden: false, removed: false } });
+  });
+
+  it('puts focus on the next "Put back", then on the section above when the last goes', async () => {
+    const user = userEvent.setup();
+    const backend = new MockBackend('severalHidden', { speed: 0 });
+    for (const versionId of ['wow-old', 'wowf-old']) await backend.setVersionRemoved({ versionId, removed: true });
+    render(<App backend={backend} now={() => new Date()} />);
+    await user.click(await screen.findByRole('button', { name: 'Settings' }, { timeout: 4000 }));
+    const section = await screen.findByRole('region', { name: t.removedHeading });
+    const buttons = within(section).getAllByRole('button', { name: /^Put back / });
+    expect(buttons).toHaveLength(2);
+    const second = buttons[1].getAttribute('aria-label');
+    await user.click(buttons[0]);
+    await waitFor(() => expect(document.activeElement?.getAttribute('aria-label')).toBe(second));
+    await user.click(document.activeElement as HTMLElement);
+    await waitFor(() => expect(screen.queryByRole('region', { name: t.removedHeading })).toBeNull());
+    await waitFor(() => expect(document.activeElement?.id).toBe('settings-app'));
+  });
+
+  it('puts focus on the top bar when a remove leaves one version and the rail goes', async () => {
+    const user = userEvent.setup();
+    // Retail and an old install, both shown: removing the old install leaves one version, so no rail (R7-7).
+    const backend = new MockBackend('onlyOldInstallShown', { speed: 0 });
+    await backend.setVersionHidden({ versionId: 'wow', hidden: false });
+    render(<App backend={backend} now={() => new Date()} />);
+    await waitFor(() => expect(oldRow('Retail')).not.toBeNull(), { timeout: 4000 });
+    await user.click(within(rail()).getByRole('button', { name: 'Remove Retail (old install) from the list' }));
+    await waitFor(() => expect(screen.queryByRole('navigation', { name: 'Game versions' })).toBeNull());
+    await waitFor(() => expect(document.activeElement?.getAttribute('aria-label')).toBe('Retail'));
+  });
+
+  it('has no removed section in Settings when nothing is removed', async () => {
+    await start('oldInstall');
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Settings' }));
+    await screen.findByText('What Linkstone copies');
+    expect(screen.queryByRole('region', { name: t.removedHeading })).toBeNull();
   });
 
   it('has no "Show hidden versions" in Settings', async () => {

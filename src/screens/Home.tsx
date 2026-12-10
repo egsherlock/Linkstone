@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { motion, useReducedMotion } from 'motion/react';
-import { Archive, Check, ChevronRight, ChevronUp, Eye, EyeOff, Layers, CircleAlert, CircleDashed, History as HistoryIcon, Info, OctagonAlert, Settings as SettingsIcon } from 'lucide-react';
+import { Archive, Check, ChevronRight, ChevronUp, Eye, EyeOff, Layers, CircleAlert, CircleDashed, History as HistoryIcon, Info, ListX, OctagonAlert, Settings as SettingsIcon } from 'lucide-react';
 import type { AccountView, Attention, UiError, VersionDetail, VersionSummary } from '../api/types';
 import { AttentionNotice } from '../components/AttentionNotice';
 import { ActionNotice, ReadFailed } from '../components/Failure';
@@ -23,7 +23,7 @@ import { accountStatus, linkedOnDisk, versionDot, versionState, type Tone } from
 import { UnlinkDialog } from './Unlink';
 import type { Job } from './jobs';
 import { checkedWords } from '../logic/time';
-import { fullLabelOf, labelOf, railItems, shownVersions } from '../logic/versions';
+import { fullLabelOf, hiddenVersions, labelOf, listedVersions, railItems, shownVersions } from '../logic/versions';
 import { reasonText, t } from '../text/en';
 import { tr } from '../ui/motion';
 import { firstSelection, nextSelection, pillsOn, type GroupSelection } from '../logic/railSelection';
@@ -65,8 +65,22 @@ export function Shell({
 }) {
   const { scan } = useApp();
   // The rail whenever more than one version is found, hidden ones included: the Hidden drawer is
-  // the only way back to a hidden version (DECISIONS 2026-12-09, late).
-  const showRail = scan.versions.length > 1;
+  // the only way back to a hidden version (DECISIONS 2026-12-09, late). A removed one does not
+  // count: it is put back from Settings (DECISIONS 2026-12-10).
+  const showRail = listedVersions(scan.versions).length > 1;
+  // The version the top bar names when there is no rail: the one shown (R7-5).
+  const only = shownVersions(scan.versions)[0] ?? listedVersions(scan.versions)[0] ?? scan.versions[0];
+  // A remove that leaves one version listed takes the rail, and the focused button with it: focus
+  // goes to the top bar's name instead of nowhere (R7-7).
+  const topRef = useRef<HTMLButtonElement>(null);
+  const hadRail = useRef(showRail);
+  useEffect(() => {
+    const lost = hadRail.current && !showRail;
+    hadRail.current = showRail;
+    if (!lost) return;
+    const at = document.activeElement;
+    if (!at || at === document.body || !at.isConnected) topRef.current?.focus();
+  }, [showRail]);
   return (
     <div className="flex h-full bg-canvas">
       {showRail && (
@@ -82,7 +96,7 @@ export function Shell({
       <main className="flex min-w-0 flex-1 flex-col">
         {!showRail && (
           <div className="flex h-14 shrink-0 items-center justify-between px-8 max-[940px]:px-6">
-            <button type="button" className="press rounded-sm" onClick={() => onSection('version')} aria-label={labelOf(scan.versions[0])}>
+            <button ref={topRef} type="button" className="press rounded-sm" onClick={() => onSection('version')} aria-label={labelOf(only)}>
               <AppMark />
             </button>
             <nav className="flex items-center gap-1">
@@ -180,20 +194,32 @@ function RowNote({ children }: { children: ReactNode }) {
   );
 }
 
-/** "Hide" or "Show" on a version's row (the owner's picture): icon and word, small and outlined. */
-function RowAction({ label, icon, onClick, busy, children }: { label: string; icon: ReactNode; onClick: () => void; busy?: boolean; children: ReactNode }) {
+/** "Hide", "Remove" or "Show" on a version's row (the owner's picture): icon and word, small and outlined. */
+function RowAction({ label, tip, icon, onClick, busy, children }: { label: string; tip?: string; icon: ReactNode; onClick: () => void; busy?: boolean; children: ReactNode }) {
+  const tipId = useId();
   return (
-    <button
-      type="button"
-      // The word on screen begins the name it is known by: "Hide Classic Era".
-      aria-label={label}
-      onClick={onClick}
-      aria-disabled={busy || undefined}
-      className="press inline-flex h-7 shrink-0 items-center gap-1.5 rounded-control border border-line-hover bg-surface px-2 text-caption font-medium text-ink-2 hover:border-line-active hover:bg-hover hover:text-ink"
-    >
-      <span aria-hidden="true">{icon}</span>
-      {children}
-    </button>
+    <>
+      <button
+        type="button"
+        // The word on screen begins the name it is known by: "Hide Classic Era".
+        aria-label={label}
+        // The tooltip shows only to a pointer; the same sentence is the button's description, so
+        // keyboard and screen-reader users get it too.
+        title={tip}
+        aria-describedby={tip ? tipId : undefined}
+        onClick={onClick}
+        aria-disabled={busy || undefined}
+        className="press inline-flex h-7 shrink-0 items-center gap-1.5 rounded-control border border-line-hover bg-surface px-2 text-caption font-medium text-ink-2 hover:border-line-active hover:bg-hover hover:text-ink"
+      >
+        <span aria-hidden="true">{icon}</span>
+        {children}
+      </button>
+      {tip && (
+        <span id={tipId} className="sr-only">
+          {tip}
+        </span>
+      )}
+    </>
   );
 }
 
@@ -205,7 +231,7 @@ function Rail({
   onSection,
   onLinkAll,
 }: {
-  /** Every version found, hidden ones included. */
+  /** Every version found, hidden and removed ones included. */
   versions: VersionSummary[];
   current: string;
   section: Section;
@@ -215,7 +241,7 @@ function Rail({
 }) {
   const { backend, refreshScan } = useApp();
   const items = railItems(shownVersions(versions));
-  const hiddenList = railItems(versions.filter((v) => v.hidden)).map((r) => r.version);
+  const hiddenList = railItems(hiddenVersions(versions)).map((r) => r.version);
   const canHide = items.length > 1;
   const drawerId = useId();
 
@@ -290,20 +316,28 @@ function Rail({
     setFocusNext(null);
   }, [focusNext, drawer, versions]);
 
-  const hide = async (v: VersionSummary) => {
+  // "Hide" on most rows; "Remove" on an old install's (DECISIONS 2026-12-10): one action a row, and
+  // the row leaves the list the same way for both.
+  const hide = async (v: VersionSummary, how: 'hide' | 'remove' = 'hide') => {
     if (busy) return;
     setRowError(null);
     setBusy(v.id);
     try {
-      await backend.setVersionHidden({ versionId: v.id, hidden: true });
+      if (how === 'remove') await backend.setVersionRemoved({ versionId: v.id, removed: true });
+      else await backend.setVersionHidden({ versionId: v.id, hidden: true });
     } catch (e) {
       const error = toUiError(e);
+      const detail = error.code === 'unknown' ? (error.detail ?? '') : '';
       // The last version still shown: the button is not offered then, so this is a race; said quietly.
-      setRowError({ id: v.id, text: error.code === 'unknown' && error.detail?.startsWith('lastVersionShown') ? t.lastVersionShown : t.notSaved });
+      // Not an old install any more (Battle.net lists it again since the last scan): also a race.
+      const text = detail.startsWith('lastVersionShown') ? (how === 'remove' ? t.lastVersionShownRemove : t.lastVersionShown) : detail.startsWith('notAnOldInstall') ? t.notAnOldInstall : t.notSaved;
+      setRowError({ id: v.id, text });
       setBusy(null);
       return;
     }
-    // The version open was hidden: the first one still shown opens.
+    const at = items.findIndex((r) => r.version.id === v.id);
+    const neighbour = (items[at + 1] ?? items[at - 1])?.version.id;
+    // The version open was hidden or removed: the first one still shown opens.
     if (section === 'version' && v.id === current) {
       const first = items.find((r) => r.version.id !== v.id);
       if (first) onSelect(first.version.id);
@@ -314,8 +348,10 @@ function Rail({
     await refreshScan().catch(() => undefined);
     setLeaving(null);
     setBusy(null);
-    // Focus goes where the version went.
-    setFocusNext({ to: 'line' });
+    // Focus goes where the version went: the Hidden line. A removed one went to Settings, out of
+    // reach here, so focus goes to the row next to where it was.
+    if (how === 'hide') setFocusNext({ to: 'line' });
+    else if (neighbour) setFocusNext({ to: 'row', id: neighbour });
   };
 
   const show = async (v: VersionSummary) => {
@@ -415,12 +451,18 @@ function Rail({
                       </span>
                       {dot && <span className="sr-only">{card.sentence}</span>}
                     </button>
-                    {/* Hide: not on the last version shown; not in the narrow rail, where it cannot fit. */}
+                    {/* Hide, or Remove on an old install: not on the last version shown; not in the narrow rail, where it cannot fit. */}
                     {canHide && (
                       <span className="on-row absolute top-1/2 right-1.5 -translate-y-1/2 max-[700px]:hidden">
-                        <RowAction label={t.hideVersion(fullLabelOf(v))} icon={<EyeOff size={14} strokeWidth={1.75} />} busy={busy === v.id} onClick={() => void hide(v)}>
-                          {t.hide}
-                        </RowAction>
+                        {v.oldInstall ? (
+                          <RowAction label={t.removeVersionName(fullLabelOf(v))} tip={t.removeTip()} icon={<ListX size={14} strokeWidth={1.75} />} busy={busy === v.id} onClick={() => void hide(v, 'remove')}>
+                            {t.removeVersion}
+                          </RowAction>
+                        ) : (
+                          <RowAction label={t.hideVersion(fullLabelOf(v))} icon={<EyeOff size={14} strokeWidth={1.75} />} busy={busy === v.id} onClick={() => void hide(v)}>
+                            {t.hide}
+                          </RowAction>
+                        )}
                       </span>
                     )}
                   </div>

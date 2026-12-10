@@ -44,8 +44,25 @@ export const labelOf = (v: Pick<VersionSummary, 'code' | 'expansion'>) => versio
  */
 export const fullLabelOf = (v: Pick<VersionSummary, 'code' | 'expansion' | 'oldInstall'>) => (v.oldInstall ? t.oldInstallName(labelOf(v)) : labelOf(v));
 
-/** The versions in the list: every one not hidden (DECISIONS 2026-12-09, late). */
-export const shownVersions = (versions: VersionSummary[]) => versions.filter((v) => !v.hidden);
+/**
+ * The one rule for where a version shows (DECISIONS 2026-12-09 late, and 2026-12-10). Shown: in
+ * the list, neither hidden nor removed. Hidden: in the Hidden drawer. Removed (only ever an old
+ * install): nowhere but Settings, where it is put back; that wins over hidden. Everything that
+ * leaves a hidden version out (the list, "Link all versions", first run, "Next:") asks `isShown`.
+ */
+export const isShown = (v: Pick<VersionSummary, 'hidden' | 'removed'>) => !v.hidden && !v.removed;
+
+/** The versions in the list: every one neither hidden nor removed. */
+export const shownVersions = (versions: VersionSummary[]) => versions.filter(isShown);
+
+/** The versions in the Hidden drawer: hidden and not removed. */
+export const hiddenVersions = (versions: VersionSummary[]) => versions.filter((v) => v.hidden && !v.removed);
+
+/** The versions the rail knows of at all, in the list or in the drawer: every one not removed. */
+export const listedVersions = (versions: VersionSummary[]) => versions.filter((v) => !v.removed);
+
+/** The old installs removed from the list, for Settings to put back. */
+export const removedVersions = (versions: VersionSummary[]) => versions.filter((v) => v.removed);
 
 export interface RailItem {
   version: VersionSummary;

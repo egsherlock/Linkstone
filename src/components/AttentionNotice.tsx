@@ -1,11 +1,14 @@
+import { useState } from 'react';
 import { CircleAlert } from 'lucide-react';
-import type { Attention } from '../api/types';
+import type { Attention, UiError } from '../api/types';
 import { t } from '../text/en';
 import { fileWhat } from '../logic/attention';
 
 import { Button, TextButton } from './Button';
 import { useBackend } from '../state/app';
 import { CopyReportButton } from './CopyReport';
+import { ActionNotice } from './Failure';
+import { toUiError } from '../logic/failure';
 
 /** The places, for "Copy report" only: they carry folder names the screen never shows. */
 const report = (items: Attention[]) =>
@@ -35,14 +38,21 @@ export function AttentionNotice({
   className?: string;
 }) {
   const backend = useBackend();
+  // A refused "Show in File Explorer" is said, as the other "Show" buttons say it (R7-1).
+  const [revealError, setRevealError] = useState<UiError | null>(null);
   if (!items.length) return null;
+  const refusal = revealError && <ActionNotice className="mt-3" error={revealError} onDismiss={() => setRevealError(null)} />;
   // One of Linkstone's own working folders was not empty and was left in place: not a failure,
   // so a quiet line with the folder and "Show in File Explorer", never the amber card.
   const quiet = items.filter((a) => a.kind.kind === 'unexpectedTempItem');
   const loud = items.filter((a) => a.kind.kind !== 'unexpectedTempItem');
   const reveal = (a: Attention) =>
     versionId && (
-      <TextButton className="text-small" onClick={() => void backend.revealAttention({ versionId, attentionId: a.id }).catch(() => undefined)}>
+      <TextButton className="text-small"         onClick={() => {
+          setRevealError(null);
+          void backend.revealAttention({ versionId, attentionId: a.id }).catch((e) => setRevealError(toUiError(e)));
+        }}
+      >
         {t.showInFileManager()}
       </TextButton>
     );
@@ -55,7 +65,13 @@ export function AttentionNotice({
       ))}
     </ul>
   );
-  if (!loud.length) return <div role="status">{quietLines}</div>;
+  if (!loud.length)
+    return (
+      <>
+        <div role="status">{quietLines}</div>
+        {refusal}
+      </>
+    );
   return (
     <>
     <section role="status" className={`rise-in rounded-card border border-warn/35 bg-surface px-5 py-4 ${className}`}>
@@ -85,6 +101,7 @@ export function AttentionNotice({
       </div>
     </section>
     {quietLines}
+    {refusal}
     </>
   );
 }

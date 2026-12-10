@@ -1,5 +1,5 @@
-import { useState, type ReactNode } from 'react';
-import { FolderPlus, ShieldCheck } from 'lucide-react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { FolderPlus, ListPlus, ShieldCheck } from 'lucide-react';
 import { ActionNotice } from '../components/Failure';
 import { errorReport } from '../logic/failure';
 import { useSavePreference } from '../logic/useSavePreference';
@@ -11,14 +11,18 @@ import { CopySwitches } from '../components/CopySwitches';
 import { CopyReportButton } from '../components/CopyReport';
 import { SafePanel } from '../components/SafePanel';
 import { InlineNote } from '../components/Notice';
+import { VersionIcon } from '../components/VersionIcon';
+import { fullLabelOf, labelOf, railItems, removedVersions } from '../logic/versions';
 import { t } from '../text/en';
 
-function Group({ title, children, id, className = '' }: { title: string; children: ReactNode; id: string; className?: string }) {
+function Group({ title, hint, children, id, className = '' }: { title: string; hint?: string; children: ReactNode; id: string; className?: string }) {
   return (
     <section aria-labelledby={id} className={`mt-9 ${className}`}>
-      <h2 id={id} className="mb-2 text-small font-medium text-ink-2">
+      {/* Focusable from code only: where focus lands when the section after it goes (R7-7). */}
+      <h2 id={id} tabIndex={-1} className="mb-2 text-small font-medium text-ink-2">
         {title}
       </h2>
+      {hint && <p className="mb-3 max-w-[64ch] text-small text-ink-3">{hint}</p>}
       <ul className="overflow-hidden rounded-card border border-line">{children}</ul>
     </section>
   );
@@ -46,7 +50,21 @@ function ActionRow({ label, hint, action }: { label: ReactNode; hint?: ReactNode
  * ("Change" beside the main); unlinking lives there too, with its own dialog.
  */
 export function SettingsPage({ autoOpen }: { /** Dev only: open a dialog on arrival. */ autoOpen?: 'safe' }) {
-  const { backend, settings, setSettings, refreshScan, info } = useApp();
+  const { backend, settings, setSettings, refreshScan, info, scan } = useApp();
+  // Old installs removed from the list (DECISIONS 2026-12-10), in the rail's order.
+  const removed = railItems(removedVersions(scan.versions)).map((r) => r.version);
+  const [puttingBack, setPuttingBack] = useState<string | null>(null);
+  // After "Put back": focus goes to the next "Put back" (or the one before), or, when the section
+  // went with the last, to the heading of the section above it (R7-7).
+  const focusAfter = useRef<string | null>(null);
+  useEffect(() => {
+    const to = focusAfter.current;
+    if (!to) return;
+    const next = document.querySelector<HTMLElement>(`[data-put-back=${JSON.stringify(to)}]`) ?? (removed.length ? null : document.getElementById('settings-app'));
+    if (!next) return;
+    next.focus();
+    focusAfter.current = null;
+  });
   const [safe, setSafe] = useState(autoOpen === 'safe');
   const [added, setAdded] = useState(false);
   // Saving a preference: a rejection is shown once at the top, in plain words.
@@ -120,6 +138,42 @@ export function SettingsPage({ autoOpen }: { /** Dev only: open a dialog on arri
           />
         </Row>
       </Group>
+
+      {/* Only while something is removed; it sits under the folders Linkstone looks in, above Help. */}
+      {removed.length > 0 && (
+        <Group title={t.removedHeading} hint={t.removedHint()} id="settings-removed">
+          {removed.map((v, i) => (
+            <Row key={v.id}>
+              <div className="flex items-center gap-3">
+                <VersionIcon code={v.code} size={24} muted />
+                <div className="min-w-0 flex-1">
+                  <p className="text-body text-ink-2">{labelOf(v)}</p>
+                  <p className="text-small text-ink-3">{t.oldInstall}</p>
+                </div>
+                <Button
+                  size="sm"
+                  icon={<ListPlus size={15} />}
+                  aria-label={t.putBackVersion(fullLabelOf(v))}
+                  data-put-back={v.id}
+                  busy={puttingBack === v.id}
+                  onClick={() => {
+                    if (puttingBack) return;
+                    setPuttingBack(v.id);
+                    const then = (removed[i + 1] ?? removed[i - 1])?.id ?? 'section';
+                    void save(async () => {
+                      await backend.setVersionRemoved({ versionId: v.id, removed: false });
+                      focusAfter.current = then;
+                      await refreshScan();
+                    }).finally(() => setPuttingBack(null));
+                  }}
+                >
+                  {t.putBackVersionButton}
+                </Button>
+              </div>
+            </Row>
+          ))}
+        </Group>
+      )}
 
       <Group title={t.groupHelp} id="settings-help">
         <Row>

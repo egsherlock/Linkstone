@@ -84,6 +84,13 @@ export interface Backend {
    */
   setVersionHidden(req: { versionId: VersionId; hidden: boolean }): Promise<void>;
   /**
+   * "Remove from list" on an old install, and "Put back" in Settings; scan again afterwards.
+   * Removing is refused (`unknown`) for a version that is not an old install (`detail` starting
+   * `notAnOldInstall`) and for the last version still shown (`lastVersionShown`). Putting back
+   * always works.
+   */
+  setVersionRemoved(req: { versionId: VersionId; removed: boolean }): Promise<void>;
+  /**
    * The window event `linkstone://close-held` (CONTRACT "Events"): a close was held because a
    * change is running; the app closes by itself when it ends. Returns the unsubscribe.
    */

@@ -594,8 +594,20 @@ The owner's picture (`.dev/screenshots/proposals/options-hidden-drawer.png`), bu
   over the status dot, which fades while it shows (`.on-row` / `.off-row`). Seen on
   pointer hover (only where the device can hover), while a key has moved focus into the row
   (`:has(:focus-visible)`), and on a touch screen while the row holds focus. Always in the
-  accessibility tree with its full name ("Hide Retail (old install)" for an old install).
+  accessibility tree with its full name ("Hide Forever").
   Not on the last version shown; hidden below 700 px.
+- **Remove (as built 2026-12-10):** on an old install's row in place of Hide, the same
+  button: list-x 14 px and "Remove" (82 px wide against Hide's 64, so its right edge lines
+  up with every Hide), the same placement, showing, busy and refusal handling. The owner
+  approved the words "Remove from list"; the row button is shortened to "Remove" for width,
+  with the full meaning in its tooltip and accessible name; awaiting his word. "Remove from
+  list" was tried (`93-removed-rail-hover-*-full-words`): 130 px, it covers the name and the
+  "Old install" line at 260 and 236 px. The tooltip carries the rest ("Stops showing it here
+  and leaves it out of linking and backups. Nothing on your PC is deleted. Put it back in
+  Settings."); the same sentence is the button's `aria-describedby` description, in a
+  visually hidden span beside it, because a `title` reaches neither the keyboard nor most
+  screen readers. Accessible name "Remove Retail (old install) from the list". A removed version is in neither the list nor
+  the drawer.
 - **Hidden line:** outside the scrolling list, under it, 36 px tall, the list's 10 px side
   inset; `caption`, "Hidden" 500 then the count, `ink-3` (`ink-2` on hover or while open),
   a 14 px chevron-up at the right that turns to point down while open. Not rendered when
@@ -766,6 +778,14 @@ Eye lands on: the Retail card and its "Change main" button. Acceptable.
    the failure is not visible above the fold. Put a settings read failure at the top of
    the page.
 4. `18-safe-panel`: good. Icons 16 px stroke 1.75; "Got it" primary is right.
+
+*As built 2026-12-10: "Removed from the list" (`93-removed-settings`), after Linkstone and
+before Help, only while something is removed. The heading and its hint as the copies
+section has them (`small` 500 `ink-2`, then `small` `ink-3`, 64ch); one card; each row the
+usual Settings row (16 px sides, 14 px top and bottom): the icon 24 muted, the name `body`
+`ink-2`, "Old install" `small` `ink-3` under it, and a secondary `sm` "Put back" with
+list-plus 15 px at the right, as "Add folder". A failure is the page's usual notice at the
+top.*
 
 ### 5.10a Backups (as built 2026-12-09 night, `src/screens/Backups.tsx`)
 

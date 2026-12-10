@@ -393,6 +393,18 @@ export const t = {
   hiddenLine: 'Hidden', // the line at the bottom of the versions, with the count; the owner's picture
   hiddenTip: (n: number) => `${plural(n, 'version', 'versions')} hidden`, // the narrow rail's tooltip; new wording, owner has not reviewed
   lastVersionShown: "The last version shown can't be hidden.", // new wording, owner has not reviewed
+  // An old install removed from the list (DECISIONS 2026-12-10): only in Settings, to put back.
+  // The owner approved the words "Remove from list"; the row button is shortened to "Remove" for
+  // width, with the full meaning in its name for screen readers and its tooltip. Awaiting his word.
+  removeVersion: 'Remove', // the button on an old install's row, in place of Hide; new wording, owner has not reviewed
+  removeVersionName: (version: string) => `Remove ${version} from the list`, // its name for screen readers; new wording, owner has not reviewed
+  removeTip: () => `Stops showing it here and leaves it out of linking and backups. Nothing on your ${pc()} is deleted. Put it back in Settings.`, // the button's tooltip and description; new wording, owner has not reviewed
+  lastVersionShownRemove: "The last version shown can't be removed.", // new wording, owner has not reviewed
+  notAnOldInstall: 'Only an old install can be removed from the list.', // new wording, owner has not reviewed
+  removedHeading: 'Removed from the list', // the Settings section; new wording, owner has not reviewed
+  removedHint: () => `These old installs aren't shown in the list. Nothing on your ${pc()} was deleted.`, // new wording, owner has not reviewed
+  putBackVersionButton: 'Put back', // new wording, owner has not reviewed
+  putBackVersion: (version: string) => `Put back ${version}`, // its name for screen readers; new wording, owner has not reviewed
 
   // ---------------------------------------------------------------- linking
   linkingTitle: (n: number) => `Linking ${accounts(n)}`,

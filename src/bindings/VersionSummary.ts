@@ -19,9 +19,21 @@ oldInstall: boolean,
 /**
  * The person hid this version (`set_version_hidden`): it sits in the hidden drawer,
  * out of the list, "Link all versions" and "Back up now". It changes nothing else:
- * recovery, the game check, changes, Undo and History ignore it.
+ * recovery, the game check, changes, Undo and History ignore it. False, whatever
+ * was stored, while the version needs the person: something on it is broken or
+ * unfinished (R7-1, `CONTRACT.md`); what was stored is kept, so it is hidden again
+ * once that is settled.
  */
-hidden: boolean, lastPlayed: Time | null, playedAccountCount: number, firstRunState: FirstRunState, card: VersionCard, 
+hidden: boolean, 
+/**
+ * The person removed this old install from the list (`set_version_removed`): it is
+ * shown nowhere but in Settings, where it can be put back, and is left out of
+ * everything hiding leaves out. Only ever true while it is an old install: once
+ * Battle.net lists it again it is false, whatever was stored. Independent of
+ * `hidden`; a version can be both. False, as `hidden` is, while the version needs
+ * the person; removed again once that is settled.
+ */
+removed: boolean, lastPlayed: Time | null, playedAccountCount: number, firstRunState: FirstRunState, card: VersionCard, 
 /**
  * Every account's status, for the rail dot; the same as the rows.
  */

@@ -18,7 +18,7 @@ import { displayNames } from '../logic/accounts';
 import { groupedOrder } from '../logic/groups';
 import { errorText, needsReport } from '../logic/errors';
 import { actionOutcome, errorReport, toUiError } from '../logic/failure';
-import { labelOf } from '../logic/versions';
+import { isShown, labelOf } from '../logic/versions';
 import { t } from '../text/en';
 import { dayMonth } from '../logic/time';
 import { Modal } from '../components/Dialog';
@@ -365,8 +365,8 @@ export function Working({
     return parts.length ? parts.join(' ') : null;
   }, [job, after, names, result]);
 
-  // A hidden version is never offered as the next one (DECISIONS 2026-12-09, late).
-  const nextVersion = result?.nextVersion ? scan.versions.find((v) => v.id === result.nextVersion && !v.hidden) : undefined;
+  // A hidden or removed version is never offered as the next one (DECISIONS 2026-12-09 late, 2026-12-10).
+  const nextVersion = result?.nextVersion ? scan.versions.find((v) => v.id === result.nextVersion && isShown(v)) : undefined;
   const tips: { icon: ReactNode; text: string }[] =
     job.kind === 'link'
       ? [

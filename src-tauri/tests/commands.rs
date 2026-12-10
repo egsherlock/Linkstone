@@ -169,6 +169,7 @@ const VERSION_SUMMARY: &[&str] = &[
     "expansion",
     "oldInstall",
     "hidden",
+    "removed",
     "lastPlayed",
     "playedAccountCount",
     "firstRunState",
@@ -866,6 +867,517 @@ fn the_hidden_set_is_capped_keeping_versions_still_found() {
     );
     set_hidden(&mut app, "a", false, &found);
     assert!(!app.hidden_versions.contains("a"));
+}
+
+// ---------------------------------------------------------------------------------------
+// Old installs removed from the list
+
+/// (id, oldInstall, hidden, removed) of each version, in the list's order.
+fn list_flags(core: &AppCore) -> Vec<(String, bool, bool, bool)> {
+    core.scan(false)
+        .versions
+        .iter()
+        .map(|v| (v.id.0.clone(), v.old_install, v.hidden, v.removed))
+        .collect()
+}
+
+fn assert_refused(e: &UiError, detail: &str) {
+    assert_ui_error(e, ErrorCode::Unknown);
+    assert!(
+        e.detail.as_deref().unwrap_or_default().starts_with(detail),
+        "expected {detail}: {e:?}"
+    );
+}
+
+fn stored_app_settings(f: &Fixture) -> Value {
+    serde_json::from_slice(&std::fs::read(f.app_dir().join("app-settings.json")).unwrap()).unwrap()
+}
+
+/// Battle.net's build file naming the versions given as installed (Active=1), the rest
+/// not listed.
+fn write_build_info(f: &Fixture, active: &[&str]) {
+    let mut s = String::from(
+        "Branch!STRING:0|Active!DEC:1|Build Key!HEX:16|CDN Key!HEX:16|Version!STRING:0|Product!STRING:0\n",
+    );
+    for p in active {
+        s.push_str(&format!("eu|1|0123|4567|12.1.7.71319|{p}\n"));
+    }
+    std::fs::write(f.install.root().join(".build.info"), s).unwrap();
+}
+
+/// "Remove from list": only an old install; it is still sent, marked; stored in the app's
+/// own settings file apart from `Settings` and from hiding, and survives a restart; the
+/// last version shown cannot be removed nor hidden; putting back always works and leaves
+/// `hidden` as stored. Works in the look-only build (this test runs in both) and never
+/// touches the game.
+#[test]
+fn an_old_install_can_be_removed_from_the_list_and_put_back() {
+    let f = Fixture::with_old_classic();
+    let core = f.core_with_install();
+    let flags = list_flags(&core);
+    let (retail, old) = (flags[0].0.clone(), flags[1].0.clone());
+    assert_eq!(
+        flags,
+        [
+            (retail.clone(), false, false, false),
+            (old.clone(), true, false, false)
+        ]
+    );
+    assert_eq!(
+        to_json(&core.scan(false))["versions"][1]["removed"],
+        json!(false)
+    );
+
+    // Only an old install can be removed; an unknown id is refused as for hiding.
+    assert_refused(
+        &core.set_version_removed(&retail, true).unwrap_err(),
+        "notAnOldInstall",
+    );
+    assert_ui_error(
+        &core.set_version_removed("nope", true).unwrap_err(),
+        ErrorCode::Unknown,
+    );
+    // Putting back always works, even for an id not found.
+    core.set_version_removed("nope", false).unwrap();
+
+    let stale = core.get_settings();
+    core.set_version_removed(&old, true).unwrap();
+    assert_eq!(
+        list_flags(&core),
+        [
+            (retail.clone(), false, false, false),
+            (old.clone(), true, false, true)
+        ],
+        "still sent, marked"
+    );
+    assert!(core.version_detail(&old).unwrap().version.removed);
+    core.set_settings(stale);
+    assert!(
+        list_flags(&core)[1].3,
+        "a stale set_settings changed nothing"
+    );
+    // Twice is harmless.
+    core.set_version_removed(&old, true).unwrap();
+
+    // Stored apart from hiding and from `Settings`.
+    let stored = stored_app_settings(&f);
+    assert_eq!(stored["removedVersions"], json!([old.clone()]), "{stored}");
+    assert_eq!(stored["hiddenVersions"], json!([]), "{stored}");
+    assert!(
+        to_json(&core.get_settings())
+            .get("removedVersions")
+            .is_none()
+    );
+
+    // A restart keeps it; Retail is the last shown, so it can be neither hidden nor
+    // removed (it is not an old install either).
+    let again = f.core_with_install();
+    assert!(list_flags(&again)[1].3, "survives a restart");
+    assert_refused(
+        &again.set_version_hidden(&retail, true).unwrap_err(),
+        "lastVersionShown",
+    );
+
+    // Put back; then hidden and removed together; put back leaves it hidden.
+    again.set_version_removed(&old, false).unwrap();
+    assert!(!list_flags(&again)[1].3);
+    again.set_version_hidden(&old, true).unwrap();
+    again.set_version_removed(&old, true).unwrap();
+    assert_eq!(list_flags(&again)[1], (old.clone(), true, true, true));
+    again.set_version_removed(&old, false).unwrap();
+    assert_eq!(list_flags(&again)[1], (old.clone(), true, true, false));
+
+    // Retail hidden, the old install hidden too would be refused; removing it as well.
+    again.set_version_hidden(&old, false).unwrap();
+    again.set_version_hidden(&retail, true).unwrap();
+    assert_refused(
+        &again.set_version_removed(&old, true).unwrap_err(),
+        "lastVersionShown",
+    );
+    assert_refused(
+        &again.set_version_hidden(&old, true).unwrap_err(),
+        "lastVersionShown",
+    );
+    assert_eq!(
+        list_flags(&f.core_with_install()),
+        [(retail, false, true, false), (old, true, false, false)]
+    );
+    f.assert_game_untouched();
+}
+
+/// A removed old install that Battle.net lists again (reinstalled) is shown, `removed`
+/// false, and its stored id is dropped: a later uninstall shows it again.
+#[test]
+fn a_removed_old_install_listed_again_comes_back() {
+    let mut f = Fixture::with_old_classic();
+    let core = f.core_with_install();
+    let old = list_flags(&core)[1].0.clone();
+    core.set_version_removed(&old, true).unwrap();
+    assert!(list_flags(&core)[1].3);
+
+    // Reinstalled: Battle.net's build file names Classic again.
+    write_build_info(&f, &["wow", "wow_classic"]);
+    let scan = core.scan(true);
+    let v = scan.versions.iter().find(|v| v.id.0 == old).unwrap();
+    assert!(!v.old_install && !v.removed, "{v:?}");
+    let stored = stored_app_settings(&f);
+    assert_eq!(stored["removedVersions"], json!([]), "dropped: {stored}");
+    // Removing it now is refused: it is not an old install.
+    assert_refused(
+        &core.set_version_removed(&old, true).unwrap_err(),
+        "notAnOldInstall",
+    );
+
+    // Uninstalled again: an old install once more, shown.
+    write_build_info(&f, &["wow"]);
+    let scan = core.scan(true);
+    let v = scan.versions.iter().find(|v| v.id.0 == old).unwrap();
+    assert!(v.old_install && !v.removed, "{v:?}");
+    f.before = Snapshot::take(f.install.root());
+    f.assert_game_untouched();
+}
+
+/// R7-8: a stored removal survives a scan in which the version is not found (its drive
+/// unplugged), also across another change to the list made meanwhile, and applies again
+/// when it comes back.
+#[test]
+fn a_removal_survives_the_version_going_missing_and_applies_when_it_is_back() {
+    let mut f = Fixture::with_old_classic();
+    let core = f.core_with_install();
+    let flags = list_flags(&core);
+    let (retail, old) = (flags[0].0.clone(), flags[1].0.clone());
+    core.set_version_removed(&old, true).unwrap();
+    assert!(list_flags(&core)[1].3);
+
+    // The drive is unplugged: the old install is not found.
+    let here = f.install.root().join("_classic_");
+    let away = f.install.test_dir().join("classic unplugged");
+    let fs = Platform::native(f.processes.clone()).fs;
+    fs.move_exclusive(&here, &away).unwrap();
+    let scan = core.scan(true);
+    assert!(scan.versions.iter().all(|v| v.id.0 != old), "{scan:?}");
+    // A change to the list meanwhile keeps the id of a version not found.
+    core.set_version_hidden(&retail, false).unwrap();
+    assert_eq!(
+        stored_app_settings(&f)["removedVersions"],
+        json!([old.clone()])
+    );
+
+    // Plugged in again: removed, as before.
+    fs.move_exclusive(&away, &here).unwrap();
+    core.scan(true);
+    assert_eq!(
+        list_flags(&core),
+        [
+            (retail.clone(), false, false, false),
+            (old.clone(), true, false, true)
+        ]
+    );
+    assert!(
+        list_flags(&f.core_with_install())[1].3,
+        "and after a restart"
+    );
+    f.before = Snapshot::take(f.install.root());
+    f.assert_game_untouched();
+}
+
+/// A core whose Battle.net list (`product.db`) is the file given.
+fn core_with_product_db(f: &Fixture, db: PathBuf) -> AppCore {
+    let core = AppCore::new(CoreConfig {
+        app_dir: f.app_dir(),
+        product_dbs: vec![db],
+        platform: Platform::native(f.processes.clone()),
+        session: Arc::new(FixedSession(Session::normal())),
+        sync_roots: Vec::new(),
+        user_profile: None,
+        documents: None,
+        app_version: "0.1.0-test".into(),
+        webview_version: Some("131.0.0.0".into()),
+        run_from_zip: false,
+        game_wait: std::time::Duration::from_millis(5),
+    });
+    let picked = core.add_picked_folder(f.install.root());
+    assert_eq!(picked.result, PickOutcome::Root, "{picked:?}");
+    core
+}
+
+/// R7-8: the stored removal is dropped only when Battle.net's list names the version.
+/// A `product.db` that cannot be read, or that lists other versions only, keeps it; one
+/// that lists it drops it.
+#[test]
+fn a_removal_is_kept_unless_battle_net_lists_the_version() {
+    use linkstone_scan::product_db::{self, ProductEntry};
+    let f = Fixture::with_old_classic();
+    let old = list_flags(&f.core_with_install())[1].0.clone();
+    let db = f.app_dir.path().join("product.db");
+    let entry = |code: &str, folder: &str| ProductEntry {
+        product_code: code.into(),
+        install_root: f.install.root().to_path_buf(),
+        version_folder: folder.into(),
+        version: "12.1.7.71319".into(),
+        family: "wow".into(),
+    };
+
+    // Unreadable.
+    std::fs::write(&db, b"\xff\xff\xff not a product list").unwrap();
+    let core = core_with_product_db(&f, db.clone());
+    core.set_version_removed(&old, true).unwrap();
+    assert!(list_flags(&core)[1].3);
+    core.scan(true);
+    assert!(list_flags(&core)[1].3, "kept with an unreadable list");
+    assert_eq!(
+        stored_app_settings(&f)["removedVersions"],
+        json!([old.clone()])
+    );
+
+    // Readable, without the old install.
+    std::fs::write(&db, product_db::write(&[entry("wow", "_retail_")])).unwrap();
+    let core = core_with_product_db(&f, db.clone());
+    core.scan(true);
+    assert!(list_flags(&core)[1].3, "kept when the list leaves it out");
+    assert_eq!(
+        stored_app_settings(&f)["removedVersions"],
+        json!([old.clone()])
+    );
+
+    // Listed: back for good.
+    std::fs::write(
+        &db,
+        product_db::write(&[entry("wow", "_retail_"), entry("wow_classic", "_classic_")]),
+    )
+    .unwrap();
+    let core = core_with_product_db(&f, db);
+    let scan = core.scan(true);
+    let v = scan.versions.iter().find(|v| v.id.0 == old).unwrap();
+    assert!(!v.old_install && !v.removed, "{v:?}");
+    assert_eq!(stored_app_settings(&f)["removedVersions"], json!([]));
+    f.assert_game_untouched();
+}
+
+/// R7-9: a refused `set_version_*` changes nothing, in memory or on disk, even when the
+/// stored sets would be settled (here: both versions stored hidden, so both are shown). A
+/// later unrelated save writes them as they were.
+#[test]
+fn a_refused_change_to_the_list_leaves_the_stored_sets_alone() {
+    let f = Fixture::with_old_classic();
+    let flags = list_flags(&f.core_with_install());
+    let (retail, old) = (flags[0].0.clone(), flags[1].0.clone());
+    // Stored sorted, as the app writes its sets.
+    let mut both = vec![retail.clone(), old.clone()];
+    both.sort();
+    let stored = json!({
+        "schema": 1, "hiddenVersions": both, "removedVersions": [old.clone()]
+    });
+    std::fs::write(
+        f.app_dir().join("app-settings.json"),
+        serde_json::to_vec(&stored).unwrap(),
+    )
+    .unwrap();
+    let core = f.core_with_install();
+    // Shown: Retail (the hidden ones first); the old install stays removed.
+    assert_eq!(
+        list_flags(&core),
+        [
+            (retail.clone(), false, false, false),
+            (old.clone(), true, false, true)
+        ]
+    );
+    assert_refused(
+        &core.set_version_hidden(&retail, true).unwrap_err(),
+        "lastVersionShown",
+    );
+    assert_refused(
+        &core.set_version_removed(&retail, true).unwrap_err(),
+        "notAnOldInstall",
+    );
+    // An unrelated save writes the sets as they were stored.
+    core.set_settings(core.get_settings());
+    let now = stored_app_settings(&f);
+    assert_eq!(now["hiddenVersions"], stored["hiddenVersions"], "{now}");
+    assert_eq!(now["removedVersions"], stored["removedVersions"], "{now}");
+    f.assert_game_untouched();
+}
+
+/// R7-1: a hidden version with a broken link is sent as not hidden, in the list and on
+/// its page, while the stored set keeps it; once the person has dealt with it, it is
+/// hidden again. Something that is not broken (another tool's folder) does not show it.
+#[test]
+fn a_hidden_version_with_a_broken_link_is_shown_until_settled() {
+    let f = Fixture::build_with(
+        |v| {
+            v.add_account(format!("{LOGIN}#1"))
+                .add_character("Silvermoon", "Thunderhoof");
+            v.broken_link_account(format!("{LOGIN}#2"))
+                .add_character("Silvermoon", "Embervale");
+        },
+        true,
+    );
+    let core = f.core_with_install();
+    let retail = f.retail_id(&core);
+    assert_eq!(
+        to_json(&core.version_detail(&retail).unwrap())["card"]["question"],
+        json!("linkBroke")
+    );
+    // Hiding it is accepted and stored, but it is still sent as shown.
+    core.set_version_hidden(&retail, true).unwrap();
+    assert_eq!(
+        stored_app_settings(&f)["hiddenVersions"],
+        json!([retail.clone()])
+    );
+    let flags = list_flags(&core);
+    assert_eq!(flags[0], (retail.clone(), false, false, false), "{flags:?}");
+    assert!(!core.version_detail(&retail).unwrap().version.hidden);
+    // It counts as shown: the old install can be hidden beside it.
+    let old = flags[1].0.clone();
+    core.set_version_hidden(&old, true).unwrap();
+    assert!(list_flags(&core)[1].2);
+    core.set_version_hidden(&old, false).unwrap();
+
+    // Dealt with ("Not now" on the question): hidden again, as stored.
+    core.dismiss_question(&retail).unwrap();
+    assert_eq!(list_flags(&core)[0], (retail.clone(), false, true, false));
+    f.assert_game_untouched();
+}
+
+/// R7-1: a question that asks something but says nothing is broken (another tool links
+/// an account to a folder outside the game) leaves a hidden version hidden.
+#[test]
+fn a_hidden_version_with_an_outside_folder_question_stays_hidden() {
+    let f = Fixture::build_with(
+        |v| {
+            v.add_account(format!("{LOGIN}#1"))
+                .add_character("Silvermoon", "Thunderhoof");
+            let (two, _store) = v.outside_shared_account(format!("{LOGIN}#2"));
+            two.add_character("Silvermoon", "Embervale");
+        },
+        true,
+    );
+    let core = f.core_with_install();
+    let retail = f.retail_id(&core);
+    core.set_main(&retail, &account(1), false).unwrap();
+    assert_eq!(
+        to_json(&core.version_detail(&retail).unwrap())["card"]["question"],
+        json!("outsideFolder")
+    );
+    core.set_version_hidden(&retail, true).unwrap();
+    assert_eq!(list_flags(&core)[0], (retail.clone(), false, true, false));
+    assert!(core.version_detail(&retail).unwrap().version.hidden);
+    f.assert_game_untouched();
+}
+
+/// When every version found would be hidden or removed, the hidden ones are shown first;
+/// only when every one is removed are the removed ones shown. A stored file that says so
+/// (an older Linkstone, or versions gone since) is read that way, and the next change
+/// starts from what the person sees.
+#[test]
+fn the_list_is_never_empty_with_removed_versions() {
+    let f = Fixture::with_old_classic();
+    let core = f.core_with_install();
+    let flags = list_flags(&core);
+    let (retail, old) = (flags[0].0.clone(), flags[1].0.clone());
+    drop(core);
+
+    // Both hidden, the old install removed too: the hidden ones are shown, the removal
+    // stands.
+    std::fs::write(
+        f.app_dir().join("app-settings.json"),
+        serde_json::to_vec(&json!({
+            "schema": 1, "hiddenVersions": [retail, old], "removedVersions": [old]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        list_flags(&f.core_with_install()),
+        [
+            (retail.clone(), false, false, false),
+            (old.clone(), true, false, true)
+        ]
+    );
+
+    // Both old installs, both removed: both shown.
+    write_build_info(&f, &[]);
+    std::fs::write(
+        f.app_dir().join("app-settings.json"),
+        serde_json::to_vec(&json!({ "schema": 1, "removedVersions": [retail, old] })).unwrap(),
+    )
+    .unwrap();
+    let core = f.core_with_install();
+    assert_eq!(
+        list_flags(&core),
+        [
+            (retail.clone(), true, false, false),
+            (old.clone(), true, false, false)
+        ]
+    );
+    // Removing one starts from what is seen: the other stays shown.
+    core.set_version_removed(&old, true).unwrap();
+    assert_eq!(
+        list_flags(&core),
+        [
+            (retail.clone(), true, false, false),
+            (old.clone(), true, false, true)
+        ]
+    );
+    assert_refused(
+        &core.set_version_removed(&retail, true).unwrap_err(),
+        "lastVersionShown",
+    );
+    assert_eq!(
+        stored_app_settings(&f)["removedVersions"],
+        json!([old]),
+        "the fallback is stored once a change is made"
+    );
+}
+
+/// An `app-settings.json` from before removing existed loads with nothing removed, and
+/// its hidden versions kept.
+#[test]
+fn an_older_settings_file_without_removed_versions_loads() {
+    let f = Fixture::with_old_classic();
+    let flags = list_flags(&f.core_with_install());
+    let old = flags[1].0.clone();
+    std::fs::write(
+        f.app_dir().join("app-settings.json"),
+        serde_json::to_vec(&json!({
+            "schema": 1, "hiddenVersions": [old], "includeOldAccounts": true
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let core = f.core_with_install();
+    assert!(core.get_settings().include_old_accounts);
+    let flags = list_flags(&core);
+    assert_eq!(flags[1], (old, true, true, false), "{flags:?}");
+    assert!(!flags[0].3);
+    f.assert_game_untouched();
+}
+
+/// The set of removed ids is capped as the hidden one is: ids of versions no longer found
+/// are dropped first; the hidden set is left alone.
+#[test]
+fn the_removed_set_is_capped_keeping_versions_still_found() {
+    use linkstone_app::app_prefs::{AppPrefs, MAX_REMOVED_VERSIONS, set_removed};
+    let found: std::collections::BTreeSet<String> = ["a".to_string(), "b".to_string()].into();
+    let mut app = AppPrefs::default();
+    app.hidden_versions.insert("a".into());
+    for i in 0..MAX_REMOVED_VERSIONS + 10 {
+        set_removed(&mut app, &format!("gone-{i:03}"), true, &found);
+    }
+    assert_eq!(app.removed_versions.len(), MAX_REMOVED_VERSIONS);
+    set_removed(&mut app, "a", true, &found);
+    assert_eq!(app.removed_versions.len(), MAX_REMOVED_VERSIONS);
+    assert!(
+        app.removed_versions.contains("a"),
+        "a version still found is kept"
+    );
+    set_removed(&mut app, "a", false, &found);
+    assert!(!app.removed_versions.contains("a"));
+    assert_eq!(app.hidden_versions.len(), 1, "hiding is left alone");
+    // Round trip through the stored form.
+    let bytes = serde_json::to_vec(&app).unwrap();
+    let back: AppPrefs = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(back, app);
 }
 
 #[test]

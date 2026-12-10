@@ -752,6 +752,39 @@ fn back_up_now_leaves_hidden_versions_out_and_takes_a_shown_old_install() {
     fx.assert_game_untouched();
 }
 
+/// "Back up now" with no list leaves an old install removed from the list out, as it
+/// leaves out a hidden one; a list given is honoured as it is; put back, it is in again.
+#[test]
+fn back_up_now_leaves_a_removed_old_install_out() {
+    let fx = Fx::with(true, false);
+    let core = fx.start();
+    let old = core.scan(false).versions[1].id.0.clone();
+    let retail = fx.retail_id(&core);
+    let backed_up = |r: &linkstone_app::wire::BackUpNowResult| -> Vec<String> {
+        r.versions
+            .iter()
+            .filter(|v| v.result.is_some())
+            .map(|v| v.version_id.clone())
+            .collect()
+    };
+    core.set_version_removed(&old, true).unwrap();
+    let shown = core.back_up_now(None, &no_progress()).unwrap();
+    assert_eq!(shown.versions.len(), 1, "{shown:?}");
+    assert_eq!(
+        backed_up(&shown),
+        std::slice::from_ref(&retail),
+        "{shown:?}"
+    );
+    let named = core
+        .back_up_now(Some(vec![old.clone()]), &no_progress())
+        .unwrap();
+    assert_eq!(backed_up(&named), std::slice::from_ref(&old), "{named:?}");
+    core.set_version_removed(&old, false).unwrap();
+    let all = core.back_up_now(None, &no_progress()).unwrap();
+    assert_eq!(backed_up(&all), [retail, old], "{all:?}");
+    fx.assert_game_untouched();
+}
+
 /// "Back up everything now" (a folder picked each time) is recorded the same way, with
 /// its ledger, and listed apart from the backup folder's sets.
 #[test]

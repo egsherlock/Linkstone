@@ -139,6 +139,8 @@ export interface ScenarioData {
   changedLinks?: { accountId: string; reason: 'recordDamaged' | 'leadsIntoGame' }[];
   /** Versions the person hid (`setVersionHidden`), by id, as the core's app settings file would hold them. */
   hidden?: string[];
+  /** Old installs the person removed from the list (`setVersionRemoved`), by id, as the core's app settings file would hold them. */
+  removed?: string[];
   /** A partly missing backup with a different count per account: one `backupPartial` question each. */
   partialCounts?: { have: number; total: number }[];
   /** The next undo is refused once with `questionsUnanswered` for these kinds, answered or not. */
@@ -800,6 +802,29 @@ export const scenarios = {
     }),
   // Only one version shown and one hidden: "Hide" is not offered on the one shown.
   oneShown: () => base({ versions: [retail(retail5()), forever()], hidden: ['wowf'] }),
+  // An old install removed from the list (DECISIONS 2026-12-10): in Settings only, to put back.
+  oneRemoved: () =>
+    base({
+      versions: [retail(retail5()), forever(), version('wow-old', 'wow', [main(R1), fresh(R2)], { oldInstall: true, mainId: MAIN })],
+      removed: ['wow-old'],
+    }),
+  // A removed old install whose link broke: it needs the person, so it is in the list again (R7-1),
+  // with "Remove" on its row; the stored mark comes back once it is fixed.
+  removedNeedsYou: () =>
+    base({
+      versions: [
+        retail(retail5()),
+        forever(),
+        version('wow-old', 'wow', [main(R1), broken(R2, 'linkBroke')], { oldInstall: true, mainId: MAIN, question: { question: 'linkBroke', accountId: id(R2) } }),
+      ],
+      removed: ['wow-old'],
+    }),
+  // The old install is the only version shown (Retail hidden): neither "Hide" nor "Remove" is offered on it.
+  onlyOldInstallShown: () =>
+    base({
+      versions: [retail(retail5()), version('wow-old', 'wow', [main(R1), fresh(R2)], { oldInstall: true, mainId: MAIN })],
+      hidden: ['wow'],
+    }),
   testVersions: () =>
     base({
       versions: [
@@ -1192,7 +1217,7 @@ export const scenarioGroups: { title: string; names: ScenarioName[] }[] = [
     title: 'Home',
     names: [
       'linked', 'patchUnlinked', 'linkBroke', 'smallFix', 'playedWhileUnlinked', 'unpluggedDrive', 'outsideFolder', 'settingsReset',
-      'mainChanged', 'newAccount', 'someNotLinked', 'neverPlayed', 'oldInstall', 'oneHidden', 'severalHidden', 'oneShown', 'testVersions', 'allVersions', 'classicNoExpansion',
+      'mainChanged', 'newAccount', 'someNotLinked', 'neverPlayed', 'oldInstall', 'oneHidden', 'severalHidden', 'oneShown', 'oneRemoved', 'removedNeedsYou', 'onlyOldInstallShown', 'testVersions', 'allVersions', 'classicNoExpansion',
       'twoBattleNet', 'otherTools', 'eightLinked', 'realMachine',
     ],
   },

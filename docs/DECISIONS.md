@@ -8,6 +8,45 @@ fills in the detail. Everything here stands until the owner overturns it. Entrie
 From 2026-12-09 evening the newest sections are placed first, newest at the top; the
 sections after them run oldest first, as they were written.
 
+## 2026-12-10: an old install can be removed from the list
+
+The owner asked whether an old install could be ignored or removed from the list "instead
+of hiding", and said yes to this: "Remove from list" for old installs; it disappears
+completely, touches nothing on disk, and comes back only if it is installed again or put
+back in Settings.
+
+1. **Only an old install can be removed.** Its row offers "Remove from list" where another
+   version's row offers "Hide" (the overseer's: one action a row). A removed version is
+   not in the list and not under "Hidden".
+2. **Settings lists what was removed**, each with a way to put it back; the section is
+   absent when nothing is removed.
+3. **It comes back by itself** when Battle.net lists that version again: removal applies
+   only while it is still an old install.
+4. **Removed means what hidden means, no less** (the overseer's): left out of "Link all
+   versions", the first run, "Next:" and the default "Back up now"; start-up recovery, the
+   game-running check, Undo and History ignore it. Nothing on disk changes. The last
+   version shown cannot be removed.
+5. **Something wrong brings it back** (the overseer's, from the independent review, R7-1):
+   a removed or hidden version that needs the person (a link that went, an unfinished run,
+   Linkstone's own record damaged, the main's folder missing, recovery holding it) is shown
+   in the list until that is settled, then is removed or hidden again. What is stored does
+   not change. An update on offer or an account not yet linked does not bring it back.
+6. **The row's button reads "Remove"**, not the approved "Remove from list", because the
+   full words cover the version's name in the rail; the tooltip and the screen-reader name
+   carry the rest. Waiting for the owner's word.
+
+## 2026-12-10: logo A, and the GitHub page
+
+1. **The mark is option A, "Linked stones, refined"** (the owner's choice from
+   `.dev/screenshots/proposals/branding/logo-options.png`): today's two linked stones,
+   heavier, rounder and centred. The small sizes of the Windows icon draw the mark larger
+   on its tile so it holds at 16 px.
+2. **The download is one exe on the GitHub Releases page**, as `docs/ARCHITECTURE.md` 8.2
+   already had it: `Linkstone-<version>.exe` with its SHA-256, built only by the release
+   workflow from a `v*` tag into a draft the owner publishes. No installer and no code
+   signing yet. The README is written for after the first release, with one note at the
+   top to delete then.
+
 ## 2026-12-10: backups default to Documents; the rail's highlight stays in its group
 
 1. **The default folder for full backups is "Linkstone backups" in Documents** (the

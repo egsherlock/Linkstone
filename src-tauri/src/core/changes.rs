@@ -166,11 +166,16 @@ pub struct RecoveryState {
     pub ran: bool,
     /// Versions whose journal is reconciled, so changes may run.
     pub ready: HashSet<String>,
+    /// Versions recovery left look-only (`safeMode` in its report) until it runs again
+    /// cleanly: they need the person, so they are never sent as hidden or removed (R7-1).
+    pub held: HashSet<String>,
 }
 
 /// The change running now.
 pub struct Running {
     pub plan_id: String,
+    /// The version it changes: never sent as hidden or removed while it runs (R7-1).
+    pub version_id: String,
     pub cancel: Arc<AtomicBool>,
     /// An account has started changing: too late to cancel.
     pub started: Arc<AtomicBool>,
@@ -346,9 +351,13 @@ impl AppCore {
                 self.remember_attention(&id, found);
                 if r.look_only.is_some() {
                     report.safe_mode.push(id.clone());
-                    lock(&self.recovery).ready.remove(&id);
+                    let mut rec = lock(&self.recovery);
+                    rec.ready.remove(&id);
+                    rec.held.insert(id.clone());
                 } else {
-                    lock(&self.recovery).ready.insert(id.clone());
+                    let mut rec = lock(&self.recovery);
+                    rec.ready.insert(id.clone());
+                    rec.held.remove(&id);
                 }
                 if !r.ops.is_empty() || r.swept > 0 {
                     log::info!(
@@ -370,7 +379,9 @@ impl AppCore {
                     .needs_attention
                     .push(format!("{}: {e}", map::version_name(v.code)));
                 report.safe_mode.push(id.clone());
-                lock(&self.recovery).ready.remove(&id);
+                let mut rec = lock(&self.recovery);
+                rec.ready.remove(&id);
+                rec.held.insert(id.clone());
                 true
             }
         }
@@ -741,6 +752,7 @@ impl AppCore {
         let started = Arc::new(AtomicBool::new(false));
         *lock(&self.running) = Some(Running {
             plan_id: plan_id.to_string(),
+            version_id: v.id.0.clone(),
             cancel: cancel.clone(),
             started: started.clone(),
         });
@@ -881,7 +893,8 @@ impl AppCore {
         let scan = self.scan(false);
         scan.versions
             .iter()
-            // R6-4: never a version the person hid.
+            // R6-4: never a version the person hid. A removed one needs no test of its own:
+            // `removed` is only ever sent on an old install, left out here already.
             .filter(|v| v.id.0 != after && !v.code.is_test() && !v.old_install && !v.hidden)
             .filter(|v| v.played_account_count >= 2)
             .filter(|v| {

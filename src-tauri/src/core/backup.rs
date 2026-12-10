@@ -168,8 +168,10 @@ impl AppCore {
     }
 
     /// "Back up now" on the Backups page: each version (every version shown in the list
-    /// when `version_ids` is absent: hidden versions are left out, an old install that is
-    /// not hidden is in; a list given is honoured as it is) into the backup folder,
+    /// when `version_ids` is absent: hidden and removed versions are left out, an old
+    /// install neither hidden nor removed is in, both as `scan` sends them, so one that
+    /// needs the person is in (R7-1); a list given is honoured as it is) into
+    /// the backup folder,
     /// with no picker, as one set. Refused as a whole (`busy`, a backup folder that cannot
     /// be used, an unknown version) with an error; a version that cannot be backed up
     /// (its game is running, nothing to back up, no room) is refused on its own line with
@@ -187,13 +189,15 @@ impl AppCore {
                 .collect::<Result<_, _>>()?,
             None => {
                 let scan = self.current_scan();
-                let hidden = {
-                    let st = lock(&self.state);
-                    Self::hidden_in(&scan, &st.app)
+                let hiding = {
+                    let (prefs, app) = self.snapshot();
+                    self.hiding_in(&scan, &prefs, &app)
                 };
                 let mut vs: Vec<Version> = scan
                     .versions()
-                    .filter(|v| !hidden.contains(&v.id.0))
+                    .filter(|v| {
+                        !hiding.hidden.contains(&v.id.0) && !hiding.removed.contains(&v.id.0)
+                    })
                     .cloned()
                     .collect();
                 vs.sort_by_key(|v| (v.old_install, v.code.rail_order()));

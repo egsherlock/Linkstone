@@ -37,6 +37,7 @@
     "allow-dismiss-question",
     "allow-dismiss-found-linked",
     "allow-set-version-hidden",
+    "allow-set-version-removed",
     "allow-backups-overview",
     "allow-back-up-now",
     "allow-set-backup-settings",

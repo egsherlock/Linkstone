@@ -157,8 +157,29 @@ To build next (the owner has agreed the shape of 1; the rest are drawn or asked 
    unverified. The app crate cannot be type-checked for macOS or Linux on this PC (native
    build scripts fail first); CI does that.
    Put to the owner and not answered: what to call full backups on screen now that
-   restore points are already called backups; whether to add "Remove from list" for an
-   old install (gone from the list and from Hidden, nothing on disk touched).
+   restore points are already called backups.
+   **"Remove from list" for an old install is built** (his yes, 2026-12-10;
+   `docs/DECISIONS.md`): the row's button, a "Removed from the list" section in Settings
+   with "Put back", command `set_version_removed`. Independently reviewed (R7-1 to R7-9,
+   no blocker, all fixed): a removed or hidden version that needs the person comes back
+   into the list until that is settled. Open: the button reads "Remove", not the approved
+   "Remove from list" (width), waiting for his word; on a version that is back because it
+   needs the person, "Remove" and "Hide" are still offered and do nothing visible; a
+   recovery attention item carries no version id on the wire, so its notice shows the open
+   page's account names and "Show in File Explorer" can be refused when another version's
+   page is open (older than this feature; needs a wire change); the app-only paths of
+   "needs the person" (an attention item, a look-only hold from recovery, a running
+   change) have no test of their own. All new wording is marked unreviewed.
+   **Logo A is in** (his choice): the mark, the app icon and the six icon files; the
+   icon's 16 to 48 px sizes draw the mark larger. The exe's own icon is only seen after a
+   rebuild and has not been looked at on the taskbar.
+   **The GitHub page and the release workflow are written** (`README.md`,
+   `docs/images/`, `.github/workflows/release.yml`): the workflow has never run. For the
+   owner: no LICENSE file; the repo is private, so nobody else can download until it is
+   public; no code signing; the app identifier is still provisional and the README names
+   its data folder; `package.json` says 0.0.0 and is not checked; there is no changelog
+   file. A banner (logo A on a stone) is drawn in
+   `.dev/screenshots/proposals/branding/` and waits for his word before it goes on the page.
    **The rail's highlight stays in its group** (his word, 2026-12-10): it slides between
    versions and between Backups, History and Settings, and fades between the two groups.
    Checked frame by frame in the dev browser (`.dev/screenshots/94-rail-*.png`), not in

@@ -87,6 +87,8 @@ export class MockBackend implements Backend {
   private settings: Settings;
   /** Like the core's app settings file: the versions the person hid (`setVersionHidden`). */
   private hiddenVersions = new Set<string>();
+  /** The old installs the person removed from the list (`setVersionRemoved`), stored like hidden ones. */
+  private removedVersions = new Set<string>();
   private plans = new Map<string, { plan: Plan; req: BuildPlanRequest }>();
   private historyList: MockHistory[] = [];
   private gameClosesAt: Record<string, number> = {};
@@ -106,6 +108,7 @@ export class MockBackend implements Backend {
     if (lookOnly !== undefined) this.w.lookOnlyBuild = lookOnly;
     this.speed = opts.speed ?? 1;
     this.hiddenVersions = new Set(this.w.hidden ?? []);
+    this.removedVersions = new Set(this.w.removed ?? []);
     this.settings = {
       link: { ...defaultLinkSet },
       includeOldAccounts: false,
@@ -314,6 +317,48 @@ export class MockBackend implements Backend {
     return 'needsPick';
   }
 
+  /**
+   * A version that needs the person is shown whatever was stored (review R7-1), by the core's
+   * own list (`view::needs_you`): a link that went (the patch and small-fix cards, and the
+   * account questions about a link), an unfinished run, Linkstone's own record damaged or
+   * moved, the main's folder missing, or recovery holding it. Not a settings reset, the
+   * "outside folder" question, or anything that only offers something. The stored hidden or
+   * removed mark is kept and applies again once that is settled.
+   */
+  private needsPerson(v: MockVersion): boolean {
+    const r = this.w.recovery;
+    if (r.safeMode?.includes(v.id) || r.waitingForGame?.includes(v.id)) return true;
+    const card = this.card(v);
+    if (card.kind === 'lookOnly')
+      return ['waitingToTidy', 'historyDamaged', 'restorePointsMoved', 'mainFolderMissing'].includes(card.reason) || !!card.recoveryStep;
+    if (card.kind === 'accountQuestion') return card.question !== 'outsideFolder';
+    return card.kind === 'patchUnlinked' || card.kind === 'smallFix';
+  }
+
+  /**
+   * Like the core's `Hiding::of`: removed only while it is an old install; a version that needs
+   * the person is neither (R7-1). Then the list is never empty: if nothing would be shown, no
+   * version is sent as hidden; only if still nothing would be, none is sent as removed (R7-6).
+   */
+  private marks(id: string): { hidden: boolean; removed: boolean } {
+    const stored = (v: MockVersion) => {
+      const free = !this.needsPerson(v);
+      return { hidden: free && this.hiddenVersions.has(v.id), removed: free && v.oldInstall && this.removedVersions.has(v.id) };
+    };
+    const all = this.w.versions.map(stored);
+    const shown = (m: { hidden: boolean; removed: boolean }) => !m.hidden && !m.removed;
+    const keepHidden = all.some(shown);
+    const keepRemoved = keepHidden || all.some((m) => !m.removed);
+    const m = stored(this.version(id));
+    return { hidden: keepHidden && m.hidden, removed: keepRemoved && m.removed };
+  }
+
+  /** Shown in the list as the core counts it: neither hidden nor removed. */
+  private shownNow(id: string) {
+    const m = this.marks(id);
+    return !m.hidden && !m.removed;
+  }
+
   private summary(v: MockVersion): VersionSummary {
     const card = this.card(v);
     const state = versionState(card, v.mainId);
@@ -323,7 +368,7 @@ export class MockBackend implements Backend {
       code: v.code,
       expansion: v.expansion,
       oldInstall: v.oldInstall,
-      hidden: this.hiddenVersions.has(v.id),
+      ...this.marks(v.id),
       lastPlayed: dated.sort().at(-1) ?? null,
       playedAccountCount: v.accounts.filter((a) => this.played(a)).length,
       firstRunState: this.firstRunState(v),
@@ -376,7 +421,7 @@ export class MockBackend implements Backend {
 
   private nextVersion(after: string): string | null {
     const candidates = this.w.versions
-      .filter((v) => v.id !== after && !v.oldInstall && !v.mainId && !v.putOff && !isTestVersion(v.code) && !v.lookOnly)
+      .filter((v) => v.id !== after && !v.oldInstall && !v.mainId && !v.putOff && !isTestVersion(v.code) && !v.lookOnly && this.shownNow(v.id))
       .filter((v) => v.accounts.filter((a) => this.played(a)).length >= 2)
       .map((v) => this.summary(v))
       .sort((a, b) => (b.lastPlayed ?? '').localeCompare(a.lastPlayed ?? ''));
@@ -1093,7 +1138,7 @@ export class MockBackend implements Backend {
     if (folder.state === 'notChosen') throw { code: 'destinationNotUsable', detail: 'notChosen' } satisfies UiError;
     if (folder.state === 'notUsable') throw folder.refused === 'insideGame' ? ({ code: 'destinationInsideGame' } satisfies UiError) : ({ code: 'destinationNotUsable', detail: folder.refused } satisfies UiError);
     const seed = this.w.backups ?? {};
-    const ids = versionIds ?? this.w.versions.filter((v) => !this.hiddenVersions.has(v.id)).map((v) => v.id);
+    const ids = versionIds ?? this.w.versions.filter((v) => this.shownNow(v.id)).map((v) => v.id);
     this.backupCancelled = false;
     const setId = this.nextId('set');
     const when = new Date().toISOString();
@@ -1287,11 +1332,28 @@ export class MockBackend implements Backend {
   /** Like the core: an unknown version and hiding the last one still shown are refused. */
   async setVersionHidden({ versionId, hidden }: { versionId: string; hidden: boolean }) {
     this.version(versionId);
-    if (hidden && !this.w.versions.some((v) => v.id !== versionId && !this.hiddenVersions.has(v.id))) {
+    if (hidden && !this.w.versions.some((v) => v.id !== versionId && this.shownNow(v.id))) {
       throw { code: 'unknown', detail: 'lastVersionShown: the last version still shown cannot be hidden' } satisfies UiError;
     }
     if (hidden) this.hiddenVersions.add(versionId);
     else this.hiddenVersions.delete(versionId);
+  }
+
+  /**
+   * Like the core: removing is refused for an unknown version, one that is not an old install now,
+   * and the last version still shown. Putting back always works, also for an id no longer found.
+   */
+  async setVersionRemoved({ versionId, removed }: { versionId: string; removed: boolean }) {
+    if (!removed) {
+      this.removedVersions.delete(versionId);
+      return;
+    }
+    const v = this.version(versionId);
+    if (!v.oldInstall) throw { code: 'unknown', detail: 'notAnOldInstall: only an old install can be removed from the list' } satisfies UiError;
+    if (!this.w.versions.some((x) => x.id !== versionId && this.shownNow(x.id))) {
+      throw { code: 'unknown', detail: 'lastVersionShown: the last version still shown cannot be removed' } satisfies UiError;
+    }
+    this.removedVersions.add(versionId);
   }
 
   async pickFolder() {

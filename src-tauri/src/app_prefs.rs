@@ -1,5 +1,5 @@
 //! The app's own preferences that the detection crate's `preferences.json` has no field
-//! for: the link switches, the hidden versions, "Include old accounts", the
+//! for: the link switches, the hidden and removed versions, "Include old accounts", the
 //! dismissed "already linked" note and the full backups' settings. Answered account questions moved to
 //! `preferences.json`; older files that still hold some are read once and moved. One small JSON file beside
 //! `preferences.json` in the app data folder, written atomically through [`ScopedFs`]
@@ -31,26 +31,55 @@ const MIGRATE_MAX_BYTES: usize = 64 * 1024 * 1024;
 /// At most this many hidden version ids are kept. Past it, ids of versions no longer
 /// found are dropped first; a version still found is never shown again on its own.
 pub const MAX_HIDDEN_VERSIONS: usize = 64;
+/// At most this many removed version ids are kept, capped as [`MAX_HIDDEN_VERSIONS`] is.
+pub const MAX_REMOVED_VERSIONS: usize = 64;
 
 /// Hides or shows `id`. When the set is over [`MAX_HIDDEN_VERSIONS`], ids not in `found`
 /// (versions no longer found) are dropped, in id order, until it fits or none is left.
 pub fn set_hidden(app: &mut AppPrefs, id: &str, hidden: bool, found: &BTreeSet<String>) {
-    if hidden {
-        app.hidden_versions.insert(id.to_string());
+    set_capped(
+        &mut app.hidden_versions,
+        id,
+        hidden,
+        found,
+        MAX_HIDDEN_VERSIONS,
+    );
+}
+
+/// Removes `id` from the list or puts it back. Capped at [`MAX_REMOVED_VERSIONS`] as
+/// [`set_hidden`] is. Leaves `hidden_versions` as it is.
+pub fn set_removed(app: &mut AppPrefs, id: &str, removed: bool, found: &BTreeSet<String>) {
+    set_capped(
+        &mut app.removed_versions,
+        id,
+        removed,
+        found,
+        MAX_REMOVED_VERSIONS,
+    );
+}
+
+fn set_capped(
+    set: &mut BTreeSet<String>,
+    id: &str,
+    on: bool,
+    found: &BTreeSet<String>,
+    max: usize,
+) {
+    if on {
+        set.insert(id.to_string());
     } else {
-        app.hidden_versions.remove(id);
+        set.remove(id);
     }
-    let stale: Vec<String> = app
-        .hidden_versions
+    let stale: Vec<String> = set
         .iter()
         .filter(|h| !found.contains(*h))
         .cloned()
         .collect();
     for s in stale {
-        if app.hidden_versions.len() <= MAX_HIDDEN_VERSIONS {
+        if set.len() <= max {
             break;
         }
-        app.hidden_versions.remove(&s);
+        set.remove(&s);
     }
 }
 
@@ -106,6 +135,12 @@ pub struct AppPrefs {
     /// hide or show a version. Ids of versions no longer found are kept (they may come
     /// back), up to [`MAX_HIDDEN_VERSIONS`] in all.
     pub hidden_versions: BTreeSet<String>,
+    /// The old installs the person removed from the list, by id (`set_version_removed`).
+    /// Kept out of `Settings` as `hidden_versions` is, and independent of it. An id counts
+    /// only while its version is an old install; an id whose version Battle.net lists
+    /// again is dropped the next time detection sees it listed. An older file without
+    /// this reads as none removed. Up to [`MAX_REMOVED_VERSIONS`].
+    pub removed_versions: BTreeSet<String>,
     /// Older files only: answered questions, moved into `preferences.json` at start
     /// ([`take_dismissed_questions`]) and never written again.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -195,6 +230,7 @@ impl Default for AppPrefs {
             link: LinkSet::default(),
             include_old_accounts: false,
             hidden_versions: BTreeSet::new(),
+            removed_versions: BTreeSet::new(),
             dismissed_questions: BTreeMap::new(),
             found_linked_dismissed: BTreeSet::new(),
             backups: Vec::new(),

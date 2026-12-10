@@ -174,6 +174,13 @@ pub async fn set_version_hidden(core: Core<'_>, version_id: String, hidden: bool
     blocking(core, move |c| c.set_version_hidden(&version_id, hidden)).await
 }
 
+/// "Remove from list" on an old install, and "Put back" in Settings. Every build (only
+/// the app's own settings file is written). The interface scans again afterwards.
+#[tauri::command]
+pub async fn set_version_removed(core: Core<'_>, version_id: String, removed: bool) -> Res<()> {
+    blocking(core, move |c| c.set_version_removed(&version_id, removed)).await
+}
+
 // ---------------------------------------------------------------------------------------
 // Opening things (native dialog and the opener plugin, from Rust only)
 

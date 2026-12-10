@@ -425,7 +425,7 @@ The full list, request and response shapes are `src/api/CONTRACT.md`; the names 
 | Group | Commands |
 |---|---|
 | Start and look | `app_info`, `recover_pending`, `scan`, `version_detail`, `list_characters`, `propose_main`, `blockers`, `history`, `copy_report` |
-| Choices that write only preferences | `set_main`, `put_off_first_run`, `get_settings`, `set_settings`, `set_account_prefs`, `dismiss_question`, `dismiss_found_linked`, `set_version_hidden` |
+| Choices that write only preferences | `set_main`, `put_off_first_run`, `get_settings`, `set_settings`, `set_account_prefs`, `dismiss_question`, `dismiss_found_linked`, `set_version_hidden`, `set_version_removed` |
 | Changing game files (6.9) | `build_plan` (link, repair, update, change main, unlink all, unlink chosen accounts), `apply_plan`, `cancel_waiting`, `preview_undo` and `undo` (optionally for chosen accounts); `recover_pending` acts only in the `changes` build |
 | Backup, in every build (6.13) | `backup_everything`, `cancel_backup` |
 | Not built | `set_update_notice` (answers `notAvailableYet` in every build) |
@@ -465,14 +465,35 @@ because the interface needs them. Any of those the interface copies into "Copy r
 the interface's to mask. The error's fields, the journal and restore point records keep
 the full paths.
 
-`scan` sends every version found, old installs and hidden versions included, each marked
-(`oldInstall`, `hidden`), old installs after the others; where each sits is the interface's.
-Which versions are hidden is stored per version in `app-settings.json` (`hiddenVersions`,
-set only by `set_version_hidden`, never by `set_settings`; ids of versions no longer found
-are kept, up to 64 in all; past that, ids of versions no longer found are dropped first,
-in id order). Hiding leaves a
-version out of `back_up_now` with no list and nothing else in Rust: start-up recovery, the
-game check, plans, runs, Undo and History ignore it (DECISIONS 2026-12-09, late). The core never sends display text except names. Status is not
+`scan` sends every version found, old installs, hidden and removed versions included, each
+marked (`oldInstall`, `hidden`, `removed`), old installs after the others; where each sits
+is the interface's. Which versions are hidden is stored per version in `app-settings.json`
+(`hiddenVersions`, set only by `set_version_hidden`, never by `set_settings`; ids of
+versions no longer found are kept, up to 64 in all; past that, ids of versions no longer
+found are dropped first, in id order). Which old installs were removed from the list is
+stored beside it the same way (`removedVersions`, set only by `set_version_removed`, the
+same cap), independent of hiding; an older file without it reads as none removed. A
+removed id counts only while its version is an old install: `removed` is sent false for
+any other, and detection drops the stored id of a version Battle.net lists again
+(reinstalled), so a later uninstall shows it rather than hiding it on its own; a stored id
+whose version is not found (a drive unplugged) or whose Battle.net list cannot be read is
+kept. A version that needs the person is sent neither hidden nor removed, whatever is
+stored (R7-1): its evaluation says something is broken or unfinished
+(`linkstone_scan::view::needs_you`: a run unfinished, history or restore points damaged or
+moved, the main missing, a broken link or a `needsFixing` row; not an update available,
+accounts to link, `outsideFolder` or the other look-only reasons), or the app knows of an
+attention item from recovery or a run (a leftover temporary item aside), a recovery that
+left it look-only, or a change running on it. The stored sets are not changed by this: once
+settled it is hidden or removed again. The list is never empty: when no version found
+would be shown, the hidden ones are shown, and only if every one is removed are the
+removed ones shown too; the next `set_version_hidden` or `set_version_removed` that is not
+refused stores that (a refused one changes nothing, in memory or on disk). All of this is
+worked out in one place, `Hiding` in `src-tauri/src/core.rs`, used by `scan`,
+`version_detail`, `back_up_now` and both commands' refusals, so every one counts what is
+really sent. Hiding and removing leave a version out of `back_up_now`
+with no list and of `nextVersion`, and nothing else in Rust: start-up recovery, the game
+check, plans, runs, Undo and History ignore both (DECISIONS 2026-12-09, late, and
+2026-12-10). The core never sends display text except names. Status is not
 sent: the interface works it out from the account and card data, so card, rail and rows
 cannot disagree (`CONTRACT.md` "Status rules").
 
@@ -564,7 +585,7 @@ Decided 2026-12-09 (FAILURE-MODES A-05), built:
   the folder alone is unverified.
 - **App data** (Tauri's app local data folder, named after the identifier): preferences
   (`preferences.json`, `app-settings.json`, which also holds the full backups' settings and
-  the hidden versions; an older one's `showHiddenVersions` is read and dropped),
+  the hidden and removed versions; an older one's `showHiddenVersions` is read and dropped),
   the record of full backups (`backups.json`), one ledger per backup
   (`backup-ledgers/<backup id>.json`), and logs. Losing it loses nothing that matters to the
   game (AP-02); the backups themselves stay where they were saved. The record used to sit in
@@ -912,9 +933,30 @@ app and, clearly named, an Apple silicon build with `changes` for a Mac tester's
 is an option. The macOS bundle settings are in `src-tauri/tauri.macos.conf.json`, merged
 only when building on macOS. It has not been run as of this writing (no run is listed).
 
-Windows releases (not written yet): a `release.yml` on a `v*` tag or by hand, building the
-exe, renamed `Linkstone-<version>.exe` with its SHA-256, into a **draft** release. The owner
-publishes the draft by hand. No tag, push or release happens without the owner's word.
+Windows releases: `release.yml` (written 2026-12-10, **never run**), on a pushed `v*` tag or
+by hand. Three jobs:
+
+1. `version` (`ubuntu-latest`, seconds): reads the version from the root `Cargo.toml`
+   (`[workspace.package]`, inherited by every crate) and `src-tauri/tauri.conf.json`, fails
+   if they differ, and on a tag push fails unless the tag is `v` plus that version.
+   `package.json` stays `0.0.0` (private) and is not checked.
+2. `build` (`windows-latest`): every gate of `test.yml`'s Windows job (the ban grep, fmt,
+   clippy, `cargo test --workspace`, clippy and tests with `changes`, the bindings diff,
+   `npm ci`, typecheck, lint, `npm run test`), then `npm run app:build`, then the exe
+   copied to `out/Linkstone-<version>.exe` with `Linkstone-<version>.exe.sha256` (the
+   `sha256sum` format), uploaded as a 7-day artifact. The Rust cache is read, never saved.
+   A marked, commented place for code signing sits between the build and the hash.
+3. `release` (`ubuntu-latest`, the only job with `contents: write`, plus `actions: read`):
+   fetches the artifact with `gh run download`, refuses if a release or draft for the tag
+   already exists, and runs `gh release create --draft` with both files and notes holding
+   the SHA-256 and how to check it with `Get-FileHash`. Run by hand, the draft names the
+   tag on the built commit; GitHub makes the tag only when the draft is published.
+
+No action beyond those `test.yml` already pins; no secret beyond `GITHUB_TOKEN`. No build
+provenance attestation: on a private repo it needs GitHub Enterprise Cloud, so it can be
+added once the repo is public. The Linux and macOS test jobs run on the tag through
+`test.yml`, not as a condition of the release. The owner publishes the draft by hand. No
+tag, push or release happens without the owner's word.
 
 ### 8.3 Minutes and money (private repo)
 
@@ -989,13 +1031,13 @@ says.
 
 **Not built:** the opt-in update notice (6.8); waiting for the Battle.net app while it
 updates a version (`battleNetBusy` is always false); a ReFS self-test (FAILURE-MODES
-FS-02); "Check my files" for a damaged history (CR-03); a Windows release workflow; code
-signing; a real process kill test.
+FS-02); "Check my files" for a damaged history (CR-03); code signing; a real process kill
+test.
 
 **Not verified:** any run of a `changes` build against a real install; the four game-option
 copies being accepted by the game at login; the app opened on a Mac, anything against the
 game on a Mac, and whether the Mac game saves addon settings through a symlinked folder;
-`mac-app.yml` (never run); the exhaustive engine suite in CI; Windows code signing; SmartScreen; the missing-WebView2
+`mac-app.yml` (never run); `release.yml` (written, never run; 8.2); the exhaustive engine suite in CI; Windows code signing; SmartScreen; the missing-WebView2
 path; startup time.
 
 **Next, in order:** run the exhaustive suite and `src-tauri/tests/changes.rs` green on
