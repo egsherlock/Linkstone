@@ -1,104 +1,195 @@
+<div align="center">
+
+<img src="src/assets/linkstone-mark.svg" alt="Linkstone's mark: two linked stones" width="88">
+
 # Linkstone
 
-One setup for every World of Warcraft licence on your account.
+**One setup for every World of Warcraft licence on your Battle.net account.**
 
-If you own more than one WoW licence on a Battle.net account, each licence keeps its own
-addon settings, keybinds, macros and HUD layout. Linkstone links your other accounts to
-your main:
+[![Tests](https://github.com/egsherlock/Linkstone/actions/workflows/test.yml/badge.svg)](https://github.com/egsherlock/Linkstone/actions/workflows/test.yml)
 
-- **Addon settings follow your main by themselves.** A linked account uses your main's
-  addon settings directly, so a change made once shows up everywhere.
-- **Keybinds, macros and HUD layout are brought over** from your main, and Linkstone tells
-  you when they have changed and offers to update the others. Camera, nameplates, chat
-  options and gameplay options can be brought over too, as chosen settings only (off by
-  default).
-- **Everything it replaces is backed up first.** Any change can be undone from History.
-- **It finds every installed WoW version** by itself: Retail, Classic, Classic Era,
+### [Download for Windows](https://github.com/egsherlock/Linkstone/releases/latest)
+
+Windows 10 and 11 · no installer · no administrator rights
+
+</div>
+
+> [!NOTE]
+> **Linkstone is in early testing, and there is no download yet.** So far only its author
+> has used it on a real game install. The first download will appear on the
+> [Releases page](https://github.com/egsherlock/Linkstone/releases).
+
+<p align="center">
+  <img src="docs/images/home-linked.png" width="820"
+       alt="Linkstone's home screen for Retail: WoW1 is the main, and WoW2 to WoW5 are each marked Linked, with their characters in class colours">
+</p>
+
+If you have more than one WoW licence on one Battle.net account (WoW1, WoW2 and so on),
+each one keeps its own addon settings, keybinds, macros and HUD layout. Set something up
+on one and the others don't get it. Linkstone links your other accounts to your main, so
+you set things up once.
+
+## What it does
+
+- **Addon settings follow your main.** A linked account uses your main's addon settings
+  directly. Change something once and every linked account has it.
+- **Keybinds, macros and HUD layout are copied over** from your main. When they change,
+  Linkstone tells you and updates the others in one click.
+- **Camera, nameplates, chat and gameplay options** can be copied too, if you switch them
+  on (they are off to start with).
+- **It finds every WoW version you have installed:** Retail, Classic, Classic Era,
   Burning Crusade Anniversary, Forever and the test realms. Each version is linked on its
   own; nothing is ever linked between versions.
 - **It notices when a game update unlinks an account** and fixes it in one click.
+- **Full backups whenever you want:** "Back up now" copies the settings of every version
+  to a folder you can open, and checks every file.
 
-It is one small program that needs no administrator rights and no installer. Windows comes
-first; a Mac version may follow later as a preview.
+## How it works
 
-## State of the build (2026-12-09)
+1. **Pick your main.** The account whose setup you want everywhere.
+2. **Choose accounts.** Switch on the accounts that should follow your main.
+3. **Choose what to copy.** Addon settings always; keybinds, macros, HUD layout and the
+   rest as you like. Press **Link now**.
 
-Built, not released. The Windows exe (`npm run app:build`) is the whole app: it finds this
-PC's installs, accounts and characters (with class colours where the game records a
-class), shows what it will do, and links, copies, updates and undoes. "Back up everything
-now" copies a version's whole settings folder to a folder you pick outside the game and
-checks every file. The part that changes files (the engine) is the Cargo feature `changes`,
-which that build switches on. Without it (`npm run app:dev`, `npm run app:build:look-only`)
-the app only looks: every write under a game folder is refused in code. The engine has been
-tested on fake installs, including crashes at every step, on Windows and Linux, reviewed
-independently four times (the last found nothing that stands in the way of a first
-supervised run on one real account on Windows), and rehearsed on a copy of a real install
-with the original left unchanged. When this was written, no build that changes files had
-been run against a real install. Not built yet: the opt-in notice after a game update,
-and noticing when the Battle.net app is busy updating a version. The four game-option
-copies (camera, nameplates, chat options, gameplay options) stay off by default until an
-in-game test shows the game accepts the merged file. On macOS every Rust test passes on
-GitHub's test runner, including the app's end-to-end tests on fake installs; the app has
-never been opened on a Mac, and nothing has run against the game on a Mac. The exe is not code-signed, and what SmartScreen does with it, and what happens on
-a PC without WebView2, have not been tried.
+<p align="center">
+  <img src="docs/images/link-accounts.png" width="820"
+       alt="The Accounts step of linking: WoW2, WoW3 and WoW4 are switched on to link to WoW1, WoW6 is left out, and a progress bar shows Main, Accounts and What to copy">
+</p>
 
-## Build, test and run
+## Is it safe?
+
+- **Everything it replaces is backed up first.** Any change can be undone from History.
+- **Nothing changes while that version of the game is running.** Linkstone waits for you
+  to close it.
+- **Nothing changes until you press the button** on a screen that says what will change.
+- **It never merges two accounts' settings.** One side is used; the other is kept as a
+  backup.
+- **It never deletes your backups** by itself.
+- **It only touches your own game folders**, its own settings folder and the backup
+  folder you choose. It needs no administrator rights.
+- **It never asks for your Battle.net login or password**, and has nothing in it that
+  sends data anywhere: no account, no analytics.
+
+<p align="center">
+  <img src="docs/images/history.png" width="820"
+       alt="The History screen: each link and keybind update by version and date, each with an Undo button">
+</p>
+
+## Install
+
+1. **Download** `Linkstone-<version>.exe` from the
+   [latest release](https://github.com/egsherlock/Linkstone/releases/latest).
+2. **Put it anywhere you like**, for example your Desktop. There is no installer.
+3. **Double-click it.** Windows may say "Windows protected your PC". Click
+   **More info**, then **Run anyway**.
+
+<details>
+<summary><b>Why does Windows warn me, and how can I check the download?</b></summary>
+
+<br>
+
+Windows warns about any new program that isn't signed with a paid certificate, and
+Linkstone isn't signed yet. To check that your copy is exactly the one published, open
+PowerShell (right-click Start, then Terminal) and paste:
+
+```powershell
+Get-FileHash "$HOME\Downloads\Linkstone-*.exe"
+```
+
+The long code it prints should match the SHA-256 shown on the release page.
+
+</details>
+
+**WebView2.** Linkstone draws its window with Microsoft's WebView2, which is already part
+of Windows 11 and of an up-to-date Windows 10. If it is missing, Linkstone says so and
+offers to open Microsoft's free download page.
+
+**Updating.** Close Linkstone, download the new exe and put it in place of the old one.
+Your settings, History and backups are kept.
+
+**Removing it.**
+
+1. If you want your accounts to stop following your main, open Linkstone and use
+   **Unlink all accounts** first. Each account keeps its own copy of what it uses now. To
+   put an account's old settings back instead, use **Undo** in History.
+2. Delete the exe.
+3. If you like, delete Linkstone's own settings folder too: paste
+   `%LOCALAPPDATA%\io.github.egsherlock.linkstone` into the File Explorer address bar.
+
+Linkstone's backups stay where they are until you delete them: a `Linkstone` folder inside
+each game version's folder (for example `World of Warcraft\_retail_\Linkstone`), and your
+full backups, in `Documents\Linkstone backups` unless you chose another folder. Deleting
+the first means those changes can no longer be undone.
+
+<p align="center">
+  <img src="docs/images/backups.png" width="820"
+       alt="The Backups screen: the last full backup with a Back up now button, the backup folder in Documents, and a list of earlier full backups">
+</p>
+
+## Questions
+
+**Is this against Blizzard's rules?**
+Linkstone only arranges settings files in your own game folder while the game is closed,
+the same thing players do by hand when they copy settings between accounts. It never reads
+or changes the running game, doesn't automate play, doesn't start several game windows at
+once and doesn't send key presses. Blizzard hasn't reviewed or approved it, so if you're
+unsure, read their terms yourself.
+
+**Do I need to keep it running?**
+No. Linked accounts stay linked when Linkstone is closed. Open it now and then, especially
+after a game patch, to see that everything is still linked.
+
+**Is there a Mac version?**
+Linkstone is built for macOS too, but it has not been released and has never been tried on
+a Mac. Windows comes first.
+
+---
+
+<sub>Linkstone is a fan-made tool. It is not affiliated with or endorsed by Blizzard
+Entertainment. World of Warcraft and Battle.net are trademarks of Blizzard Entertainment,
+Inc.</sub>
+
+<details>
+<summary><b>For developers</b></summary>
+
+<br>
+
+**Stack:** Tauri 2, Rust (stable, MSVC on Windows), React 19, TypeScript, Vite and
+Tailwind 4. One portable exe; the interface can only call narrow commands, and only the
+Rust side touches files.
 
 Needs Node 22, Rust stable with the MSVC toolchain, and Visual Studio Build Tools with a
-Windows SDK (`docs/ARCHITECTURE.md` section 2). Run everything from the repo root.
+Windows SDK. Run everything from the repo root.
 
 ```
 npm ci                       install the web dependencies
-npm run dev                  the interface in a browser, on sample data
-npm run app:dev              the real app window (look-only)
-npm run app:build            portable exe: target/release/linkstone.exe, the app that
-                             changes game files
-npm run app:build:look-only  a look-only exe for testing, in target/look-only/release/
+npm run dev                  the interface in a browser, on sample data (?scenario=<name>)
+npm run app:dev              the real app window, look-only: it never changes game files
+npm run app:build            the exe people use: target/release/linkstone.exe
+npm run app:build:look-only  a look-only exe, in target/look-only/release/
 
-cargo test --workspace                                 Rust tests, fake installs in temp folders only
-LINKSTONE_EXHAUSTIVE=1 cargo test -p linkstone-engine  every crash point (slow)
-cargo test -p linkstone-app --features changes         the app's end-to-end tests
 npm run typecheck && npm run lint && npm run test && npm run build
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace                                 fake installs in temp folders only
+cargo test -p linkstone-app --features changes         the app end to end, on fake installs
+LINKSTONE_EXHAUSTIVE=1 cargo test -p linkstone-engine  every crash point (slow)
+cargo deny check
 ```
 
-`node scripts/screenshots.mjs` captures every screen from the running dev server. Two
-example programs live in `crates/linkstone-scan/examples/`: `scan_summary` reads the real
-install, and `rehearsal` does too unless given `--fake`, so those runs need the owner's
-word (`CLAUDE.md`). `rehearsal --fake` runs a whole 16-step life cycle on a built-in fake.
+Tests never touch a real game install. The part that changes files is the Cargo feature
+`changes`, which `npm run app:build` switches on; without it the app only looks.
 
-## Safety model
+**Releases** are built only by GitHub Actions (`.github/workflows/release.yml`): pushing a
+tag `vX.Y.Z` that matches the version in the root `Cargo.toml` and
+`src-tauri/tauri.conf.json` runs every test, builds `Linkstone-X.Y.Z.exe` with its SHA-256, and makes a
+draft release to publish by hand.
 
-1. Nothing changes while that version of the game is running, and nothing changes until
-   the user presses the button on a screen that says what will change.
-2. Everything replaced is moved into a restore point inside that game version's folder;
-   nothing is deleted except a verified link or Linkstone's own temporary items.
-3. Every step is written to a journal before and after it happens, so a crash is finished
-   or put back at the next start.
-4. Links are made and removed by the program's own code through the operating system,
-   never through a shell; recursive delete and starting other programs are banned by lint.
-5. The interface can only call narrow commands; it has no file access of its own.
+**Docs:** start with `CLAUDE.md` (rules for working in this repo) and `HANDOFF.md` (where
+things stand). Then `docs/ARCHITECTURE.md` (how it is built, tested and shipped, and what
+is not built yet), `docs/DESIGN.md` and `docs/ux/` (what players see),
+`docs/FAILURE-MODES.md` and the four `docs/REVIEW-ENGINE*.md` reviews (safety),
+`docs/COPY-OPTIONS.md` (what is copied), `docs/DECISIONS.md` (dated decisions) and
+`src/api/CONTRACT.md` (the commands between the interface and Rust).
 
-## Docs
-
-- `CLAUDE.md`: rules for anyone working in this repo.
-- `docs/DESIGN.md`: what the user sees and why; the list of things for the owner to confirm.
-- `docs/ux/`: the interface direction and its specs (flow, clarity, motion, polish).
-- `docs/ARCHITECTURE.md`: how it is built, tested and shipped.
-- `docs/FAILURE-MODES.md`: every failure case, the journal and recovery rules, the test list.
-- `docs/REVIEW-ENGINE.md` to `-4.md`: the four independent engine reviews.
-- `docs/COPY-OPTIONS.md`: what each settings file holds and what Linkstone copies.
-- `docs/IMPROVEMENTS.md`: an independent product review, with what is built marked.
-- `docs/RESEARCH.md`, `docs/CHARACTERS.md`, `docs/MAC.md`: the facts the design rests on.
-- `docs/DECISIONS.md`: dated decisions.
-- `src/api/CONTRACT.md`: the commands between the interface and the Rust core.
-
-## What it will never do
-
-Linkstone only arranges settings files on your own PC while the game is closed. It does
-not send key presses, control game windows, start several clients at once or automate
-anything in the game.
-
-## Credits
-
-World of Warcraft is a trademark of Blizzard Entertainment, Inc. Linkstone is a fan-made
-tool and is not affiliated with or endorsed by Blizzard.
+</details>
