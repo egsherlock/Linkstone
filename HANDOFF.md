@@ -67,7 +67,7 @@ in `docs/DECISIONS.md` (top section), then asked for a different shape for them,
 pictures in `.dev/screenshots/proposals/` (not in git). He said "all looks awesome" to the
 flow and Settings pictures, and chose the flat class icons.
 
-Committed locally, not pushed. `target/release/linkstone.exe` was rebuilt at 05:03 on 2026-12-10 from
+Pushed to GitHub (`origin/main`) at `2433000` on 2026-12-10 with the owner's word; anything after that is local only until he says push again. GitHub renders the new front page (checked through its API, not by eye: the repo is private and the in-app browser is not signed in). `target/release/linkstone.exe` was rebuilt at 05:03 on 2026-12-10 from
 `9672a30` (the app that changes files; it has the Backups page with the Documents default,
 the Hidden drawer, the progress bar, the rail highlight change, Remove from list and logo A). No agent has launched it; the owner has not yet tried it.
 - **The step flow** (interface only): linking is three pages, Main, Accounts and "What to
