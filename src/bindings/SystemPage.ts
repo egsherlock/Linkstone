@@ -3,4 +3,4 @@
 /**
  * `open_system_settings` pages.
  */
-export type SystemPage = "ransomwareProtection";
+export type SystemPage = "ransomwareProtection" | "filesAndFolders";

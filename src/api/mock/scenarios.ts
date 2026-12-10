@@ -99,7 +99,7 @@ export interface MockHistorySeed {
 }
 
 export interface ScenarioData {
-  platform: 'windows' | 'macos';
+  platform: 'windows' | 'macos' | 'linux';
   runFromZip: boolean;
   preferencesReadOnly: boolean;
   notFound: boolean;
@@ -689,6 +689,8 @@ export const scenarios = {
     }),
   backupsGameRunning: () => base({ versions: [retail(retail5()), forever()], gameRunningFor: { wowf: 600 } }),
   backupsGameOpened: () => base({ versions: [retail(retail5()), forever()], backups: { gameOpensDuring: 'wow' } }),
+  // One version has too little room: the outcome names the drive on Windows, no place on macOS and Linux.
+  backupsNoSpace: () => base({ versions: [retail(retail5()), forever()], backups: { noSpaceFor: 'wowf' } }),
   backupsElsewhere: () =>
     base({
       versions: [retail(retail5()), forever()],
@@ -1233,7 +1235,7 @@ export const scenarioGroups: { title: string; names: ScenarioName[] }[] = [
     title: 'Backups',
     names: [
       'backupsNone', 'backupsSeveral', 'backupsFolderMissing', 'backupsFolderWarnings', 'backupsFolderNotUsable', 'backupsRecordDamaged',
-      'backupsGameRunning', 'backupsGameOpened', 'backupsElsewhere', 'backupsBusy',
+      'backupsGameRunning', 'backupsGameOpened', 'backupsNoSpace', 'backupsElsewhere', 'backupsBusy',
     ],
   },
   { title: 'Change main and History', names: ['changeMain', 'changeMainMissing', 'backupMissing', 'undoAcrossMain', 'historyThree', 'unlinkAdopted', 'allUnlinked'] },

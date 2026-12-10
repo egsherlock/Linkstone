@@ -8,6 +8,7 @@ use std::path::{Component, Path, PathBuf};
 use linkstone_core::classify::{self, Classification, Context, Kind, OtherSettings};
 use linkstone_core::model::AccountId;
 use linkstone_core::platform::{Node, Platform};
+use linkstone_engine::case_names::{self, CASE_BLIND_GAME};
 
 use crate::detect::{Account, Version};
 use crate::propose::{LinkInput, LinkStates};
@@ -192,11 +193,19 @@ fn missing_drive(platform: &Platform, target: &Path) -> Option<String> {
 }
 
 /// EX-25: a case-sensitive account folder, where `SavedVariables` and `savedvariables` can
-/// both exist. An error means "cannot tell" and refuses the account. Linux is skipped: the
-/// core reports every Linux folder as case-sensitive, and Linux only runs the tests.
+/// both exist. An error means "cannot tell" and refuses the account. On Linux every folder
+/// is case-sensitive while the game, through Wine, reads names without case: there the
+/// account is refused when names in it, in its addon settings folder or among the account
+/// folders differ only in case, or a name Linkstone uses is spelled otherwise (the
+/// engine's `case_names`, the same rule the planner applies; DECISIONS 2026-12-10 night 6).
 fn unsupported_folder(platform: &Platform, account_dir: &Path) -> bool {
-    if cfg!(target_os = "linux") {
-        return false;
+    if CASE_BLIND_GAME {
+        return match (account_dir.parent(), account_dir.file_name()) {
+            (Some(accounts), Some(folder)) => {
+                case_names::account_clash(platform.fs.as_ref(), accounts, folder)
+            }
+            _ => true,
+        };
     }
     platform
         .volumes

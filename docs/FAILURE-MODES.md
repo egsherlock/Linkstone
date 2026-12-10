@@ -29,7 +29,8 @@ are the wording of the morning of 2026-12-09 and say "share"; the words on scree
 such as `_retail_`, `<account>` a folder under `<version>\WTF\Account\`, **P** the settings
 folder being changed (`<version>\WTF\Account\<account>\SavedVariables`), **M** the main
 account's settings folder, **R** a restore point folder, **T** a temporary name beside P.
-"Link" in this file means an NTFS junction unless it says directory symbolic link. User
+"Link" in this file means an NTFS junction unless it says directory symbolic link (on macOS
+and Linux every link Linkstone makes is a relative symbolic link). User
 messages never say junction, symlink, SavedVariables or WTF (when this was written they
 did not say "link" either; since the interface direction of 2026-12-09, "link" is the one
 verb on screen); accounts are named the way the Home screen names them (shown here as
@@ -41,7 +42,9 @@ verb on screen); accounts are named the way the Home screen names them (shown he
 2. Classifying what is at P
 3. Cases: existing state (EX), changing the main (MC), permissions (PM), locks (LK),
    file system (FS), crashes and the journal (CR), the copy step (CP), undo (UN),
-   multi-account safety (MA), the app itself (AP), full backups (BK), macOS outline (MAC)
+   multi-account safety (MA), the app itself (AP), full backups (BK), macOS outline (MAC).
+   Linux cases (added 2026-12-10, night; `LINUX.md`) sit in their families: EX-26, PM-10,
+   PM-11, LK-11, LK-12, FS-16, FS-17, AP-07
 4. Journal and recovery state machine
 5. Amendments to DESIGN.md and RESEARCH.md
 6. Test list for the builders
@@ -354,6 +357,35 @@ gameplay options, off by default) are merged into it (`COPY-OPTIONS.md`).
 - Do: refuse for that account. Message: "WoW2's folder uses a setting Linkstone doesn't
   support." Evidence: SOURCE https://learn.microsoft.com/en-us/windows/wsl/case-sensitivity
 
+**EX-26 Linux: names that differ only in case** (added 2026-12-10, night; `DECISIONS.md`
+item 6, `LINUX.md` 5). Linux file systems keep `SavedVariables` and `savedvariables` apart;
+the game, through Wine, reads names without case, so the two would be one to it.
+- Detect (Linux only, `CASE_BLIND_GAME`): `WTF` or `WTF/Account` spelled otherwise, or
+  with a twin that differs only in case; for an account, a twin of its folder name among
+  the account folders, two names in its folder or in its real `SavedVariables` that differ
+  only in case, or a name Linkstone uses (`SavedVariables`, the copied files) spelled
+  otherwise. A folder that cannot be listed counts as a clash. Also (L5-4): the version
+  folder (`_retail_` beside `_Retail_`), the install folder, or any folder between them and
+  the prefix's `drive_c` has a twin (`case_names::twin_on_path`); a parent that cannot be
+  listed hides no twin there, as Wine could not list it either.
+- When: when the scan reads the version, when a plan is made, when the engine rebuilds the
+  plan under the lock at the start of a run (a changed one is refused as stale), and
+  right before each account is changed (`exec`, the settings tree and the folders above it
+  and that account's folder; L5-6). A twin another tool makes between that last check and
+  the account's own steps is not looked for again: a narrow, recorded gap.
+- Do: the version as a whole is refused like a rearranged settings tree (EX-10; scan:
+  `SettingsTree::NamesDifferOnlyInCase`, engine: `MovedByAnotherTool`); an account is left
+  alone with EX-25's status; a twin found right before an account's change fails that
+  account with nothing changed, and the run goes on. Linkstone only writes the usual
+  spellings, so it never makes a twin itself.
+- Message: EX-10's and EX-25's (`src/text/en.ts`).
+- Test (as built): `crates/linkstone-engine/src/case_names.rs` unit tests;
+  `crates/linkstone-scan/tests/wine_prefix.rs` (settings folder twin and odd spelling,
+  twins inside the settings folder and among copied files, account folder twin, version
+  folder, install folder and `Program Files (x86)` twins, none above `drive_c`, a twin made
+  during a run, nothing created, the usual spellings untouched). Linux only; run in WSL
+  and CI.
+
 ### Changing the main (MC)
 
 The invariant is: exactly one real shared folder per version, and it sits in the main's
@@ -490,6 +522,29 @@ redirected into `%LOCALAPPDATA%\VirtualStore` and appear to succeed. Ship 64-bit
 `asInvoker` manifest. SOURCE (virtualization applies only to 32-bit processes without a
 manifest): https://learn.microsoft.com/en-us/windows/security/application-security/application-control/user-account-control/how-it-works
 
+**PM-10 Linux or macOS: Linkstone run as root** (added 2026-12-10, night). Under `sudo` on
+Linux the current user and the desktop's user both read as root, and a root-owned folder
+says nothing about who plays, so PM-06's check alone would let a root-run app change a game
+folder and leave files its player cannot change.
+- Detect: the process's user is uid 0 (`checks.rs` `decide_session`).
+- Do: look only, never change anything (PM-06's "another user" case).
+- Message: PM-06's (different user).
+- Test (as built): unit test `root_on_linux_or_macos_looks_only` in
+  `crates/linkstone-scan/src/checks.rs`. Not tried under a real `sudo`.
+
+**PM-11 Linux: an immutable file or folder (`chattr +i`)** (added 2026-12-10, night). It
+cannot be changed, renamed or removed even by its owner. SOURCE
+https://man7.org/linux/man-pages/man1/chattr.1.html
+- Detect: not before the change. Linux attributes are not read (`denial.rs` reads flags on
+  macOS only), and an immutable file whose write bits are set does not look read-only, so
+  CP-08's question is not asked. The change fails with `EPERM`, read as access denied.
+- Do: as any refused step: that account is rolled back and left as it was.
+- Message: vague. `denial::explain` finds no flag; for an immutable folder `access(2)`
+  answers `EPERM` and the general "no permission" text is shown, for an immutable file
+  the "unknown" one. Neither says the file is locked. Open: read `FS_IOC_GETFLAGS` and
+  say so.
+- Test: none of its own; the refusal path is the fault-injected access-denied one.
+
 ### Locks (LK)
 
 **LK-01 That version's game is running.** As DESIGN. Match by file identity of the running
@@ -541,6 +596,39 @@ possible if the game check failed; treat as LK-02.
 backups). They store the main's settings once per account; restoring such a backup turns
 links into real copies (EX-17). Restore points must be excluded from Linkstone's own size
 counts and must not contain links (I-11, CP rules).
+
+**LK-11 Linux: a game run through Wine is not seen by file identity** (added 2026-12-10,
+night; `DECISIONS.md` item 6, `LINUX.md` 4). Under Wine the running image
+(`/proc/<pid>/exe`) is the Wine loader, so LK-01's identity match never finds `Wow.exe`,
+and LK-03 never fires (the path can be read). Without another rule the game would look
+closed while it runs.
+- Detect: Linux's process list also carries each process's short name (`/proc/<pid>/comm`,
+  which Wine sets to the program's file name), its threads' short names and the words of
+  its command line (review L5-1: any one of them is enough).
+  Rule 4 of `checks.rs` `game_running`: a process whose short name, a thread's short
+  name, or the last part of a command word after the last `\` or `/`, is one of the version's program names,
+  without regard to ASCII case and wherever it runs from, is that version running
+  (`RunningBecause::ProgramName`). A 15-byte short name may be the kernel's cut of a longer
+  name. The engine's own check (`game.rs`) follows the same rule. A list that cannot be
+  read still counts as running.
+- Do: as LK-01 and LK-02.
+- Message: LK-01's ("Close World of Warcraft").
+- Test (as built): `crates/linkstone-core/src/platform/processes.rs` unit tests;
+  `crates/linkstone-scan/tests/wine_game.rs` (own version only, the engine's check, nothing
+  changes while it runs and everything proceeds after); `crates/linkstone-scan/tests/wine_live.rs`
+  against a real Wine process in CI (`scripts/ci-wine-check.sh process`; whether it has
+  passed is in `HANDOFF.md`). UNVERIFIED with the real game.
+
+**LK-12 Linux: a second copy of the same version blocks this one** (added 2026-12-10,
+night). By name, LK-11 cannot tell where a process runs from: a copy of the same version in
+another prefix or folder, Retail and Forever (both `Wow.exe`), or any program named
+`Wow.exe` counts as this version running.
+- Detect: as LK-11.
+- Do: block, on purpose (`DECISIONS.md` item 6): a needless wait is safe, a missed game is
+  not.
+- Message: LK-01's.
+- Test: `wine_game.rs` (a Unix path elsewhere still counts; Battle.net does not; names that
+  merely contain the program's name do not).
 
 ### File system (FS)
 
@@ -616,6 +704,32 @@ Run on the final path (EX-10).
 **FS-15 Volume serial changes (disk cloned or replaced).** Journal volume serial no longer
 matches. Treat restore points as found if their manifest id matches; links are repaired by
 EX-05.
+
+**FS-16 Linux: an NTFS, FAT or FUSE game folder** (added 2026-12-10, night;
+`LINUX.md` 6). An NTFS game folder is likely shared with Windows, whose junctions and
+records the Linux build cannot read (and the Windows build cannot read Linux symbolic
+links); FAT has no links; other FUSE file systems are network or stacked.
+- Detect: the type from `/proc/self/mountinfo` for the mount holding the folder's real
+  path, else from `statfs`'s magic number (`platform/mounts.rs`). Refused: `msdos`, `vfat`,
+  `exfat` and the rest of the FAT family; `ntfs`, `ntfs3`, `ntfs-3g`, `fuseblk`; `fuse` and
+  every `fuse.*`. Network types (NFS, SMB/CIFS, 9p, sshfs, Ceph, GlusterFS, AFS, WebDAV)
+  are remote (FS-03). Mounts under `/media/` or `/run/media/` are removable (FS-04).
+- Do: refuse the version for changes, as FS-01 and FS-03.
+- Message: FS-01's and FS-03's.
+- Test (as built): `mounts.rs` unit tests; `unix.rs` `fs_supports_links` and
+  `linux_volume_names_come_from_mountinfo` (the real machine's mounts).
+
+**FS-17 Linux: a Battle.net path in a Wine prefix that is ambiguous by case** (added
+2026-12-10, night; `LINUX.md` 3). Battle.net's list holds Windows paths; Linkstone turns
+each into a real one name by name without regard to case, as Wine does. Two folders that
+differ only in case (`World of Warcraft`, `world of warcraft`) would both match.
+- Detect: `detect/wine.rs` `translate` answers `Unusable::Ambiguous`.
+- Do: never guess; that listed install is not used
+  (`ScanProblem::ListedRootAmbiguous`, named in "Copy report"). "Find it myself" can still
+  pick the right folder.
+- Message: none of its own on screen; the version is simply not found.
+- Test (as built): `crates/linkstone-scan/tests/wine_prefix.rs`
+  (`two_folders_that_differ_only_in_case_make_the_path_unusable`).
 
 ### Crashes and the journal (CR)
 
@@ -872,6 +986,17 @@ middle of an account's step; progress is read from the core.
 **AP-06 Copy report leaks personal data.** Replace the Windows user name, Battle.net numbers
 and login names with WoW labels; no email, realm or character names unless the user adds
 them.
+
+**AP-07 Linux: the AppImage does not start without FUSE 2** (added 2026-12-10, night).
+AppImages mount themselves through FUSE 2, which some distributions no longer install
+(Ubuntu 24.04 renamed the package `libfuse2t64`). SOURCE
+https://docs.appimage.org/user-guide/troubleshooting/fuse.html
+- Detect: nothing Linkstone can do; the AppImage's own runtime fails before the app
+  starts.
+- Do: the README and the release notes say to install `libfuse2` or `libfuse2t64`, or to
+  run with `--appimage-extract-and-run`, or to use the `.deb`.
+- Test: `release.yml` `smoke-linux` installs FUSE 2 and starts the AppImage and the
+  installed `.deb` on Ubuntu 22.04 and 24.04; a start without FUSE is not tested.
 
 ### Full backups (BK)
 
@@ -1264,6 +1389,22 @@ Real-machine checks (manual, owner's word required, never automated against a re
 26. Battle.net repair with a `<version>\Linkstone` folder present.
 27. Program Files (x86) install: ACL and whether a normal user can make the change.
 28. Copied keybinds and macros kept after login and logout, on Retail and Forever.
+
+Linux (added 2026-12-10, night; built unless marked)
+29. A Wine-run game counts as running for its own version only, by short name or command
+    word, any case; names that merely contain the program's name do not (LK-11, LK-12):
+    `processes.rs` unit tests, `crates/linkstone-scan/tests/wine_game.rs`.
+30. The same against a real Wine process (`wine_live.rs`, run by
+    `scripts/ci-wine-check.sh process` in CI only); a Windows program under Wine writing
+    through a relative symbolic link (`ci-wine-check.sh link`).
+31. Names that differ only in case refused for a version and for an account, nothing
+    created (EX-26): `case_names.rs`, `wine_prefix.rs`.
+32. Installs found in fake Wine prefixes; an ambiguous path never guessed (FS-17):
+    `wine_prefix.rs`.
+33. File system refuse and network lists from mountinfo (FS-16): `mounts.rs`, `unix.rs`.
+34. Root looks only (PM-10): `checks.rs` unit test.
+35. Not built: a test for an immutable file (PM-11); an AppImage start without FUSE (AP-07).
+36. Manual, never run: the Linux checklist in `LINUX.md` section 9 on a real Wine install.
 
 ## 7. Results to re-check from Rust
 

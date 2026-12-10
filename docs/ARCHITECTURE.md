@@ -8,7 +8,13 @@ UI), Windows first, macOS second, and brought into line with the code twice the 
 machine, and the engine test list; `REVIEW-ENGINE.md`, `REVIEW-ENGINE-2.md` and
 `REVIEW-ENGINE-3.md` and `REVIEW-ENGINE-4.md` are the four independent reviews (a later one
 over an earlier one); `MAC.md` holds the macOS facts;
-`DECISIONS.md` records why.
+`DECISIONS.md` records why; `LINUX.md` holds the Linux facts.
+
+**Since 2026-12-10, night** (`DECISIONS.md` top section) Windows, macOS and Linux are all
+release targets, built by `release.yml` (8.2); macOS and Linux are previews that have never
+been run against a real install. On Linux the game runs through Wine and Linkstone works on
+the files inside the Wine prefix. Sections marked "(2026-12-10)" were brought into line
+then; elsewhere "Windows" in a heading means what it says.
 
 **Where things stand.** Six Rust crates and a React interface are built. Built without the
 Cargo feature `changes` the app is look-only: it refuses every write under a game folder in code; it can still make a
@@ -119,9 +125,11 @@ folder, `target/look-only`, so it can never overwrite the real one or be mistake
 it is for seeing the real window start without a build that can change files
 (`DECISIONS.md`, 2026-12-09 afternoon, "one exe").
 
-**App identifier:** `io.github.egsherlock.linkstone` (in `tauri.conf.json`; provisional,
-the owner has not confirmed it). Once a build has been given to anyone it must not change:
-it names the WebView2 data folder and the app data folder on both platforms.
+**App identifier:** `io.github.egsherlock.linkstone` (in `tauri.conf.json`; final since
+2026-12-10, `DECISIONS.md`). A build has been given out, so it never changes: it names the
+web view's data folder and the app data folder on every system (Windows
+`%LOCALAPPDATA%\io.github.egsherlock.linkstone`, macOS `~/Library/Application Support/...`,
+Linux `~/.local/share/...` or under `$XDG_DATA_HOME`; Tauri's `app_local_data_dir`).
 
 **Windows manifest** (built, `src-tauri/windows/linkstone.exe.manifest`, embedded by
 `build.rs`): 64-bit, `asInvoker`, long-path aware, per-monitor DPI aware. A 32-bit build
@@ -165,6 +173,26 @@ Mitigations, in order: release builds only in CI from a tagged commit; publish S
 hashes; submit each release to Microsoft's WDSI portal before announcing it; sign when
 possible (options in `DESIGN.md` "For the owner to confirm"); never pack the exe with UPX
 or similar.
+
+### 3.6 macOS (2026-12-10)
+
+`npm run app:build:mac` (`tauri build --target universal-apple-darwin --bundles app,dmg
+--features changes`) makes one universal app (Apple silicon and Intel) in a `.dmg`, with
+the settings in `src-tauri/tauri.macos.conf.json`: minimum macOS 12, ad-hoc signed
+(`signingIdentity` `-`), hardened runtime, **not notarized** (no Apple developer account;
+`DECISIONS.md` item 5). A downloaded copy opens only after its quarantine mark is removed
+(`MAC.md` 5). Built only on a macOS runner (`release.yml`); never run on a real Mac.
+
+### 3.7 Linux (2026-12-10)
+
+`npm run app:build:linux` (`tauri build --bundles appimage,deb --features changes`) makes
+an AppImage and a `.deb`, x86_64 only, with the settings in
+`src-tauri/tauri.linux.conf.json` (Tauri merges it only when building on Linux). Built on
+Ubuntu 22.04 (glibc 2.35) so it runs there and on newer systems. The window is WebKitGTK
+4.1: the `.deb` depends on it, the AppImage carries it. AppImages need FUSE 2 on the
+machine (`libfuse2`, `libfuse2t64` on Ubuntu 24.04 and later) or
+`--appimage-extract-and-run` (FAILURE-MODES AP-07). Built only on a Linux runner; the
+game side has never been run (`LINUX.md`).
 
 ---
 
@@ -258,7 +286,7 @@ every crate inherits them with `workspace = true`.
 |---|---|---|
 | Win32 calls (links, identity, volumes, Restart Manager, sessions, message box, shutdown reason) | `windows-sys` 0.101 | core, testkit, app; engine tests (memory measurement) |
 | Unix calls (`statfs`, `renamex_np`/`renameat2`, `fcntl`, `*at` calls, libproc on macOS) | `libc` | core, testkit |
-| Processes with full exe path | `sysinfo` 0.40 (`system` feature only) | scan, app |
+| Processes with full exe path | `sysinfo` 0.40 (`system` feature only). Windows only in the scan crate since 2026-12-10: Linux reads `/proc` and macOS libproc through the core's `NativeProcesses` | scan (Windows), app (the OS version line) |
 | Battle.net's `product.db` | `prost` 0.14, hand-written message structs for the known fields only; no `.proto`, no `build.rs` | scan |
 | Serialisation | `serde`, `serde_json` | all |
 | Time | `jiff` 1.1 (not `chrono`) | all |
@@ -309,15 +337,15 @@ licence allow-list, crates.io only) runs in CI; `Cargo.lock` is committed.
     screens/ components/ state/ logic/ ui/ text/ test/
     dev/                scenario switcher, development builds only
     assets/             Linkstone's mark; version-icons/ (Blizzard's, unaltered)
-  scripts/screenshots.mjs
+  scripts/screenshots.mjs  scripts/ci-wine-check.sh (CI only: the live Wine checks)
   Cargo.toml            workspace: members ["src-tauri", "crates/*"]; versions; lints
   rust-toolchain.toml  clippy.toml  deny.toml
   crates/linkstone-core/  linkstone-testkit/  linkstone-engine/  linkstone-backup/
          linkstone-scan/
   src-tauri/            the app: src/, tests/, capabilities/, windows/ (manifest),
-                        icons/, tauri.conf.json, tauri.macos.conf.json, Info.plist,
-                        build.rs, dev-server.mjs
-  .github/workflows/    test.yml, mac-app.yml
+                        icons/, tauri.conf.json, tauri.macos.conf.json,
+                        tauri.linux.conf.json, Info.plist, build.rs, dev-server.mjs
+  .github/workflows/    test.yml, mac-app.yml, release.yml
   target/  dist/  node_modules/  .dev/   build output and local scratch, git-ignored
 ```
 
@@ -331,7 +359,7 @@ no shell and no child process.
 
 | Module | Does |
 |---|---|
-| `platform` | The traits of 6.3, with `windows` and `unix` implementations; `denial` (why a change was refused: a file open with the program named, the folder itself held, or no permission); `session` (elevated, another user); `processes` (running images matched to a version by identity, including inside a macOS `.app`); `location` (run from a zip, or from App Translocation on macOS) |
+| `platform` | The traits of 6.3, with `windows` and `unix` implementations; `denial` (why a change was refused: a file open with the program named, the folder itself held, or no permission); `session` (elevated, another user); `processes` (running images matched to a version by identity, including inside a macOS `.app`; on Linux also by short name and command word, for a game run through Wine; the native probe over `/proc` and libproc); `mounts` (Linux file system types from `/proc/self/mountinfo`, the refuse and network lists); `location` (run from a zip, or from App Translocation on macOS) |
 | `classify` | What is at a path: K0-K9 of FAILURE-MODES section 2, by identity against the main |
 | `journal` | The write-ahead journal and the per-install lock (6.10) |
 | `restore` | Restore point folders, `manifest.json`, `How to put this back.txt`, checks by size or content (6.10) |
@@ -343,7 +371,8 @@ the answers to questions), `plan` (survey and planner), `steps` (the primitive s
 each is done, probed and put back), `runner` (journals every step), `exec` (runs a plan),
 `recover`, `history` (History and what each account had before linking), `records` (the
 journal's record names and the one shared reader of copy history), `settings` (the
-settings merge, 6.11), `fence` (the version fence), `game` (the game check), `content`
+settings merge, 6.11), `fence` (the version fence), `game` (the game check),
+`case_names` (Linux: names that differ only in case, FAILURE-MODES EX-26), `content`
 (folder descriptions without reading file contents), `attention`, `progress`, `error`.
 
 `linkstone-backup`: `plan` and `run` in `lib.rs`, `walk` (reads the source: list, facts,
@@ -351,7 +380,8 @@ inspect; never follows a link), `names` (the backup folder's name), `times` (car
 modified times over), `describe` (the manifest and the note).
 
 `linkstone-scan`: `product_db`, `detect` (installs, versions, accounts, licence names,
-characters, class, last played), `links` (each account's link state against the main),
+characters, class, last played; `detect/wine` finds Wine prefixes on Linux and turns
+Battle.net's Windows paths into real ones, `LINUX.md` 3), `links` (each account's link state against the main),
 `history` (what the journal says, read without the lock), `propose` (the suggested main,
 its warnings, each account's default), `checks` (game running, drives, cloud folders,
 session, lock: the blockers), `watch` (the main's copied files and settings groups by
@@ -367,7 +397,7 @@ narrow writer, 6.9), `close_guard` (6.14), `wire` (types on the wire), `engine_m
 
 ### 6.3 The platform layer
 
-Everything that differs between Windows and macOS, or that tests must fake, sits behind
+Everything that differs between Windows, macOS and Linux, or that tests must fake, sits behind
 traits in `linkstone_core::platform`. Code outside that module never calls `windows-sys` or
 `libc` directly for file work, and never moves, writes or removes anything except through
 `Fs` and `LinkOps`, so the test kit can fail or "crash" any call.
@@ -377,7 +407,7 @@ traits in `linkstone_core::platform`. Code outside that module never calls `wind
 | `LinkOps` | `create_dir_link(temp, target)` (at a temporary name; fails if it exists, A-04), `inspect(path)` (what is there, read without following the last component), `remove_dir_link` (a verified link, I-7), `recreate_dir_link` (put a link back exactly as it was stored, even a broken one) |
 | `Identity` | `identity` (volume serial and file ID, following links), `identity_no_follow`, `require_real_components` (I-2), `final_path` |
 | `VolumeProbe` | `volume` (file system, link support, remote), `free_space`, `cloud_sync`, `case_sensitive_dir` |
-| `ProcessProbe` | `running_processes` (full exe paths) |
+| `ProcessProbe` | `running_processes` (full exe paths; on Linux also each process's short name, its threads' short names and the words of its command line, as raw bytes), `running_processes_now` (a fresh list, which the engine's checks during a run use; L5-5) |
 | `Clock` | `now` |
 | `Fs` | `move_exclusive` (fails if the destination exists), `replace_file` (the one deliberate replace, for a verified temp file; the engine does not use it), `write_new_file`, `append_sync`, `create_dir`, `read_file`, `read_own_file` (Linkstone's own files, never through a link), `read_dir`, `file_info`, `sync_dir`, `clear_read_only` and `restore_read_only` (unlock a file the user agreed to replace, lock it again on roll-back), `is_system_litter` (Finder's `.DS_Store` and the like, never counted), `remove_own_file`, `remove_own_empty_dir` (both by identity, I-11), `try_lock`, `lock_held` (probes without taking the lock), `hash_file` and `copy_file_fresh` (streamed) |
 
@@ -412,6 +442,14 @@ link's parent folder (`fstatat` without following, `readlinkat` compared with th
 byte for byte, `unlinkat`). On macOS every flush is `F_FULLFSYNC`, the Locked flag counts as
 read-only, Finder's `.DS_Store` never counts as a game file, and App Translocation is
 detected. Details and what is unverified: `MAC.md`.
+
+**Linux** (same `platform/unix.rs`, 2026-12-10): the file system type comes from
+`/proc/self/mountinfo` (`platform/mounts.rs`), else `statfs`'s magic number; the FAT
+family, NTFS in every form and every FUSE type are refused, network types are remote, and
+mounts under `/media/` and `/run/media/` are removable (FAILURE-MODES FS-16). The process
+probe reads `/proc` and keeps each process's short name and command word, so a game run
+through Wine is found by name (6.15). Names that differ only in case are refused in the
+engine and the scan (EX-26). Details and what is unverified: `LINUX.md`.
 
 **Files are copied fresh** (create, write, flush; normal attributes), never with a system
 copy call that would carry a read-only flag over (CP-09). Hashing and copying stream; the
@@ -802,6 +840,21 @@ block reason is registered for exactly that time, so a restart or sign-out also 
 its own reason. While a run is only waiting for the game to close, a close request cancels
 the wait and closes at once: nothing has changed.
 
+### 6.15 Is the game running? (2026-12-10)
+
+One rule, `linkstone_scan::checks::game_running`, answers for the plan, every re-check
+during a run, undo, recovery, backups and the blockers; the engine's own `game.rs` follows
+it. In order: (1) a process list that cannot be read counts as running (LK-03); (2) a
+running image is one of the version's executables by file identity, or on macOS any image
+inside one of the version's `.app` bundles, the bundle by identity (LK-01); (3) a process
+carrying one of the version's program names whose path cannot be read counts (LK-03); (4)
+on Linux only, a process whose short name, any of whose threads' short names, or the last
+part of any word of whose command line is one of the version's program names (L5-1), without regard to case and wherever it runs from,
+counts: under Wine the running image is the loader, so identity cannot see the game
+(LK-11). Rule 4 over-blocks a second copy of the same version, and Retail and Forever
+there, on purpose (LK-12). The probes: Windows `sysinfo`; macOS and Linux the core's
+`NativeProcesses` (libproc; `/proc`).
+
 ---
 
 ## 7. Testing
@@ -816,10 +869,10 @@ Run with `cargo test --workspace`. Every fixture is a fake install built by
 | Crate | Tests |
 |---|---|
 | `linkstone-core` | classification, journal, restore points, own files, streaming, sessions and probes, engine support; `windows_fs`, `windows_links` (real junctions) and `std_behaviour` on Windows; `unix_platform` and `unix_links_and_mac` on Unix |
-| `linkstone-testkit` | the kit itself, including the fence |
+| `linkstone-testkit` | the kit itself, including the fence and the fake Wine prefix (`src/wine.rs`) |
 | `linkstone-engine` | `link`, `safety`, `crash` (7.2), `props` (property tests), `copy_options`, `rehearsal_findings`, `review` and `review2` (the reviews' scenarios), `unix` (where Unix differs). The suite is written to run on Windows, Linux and macOS through the test kit's portable fixtures |
 | `linkstone-backup` | `backup`, on Windows, Linux and macOS (cases that exist on one platform only are gated one by one) |
-| `linkstone-scan` | detection, proposals, status, settings watch, engine findings, view and report (`insta` snapshots) |
+| `linkstone-scan` | detection, proposals, status, settings watch, engine findings, view and report (`insta` snapshots); `wine_game` (a Wine-run game, on every OS through fake process lists), `wine_prefix` (installs in fake Wine prefixes and the case rule, Linux only), `wine_live` (ignored; CI runs it against a real Wine process, 8.1) |
 | `linkstone-app` | `commands` (every command's result against `CONTRACT.md`, and nothing in the fake game folder changed); `changes` (7.4) |
 
 ### 7.2 Crash recovery
@@ -858,9 +911,9 @@ kind including unlinking chosen accounts and undo for chosen accounts, waiting f
 and cancelling, the game opening mid-run, stale plans, a crash and recovery at the next
 start, `busy`, read-only files, a look-only version, the main's folder replaced mid-run,
 links inside a settings folder, undo across a main change, the close guard. After every
-step the disk and what `version_detail` reports are both checked. Written to run on Windows
-and macOS; it runs in the Windows CI job on every push and passed on the macOS runner at
-`b1d14fc`. There are
+step the disk and what `version_detail` reports are both checked. Written to run on Windows,
+macOS and Linux; it runs in the Windows and Linux CI jobs on every push and passed on the
+macOS runner at `b1d14fc`. There are
 no WebDriver tests of the real window.
 
 ### 7.5 Examples that read the real install
@@ -907,12 +960,16 @@ Actions are pinned by commit. Jobs:
 | Job | Runner | Runs |
 |---|---|---|
 | `windows` | `windows-latest` | `npm ci`; the ban grep; `cargo fmt --all --check`; `cargo clippy --workspace --all-targets -- -D warnings`; `cargo test --workspace` (real junctions); `git diff --exit-code src/bindings`; `npm run typecheck`, `lint`, `test`, `build`; `cargo test -p linkstone-app --features changes` (the full app's end-to-end tests); `npm run app:build` (the exe people use, built with `changes`) and the exe uploaded as an artifact for 7 days |
-| `linux` | `ubuntu-latest` | `cargo fmt`; clippy on the workspace without the app crate (it needs WebKitGTK); the tests of the core, test kit, detection, engine and backup (real symlinks) |
+| `linux` | `ubuntu-latest` | Tauri's Linux prerequisites (WebKitGTK 4.1), Wine and Xvfb; `cargo fmt`; clippy on the whole workspace; `cargo test --workspace` (real symlinks), the app included; clippy and tests of the app with `changes`; the bindings diff; the two live Wine checks (`scripts/ci-wine-check.sh process`, then `link`; `LINUX.md` 8); `npm ci`, typecheck, lint, test, build (on a case-sensitive file system) |
 | `deny` | `ubuntu-latest` | `cargo deny check` |
 | `macos` | `macos-latest`, **only weekly, on tags and when run by hand** | clippy without the app crate; the tests of the core, test kit, detection, engine and backup on APFS; then the app crate's tests, look-only and with `changes` (end to end on fake installs). No web or app build |
 
-**Not run in CI:** the exhaustive engine suite; any app build with `changes` on (its tests
-run, the exe is not built).
+**Not run in CI:** the exhaustive engine suite. (The Windows job builds the exe with
+`changes` on every push, and `release.yml` builds every system's download with it.)
+
+**Linux, 2026-12-10:** a first trial run on GitHub showed the whole workspace's tests, the
+app included, passing on Linux. The live Wine checks had not passed at the time of writing;
+`HANDOFF.md` has the latest result.
 
 **What has run (as recorded on GitHub, `gh run view 48285156420`):** on 2026-12-09 the
 workflow was started by hand on `b1d14fc` and all four jobs passed. The macOS job ran 427
@@ -933,38 +990,57 @@ app and, clearly named, an Apple silicon build with `changes` for a Mac tester's
 is an option. The macOS bundle settings are in `src-tauri/tauri.macos.conf.json`, merged
 only when building on macOS. It has not been run as of this writing (no run is listed).
 
-Windows releases: `release.yml` (written 2026-12-10, **never run**), on a pushed `v*` tag or
-by hand. Three jobs:
+Releases: `release.yml` (rewritten 2026-12-10, night, for three systems; `DECISIONS.md`
+top section), on a pushed `v*` tag or by hand. Whether it has run, and how, is in
+`HANDOFF.md`. Jobs:
 
 1. `version` (`ubuntu-latest`, seconds): reads the version from the root `Cargo.toml`
    (`[workspace.package]`, inherited by every crate) and `src-tauri/tauri.conf.json`, fails
    if they differ, and on a tag push fails unless the tag is `v` plus that version.
    `package.json` stays `0.0.0` (private) and is not checked.
-2. `build` (`windows-latest`): every gate of `test.yml`'s Windows job (the ban grep, fmt,
-   clippy, `cargo test --workspace`, clippy and tests with `changes`, the bindings diff,
-   `npm ci`, typecheck, lint, `npm run test`), then `npm run app:build`, then the exe
-   copied to `out/Linkstone-<version>.exe` with `Linkstone-<version>.exe.sha256` (the
-   `sha256sum` format), uploaded as a 7-day artifact. The Rust cache is read, never saved.
-   A marked, commented place for code signing sits between the build and the hash.
-3. `release` (`ubuntu-latest`, the only job with `contents: write`, plus `actions: read`):
-   fetches the artifact with `gh run download`, refuses if a release or draft for the tag
-   already exists, and runs `gh release create --draft` with both files and notes holding
-   the SHA-256 and how to check it with `Get-FileHash`. Run by hand, the draft names the
-   tag on the built commit; GitHub makes the tag only when the draft is published.
+2. Builds, one per system, each running its system's gates first so a release never comes
+   from a failing tree; the Rust cache is read, never saved:
+   - `windows` (`windows-latest`): every gate of `test.yml`'s Windows job, then
+     `npm run app:build`, copied to `Linkstone-<version>-windows.exe`. A marked place for
+     code signing sits before the copy.
+   - `macos` (`macos-latest`): clippy and `cargo test --workspace`, the app with `changes`,
+     then `npm run app:build:mac`; the signature (`codesign --verify`) and both
+     architectures (`lipo`) are checked; `Linkstone-<version>-macos.dmg`. A marked place for
+     notarization.
+   - `linux` (`ubuntu-22.04`, the oldest image, for glibc): Tauri's prerequisites and Wine,
+     clippy and `cargo test --workspace`, the app with `changes`, the two live Wine checks,
+     then `npm run app:build:linux`; the `.deb`'s control, contents and `.desktop` entry
+     and the highest glibc symbol are printed; `Linkstone-<version>-linux.AppImage` and
+     `Linkstone-<version>-linux.deb`.
+3. Smoke starts: a fresh machine with no build tools and no game fetches the download,
+   starts it, takes a screenshot (uploaded even on failure) and fails if the app has exited
+   after 20 seconds, then closes it. `smoke-windows`; `smoke-macos` (the app copied out of
+   the dmg); `smoke-linux` on Ubuntu 22.04 and 24.04 (the AppImage under Xvfb with FUSE 2
+   installed, then the `.deb` installed with apt). With no game the app can only show its
+   "not found" screen; nothing can be changed.
+4. `release` (`ubuntu-latest`, the only job with `contents: write`, plus `actions: read`;
+   runs no project code), only when every build and smoke start passed: fetches the four
+   downloads with `gh run download`, writes `SHA256SUMS.txt` (the `sha256sum` format),
+   refuses if a release or draft for the tag already exists, and runs
+   `gh release create --draft` with the four files, `SHA256SUMS.txt` and notes: a table of
+   downloads, the macOS quarantine line, the Linux commands, the checksums and how to check
+   them on each system. Run by hand, the draft names the tag on the built commit; GitHub
+   makes the tag only when the draft is published.
 
-No action beyond those `test.yml` already pins; no secret beyond `GITHUB_TOKEN`. No build
-provenance attestation: on a private repo it needs GitHub Enterprise Cloud, so it can be
-added once the repo is public. The Linux and macOS test jobs run on the tag through
-`test.yml`, not as a condition of the release. The owner publishes the draft by hand. No
+No action beyond those `test.yml` already pins; no secret beyond `GITHUB_TOKEN`. Not
+added yet: build provenance attestation (possible now the repo is public). The owner
+publishes the draft by hand, or gives his word for one release (he did for `v0.1.0`). No
 tag, push or release happens without the owner's word.
 
-### 8.3 Minutes and money (private repo)
+### 8.3 Minutes and money
 
 GitHub states included Actions usage as money (docs read on 2026-12-09): $12 a month on
 GitHub Free, $18 on Pro. Per-minute rates for standard runners: Linux $0.006, Windows
 $0.010, macOS $0.062, so roughly 190 macOS minutes a month on Free. That is why the macOS
 test job runs only weekly, on tags and by hand, and the Mac app build only by hand. Keep a
-spending limit of $0; `concurrency` cancels superseded runs.
+spending limit of $0; `concurrency` cancels superseded runs. Since 2026-12-10 the repo is
+public, and GitHub's standard runners are free for public repos (`MAC.md` 8), so the
+private-repo limits above no longer bite; the schedule is kept as it is.
 
 ---
 
@@ -1001,12 +1077,13 @@ marked there.
 | **Unsafe platform code** | Confined to the platform layer, the WebView2 check and the close guard; real-NTFS tests on every push, real symlinks on Linux |
 | **Two languages and an IPC boundary** can drift | ts-rs generated types, the command-name and capability tests, mocks typed by the bindings, the CI diff check |
 | **Destructive file code** | Workspace-wide clippy bans, no recursive delete, a walker that never follows links, the version fence, crash and link tests |
-| **macOS**: every test passes on GitHub's macOS runner, but the app has never been opened on a Mac and nothing has run against the game there; a Unix race window the reviews accept (N3-9, no call removes a name only if it is a given inode); no Apple signing | Labelled "Mac: preview, not tested with the game"; no Mac release without Developer ID, notarisation and the `MAC.md` checklist |
+| **macOS**: every test passes on GitHub's macOS runner, but the app has never been opened on a Mac and nothing has run against the game there; a Unix race window the reviews accept (N3-9, no call removes a name only if it is a given inode); no Apple signing | Labelled "Mac: preview, not tested with the game"; released as a preview that says so, ad-hoc signed and not notarized, by the owner's decision of 2026-12-10 (`DECISIONS.md`); the `MAC.md` checklist is still to be run by someone with a Mac |
+| **Linux**: the game runs through Wine; nothing has run against a real Wine install; the game check is by name, and what Wine really reports for the game is checked only with a test program in CI; whether the game saves through a symbolic link under Wine is unproven | Released as a preview and labelled so in Settings; game check fails safe and over-blocks (6.15); NTFS and FUSE refused; the `LINUX.md` checklist for a tester |
 | **Dependency tree** | `cargo deny` in CI, committed lockfile, minimal features |
 
 ---
 
-## 11. Where things stand (2026-12-09, at `af6b961`)
+## 11. Where things stand (2026-12-09, at `af6b961`; Linux and releases added 2026-12-10)
 
 **Built:** detection (installs, versions, accounts, licence names, characters with class
 where the game records one, last played, old installs, hand-added folders, login groups);
@@ -1020,7 +1097,10 @@ builds, with plan ids bound to request, answers and disk, every engine question 
 the close guard and the Windows shutdown reason; one combined History; the interface after
 the polish pass, with class colours and screens for every must-answer question; the Unix
 platform layer; CI on Windows, Linux and (weekly or by hand) macOS; the Mac packaging
-workflow.
+workflow. **Added 2026-12-10, night:** Linux as a target (Wine prefixes, the by-name game
+check, the case rule, the mountinfo file system check, a root-run app looking only), the
+native process list on macOS, the Files and Folders settings page on macOS, wording by system, packaging for macOS and Linux (3.6, 3.7) and the
+three-system release workflow with smoke starts (8.2).
 
 **Reviews:** four independent reviews. The fourth (`REVIEW-ENGINE-4.md`, at `f6e6e41`)
 confirmed the third's findings closed by experiment and found five Lows, none able to lose
@@ -1034,11 +1114,17 @@ updates a version (`battleNetBusy` is always false); a ReFS self-test (FAILURE-M
 FS-02); "Check my files" for a damaged history (CR-03); code signing; a real process kill
 test.
 
-**Not verified:** any run of a `changes` build against a real install; the four game-option
+**Not verified:** any run of a `changes` build against a real install other than the owner's own on Windows (below); the four game-option
 copies being accepted by the game at login; the app opened on a Mac, anything against the
 game on a Mac, and whether the Mac game saves addon settings through a symlinked folder;
-`mac-app.yml` (never run); `release.yml` (written, never run; 8.2); the exhaustive engine suite in CI; Windows code signing; SmartScreen; the missing-WebView2
-path; startup time.
+`mac-app.yml` (never run); the exhaustive engine suite in CI; Windows code signing; SmartScreen; the missing-WebView2
+path; startup time. Windows: the owner's own run on 2026-12-09 is the only real one
+(`HANDOFF.md` says exactly what). Linux: never run against a real Wine install of the game;
+what Wine reports for the running game, where launchers put prefixes, and whether the game
+saves through a symbolic link under Wine are verified only as far as the CI Wine checks go
+(`HANDOFF.md` has their latest result); an immutable file's vague message (FAILURE-MODES
+PM-11). macOS: ad-hoc signed, not notarized. `release.yml`'s runs and the published
+release: see `HANDOFF.md`.
 
 **Next, in order:** run the exhaustive suite and `src-tauri/tests/changes.rs` green on
 Windows from a clean checkout of the commit to be used; repeat the
@@ -1063,3 +1149,6 @@ one real non-main account under 7.6's conditions.
   https://textslashplain.com/2024/11/15/best-practices-for-smartscreen-apprep/
 - GitHub: https://docs.github.com/en/billing/concepts/product-billing/github-actions
 - Registries: crates.io and npm, read 2026-12-09
+- Linux (read 2026-12-10): https://v2.tauri.app/distribute/appimage/ ,
+  https://v2.tauri.app/reference/javascript/api/namespacepath/ ,
+  https://docs.appimage.org/user-guide/troubleshooting/fuse.html ; the rest in `LINUX.md`

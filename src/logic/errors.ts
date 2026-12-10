@@ -14,7 +14,7 @@ export function errorText(error: UiError, name: string, verb: 'link' | 'update' 
     case 'ransomwareProtection':
       return `${t.ransomware} ${t.ransomwareHow}`;
     case 'notEnoughSpace':
-      return t.notEnoughSpace(error.drive ?? 'C:', formatBytes(error.neededBytes ?? 0), formatBytes(error.freeBytes ?? 0));
+      return t.notEnoughSpace(error.drive ?? '', formatBytes(error.neededBytes ?? 0), formatBytes(error.freeBytes ?? 0));
     case 'busy':
       return t.busy;
     case 'gameRunning':

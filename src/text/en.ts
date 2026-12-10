@@ -18,15 +18,38 @@ import type {
   VersionCode,
 } from '../api/types';
 
-/** Windows says "PC" and "drive"; macOS says "Mac" and "folder". */
-let platform: 'windows' | 'macos' = 'windows';
-export function setTextPlatform(p: 'windows' | 'macos') {
+/**
+ * Words by system (DECISIONS 2026-12-10, night, item 7): Windows says "PC", "drive" and "File
+ * Explorer"; macOS "Mac", "folder" and "Finder"; Linux "computer", "folder" and "file manager".
+ * Where a drive is meant as a thing you plug in (removable, network, not connected), macOS and
+ * Linux say "disk". The Windows words are the approved ones; every macOS and Linux variant is
+ * new wording the owner has not reviewed.
+ */
+export type TextPlatform = 'windows' | 'macos' | 'linux';
+let platform: TextPlatform = 'windows';
+export function setTextPlatform(p: TextPlatform) {
   platform = p;
 }
-export const pc = () => (platform === 'macos' ? 'Mac' : 'PC');
-const driveWord = () => (platform === 'macos' ? 'folder' : 'drive');
-const signIn = () => (platform === 'macos' ? 'your Mac' : 'Windows');
-const fileManager = () => (platform === 'macos' ? 'Finder' : 'File Explorer');
+/** The system the words are for now. */
+export const textPlatform = (): TextPlatform => platform;
+/** One value per system: Windows, macOS, Linux. */
+const bySystem = <T>(windows: T, macos: T, linux: T): T => (platform === 'macos' ? macos : platform === 'linux' ? linux : windows);
+export const pc = () => bySystem('PC', 'Mac', 'computer');
+const driveWord = () => bySystem('drive', 'folder', 'folder');
+/** A drive as a thing that is plugged in or not. */
+const diskWord = () => bySystem('drive', 'disk', 'disk');
+const signIn = () => bySystem('Windows', 'your Mac', 'your computer');
+const fileManager = () => bySystem('File Explorer', 'Finder', 'file manager');
+/**
+ * " on drive C:" where the backend names a drive; nothing where it sends an empty name (always on
+ * macOS and Linux, which have no drive letters).
+ */
+/** True when the backend named a drive. */
+const named = (d: string) => String(d ?? '').trim() !== '';
+const onDrive = (d: string) => (named(d) ? ` on ${driveWord()} ${d}` : '');
+/** The system settings page a refusal offers, or none (Linux has none). */
+export const systemSettingsPage = (): 'ransomwareProtection' | 'filesAndFolders' | null =>
+  bySystem<'ransomwareProtection' | 'filesAndFolders' | null>('ransomwareProtection', 'filesAndFolders', null);
 
 /** "a", "a and b", "a, b and c" (no Oxford comma). */
 export function joinList(items: string[]): string {
@@ -151,7 +174,9 @@ export const reasonText: Record<StatusReason, string> = {
   playedWhileUnlinked: 'Played while unlinked',
   oldCopy: "Has an old copy of your main's addon settings",
   linkedThroughAnother: 'Linked through another account',
-  driveNotConnected: "Its drive isn't connected", // new wording, owner has not reviewed
+  get driveNotConnected() {
+    return `Its ${diskWord()} isn't connected`; // new wording, owner has not reviewed ("disk" on macOS and Linux)
+  },
 };
 
 export const t = {
@@ -174,7 +199,14 @@ export const t = {
   // ---------------------------------------------------------------- first open
   lookingForWow: 'Looking for World of Warcraft…',
   notFoundTitle: () => `Couldn't find World of Warcraft on this ${pc()}`,
-  notFoundBody: 'If WoW is installed somewhere unusual, show Linkstone the folder you installed it in.',
+  get notFoundBody() {
+    // Linux: the game sits inside its Wine folder, often hidden. New wording, owner has not reviewed.
+    return bySystem(
+      'If WoW is installed somewhere unusual, show Linkstone the folder you installed it in.',
+      'If WoW is installed somewhere unusual, show Linkstone the folder you installed it in.',
+      'WoW is inside its Wine folder (with Lutris, usually in Games in your home folder). Show Linkstone that Wine folder or the World of Warcraft folder inside it; Ctrl+H shows hidden folders.',
+    );
+  },
   notWowFolder: "That folder doesn't hold World of Warcraft. Pick the folder WoW is installed in.",
   findItMyself: 'Find it myself',
   lookAgain: 'Look again',
@@ -490,31 +522,48 @@ export const t = {
   // No program named: a file is held, or the folder itself is (new wording, owner has not reviewed).
   fileInUseUnknown: (name: string, verb = 'link') =>
     `Couldn't ${verb} ${name}: something is using its files or its folder. Close your addon manager and any ${fileManager()} windows in the WoW folder, then press Try again.`,
+  // macOS and Linux: new wording, owner has not reviewed.
   accessDenied: (name: string) =>
-    platform === 'macos'
-      ? `macOS won't let Linkstone change ${name}'s settings. They may belong to another user on this Mac. Sign in as the person who installed WoW, or copy the report.` // macOS: new wording, owner has not reviewed
-      : `Windows won't let Linkstone change ${name}'s settings. They may belong to another Windows user on this PC. Sign in as the person who installed WoW, or copy the report.`,
-  programFilesNoPermission:
-    "Windows won't let Linkstone change files in this WoW folder, usually because WoW is set to run as administrator. Copy the report and send it to whoever helps you.",
-  // macOS counterparts: coordinator's wording, owner has not reviewed.
+    bySystem(
+      `Windows won't let Linkstone change ${name}'s settings. They may belong to another Windows user on this PC. Sign in as the person who installed WoW, or copy the report.`,
+      `macOS won't let Linkstone change ${name}'s settings. They may belong to another user on this Mac. Sign in as the person who installed WoW, or copy the report.`,
+      `Linkstone isn't allowed to change ${name}'s settings. They may belong to another user on this computer. Sign in as the person who installed WoW, or copy the report.`,
+    ),
+  // macOS (MAC.md 4, the EACCES case) and Linux (the folder belongs to another user): new wording, owner has not reviewed.
+  get programFilesNoPermission() {
+    return bySystem(
+      "Windows won't let Linkstone change files in this WoW folder, usually because WoW is set to run as administrator. Copy the report and send it to whoever helps you.",
+      "macOS won't let Linkstone change files in this WoW folder. Blizzard's steps for resetting game folder permissions usually fix it. Copy the report and send it to whoever helps you.",
+      "Linkstone isn't allowed to change files in this WoW folder, usually because it belongs to another user on this computer. Copy the report and send it to whoever helps you.",
+    );
+  },
+  // macOS counterparts: coordinator's wording, owner has not reviewed. Linux has no such
+  // protection; should a refusal like it come, it is said plainly with no button (new wording,
+  // owner has not reviewed).
   get ransomware() {
-    return platform === 'macos'
-      ? 'macOS privacy protection blocked Linkstone from changing your WoW folder.'
-      : 'Windows security blocked Linkstone from changing your WoW folder.';
+    return bySystem(
+      'Windows security blocked Linkstone from changing your WoW folder.',
+      'macOS privacy protection blocked Linkstone from changing your WoW folder.',
+      'Something on this computer blocked Linkstone from changing your WoW folder.',
+    );
   },
   get ransomwareHow() {
-    return platform === 'macos'
-      ? 'Open System Settings > Privacy & Security > Files and Folders, allow Linkstone, then press Try again.'
-      : 'Open Windows Security > Virus & threat protection > Ransomware protection > Allow an app, add Linkstone, then press Try again.';
+    return bySystem(
+      'Open Windows Security > Virus & threat protection > Ransomware protection > Allow an app, add Linkstone, then press Try again.',
+      'Open System Settings > Privacy & Security > Files and Folders, allow Linkstone, then press Try again.',
+      'Check that your user owns the WoW folder and can change it, then press Try again.',
+    );
   },
-  get openWindowsSecurity() {
+  /** The button that opens the system's page for it; none on Linux. */
+  get openWindowsSecurity(): string | null {
     // CLARITY fix 8; the macOS label is new wording, owner has not reviewed.
-    return platform === 'macos' ? 'Open System Settings' : 'Open Windows Security';
+    return bySystem<string | null>('Open Windows Security', 'Open System Settings', null);
   },
+  // An empty drive name (macOS, Linux) leaves the place out. New wording where it is empty, owner has not reviewed.
   notEnoughSpace: (d: string, need: string, free: string) =>
-    `Linkstone needs ${need} free on ${driveWord()} ${d} and there is ${free}. Free up some space, then press Try again.`, // CLARITY fix 8
+    `Linkstone needs ${need} free${onDrive(d)} and there is ${free}. Free up some space, then press Try again.`, // CLARITY fix 8
   notEnoughSpaceUnlink: (n: number, need: string, d: string, free: string) =>
-    `Unlinking ${accounts(n)} needs ${need}, so each keeps its own copy. ${platform === 'macos' ? 'Folder' : 'Drive'} ${d} has ${free} free.`,
+    `Unlinking ${accounts(n)} needs ${need}, so each keeps its own copy. ${named(d) ? `${capFirst(driveWord())} ${d} has ${free} free.` : `There is ${free} free.`}`,
   busy: 'Linkstone is already making a change in another step. Try again once it has finished.', // new wording, owner has not reviewed
   refusedUnknown: "Linkstone couldn't start this. Try again, or copy the report for whoever helps you.", // new wording, owner has not reviewed
   planChangedReview:
@@ -586,7 +635,16 @@ export const t = {
   // Plan notes on the review.
   usedByOthers: (n: number, name: string) =>
     `${n === 1 ? '1 other account uses' : `${n} other accounts use`} ${name}'s settings now, as if it were a main. ${n === 1 ? 'It' : 'They'} will use your main's instead.`,
-  caseSensitiveFolder: "Left out: its folder treats capital letters as different, which Linkstone can't link safely.",
+  // On Linux the same note means something else: the game, through Wine, reads names without
+  // regard to capital letters, so two names that differ only in capitals are one name to it.
+  // The Linux line is new wording the owner has not reviewed.
+  get caseSensitiveFolder() {
+    return bySystem(
+      "Left out: its folder treats capital letters as different, which Linkstone can't link safely.",
+      "Left out: its folder treats capital letters as different, which Linkstone can't link safely.",
+      "Left out: two names in its folder differ only in capital letters, which Linkstone can't link safely.",
+    );
+  },
   resetByGameUpdate: "A game update emptied this account's settings. Linking it again.",
   linksInsideKept: (n: number) => (n === 1 ? 'A link inside its settings folder is kept as it is.' : `${n} links inside its settings folder are kept as they are.`),
   // History.
@@ -703,7 +761,7 @@ export const t = {
   noOlderAdopted: 'It was already linked when Linkstone first saw it, so there is no older copy to put back.', // new wording, owner has not reviewed
   noOlderGone: 'Its backup from before linking is gone, so there is no older copy to put back.', // new wording, owner has not reviewed
   notEnoughSpaceUnlinkOne: (d: string, need: string, free: string) =>
-    `Keeping a copy needs ${need} free on ${driveWord()} ${d}, and there is ${free}. Free up some space first.`, // new wording, owner has not reviewed
+    `Keeping a copy needs ${need} free${onDrive(d)}, and there is ${free}. Free up some space first.`, // new wording, owner has not reviewed
   unlinkSafety: "Your main isn't changed. This is backed up too, so you can undo it from History.", // new wording, owner has not reviewed
   unlinkAllPageBody: (version: string) => `Every account linked to your main on ${version} gets its own copy of what it uses now.`, // new wording, owner has not reviewed
   unlinkAllHistoryHint: "To put one account's old settings back instead, use History.", // new wording, owner has not reviewed
@@ -749,8 +807,11 @@ export const t = {
   playedWhileUnlinkedCard: (name: string) => `${name} was played while it was unlinked, so it saved its own addon settings.`,
   playedWhileUnlinkedStake: (name: string) =>
     `Fixing replaces them with your main's. ${name}'s are kept and can be brought back.`,
+  // No drive name (macOS, Linux): "on a disk that isn't connected"; new wording, owner has not reviewed.
   unpluggedDrive: (name: string, d: string) =>
-    `${name} is linked to addon settings on ${driveWord()} ${d}, which isn't connected. Link it to your main instead?`,
+    named(d) && platform === 'windows'
+      ? `${name} is linked to addon settings on ${driveWord()} ${d}, which isn't connected. Link it to your main instead?`
+      : `${name} is linked to addon settings on a ${diskWord()} that isn't connected. Link it to your main instead?`,
   outsideFolder: (name: string) => `${name} is linked to a folder outside this game. Link it to your main instead?`,
   linkToMain: 'Link to your main',
   manageThis: 'Let Linkstone manage this', // DIRECTION ruling 11
@@ -763,7 +824,11 @@ export const t = {
       case 'safeMode':
         return `Linkstone was interrupted last time and couldn't tidy up ${version} on its own. Your game works as normal.`;
       case 'otherWindowsUser':
-        return 'Linkstone is running as a different Windows user. Close it and open it normally to make changes.';
+        return bySystem(
+          'Linkstone is running as a different Windows user. Close it and open it normally to make changes.',
+          'Linkstone is running as a different user. Close it and open it normally to make changes.', // new wording, owner has not reviewed
+          'Linkstone is running as a different user. Close it and open it normally to make changes.', // new wording, owner has not reviewed
+        );
       case 'movedByAnotherTool':
         return `${version}'s settings have been moved to another place by another tool. Linkstone only works with them inside the game folder.`;
       case 'restorePointsMoved':
@@ -777,7 +842,11 @@ export const t = {
           ? `A newer Linkstone (${extra.newer}) was used here. Update Linkstone to make changes.`
           : 'A newer Linkstone was used here. Update Linkstone to make changes.';
       case 'programFilesNoPermission':
-        return "Windows won't let Linkstone change files in this WoW folder, usually because WoW is set to run as administrator.";
+        return bySystem(
+          "Windows won't let Linkstone change files in this WoW folder, usually because WoW is set to run as administrator.",
+          "macOS won't let Linkstone change files in this WoW folder.", // new wording, owner has not reviewed
+          "Linkstone isn't allowed to change files in this WoW folder, usually because it belongs to another user on this computer.", // new wording, owner has not reviewed
+        );
       case 'mainKeptOutside':
         return `${a}'s addon settings are kept in a folder outside the game, set up by another tool. Linkstone can't link to them safely. Pick another main, or undo that setup first.`;
       case 'mainFolderMissing':
@@ -785,7 +854,7 @@ export const t = {
       case 'twoMains':
         return `Your accounts are linked to two different mains, ${a} and ${b}. Pick one. The other's addon settings are kept and can be brought back.`;
       case 'unsupportedDrive':
-        return `Can't link accounts here: WoW is on a ${driveWord()} that doesn't allow it.`;
+        return `Can't link accounts here: WoW is on a ${diskWord()} that doesn't allow it.`; // "disk" on macOS and Linux: new wording, owner has not reviewed
       case 'cloudFolder':
         return extra.cloud
           ? `Can't link accounts here: WoW is inside your ${extra.cloud} folder, which keeps copies of everything in it.`
@@ -802,7 +871,7 @@ export const t = {
       case 'safeMode':
         return 'Linkstone was interrupted last time';
       case 'otherWindowsUser':
-        return 'Linkstone is running as a different Windows user';
+        return bySystem('Linkstone is running as a different Windows user', 'Linkstone is running as a different user', 'Linkstone is running as a different user'); // macOS and Linux: new wording, owner has not reviewed
       case 'movedByAnotherTool':
         return `${version}'s settings were moved by another tool`;
       case 'restorePointsMoved':
@@ -814,7 +883,7 @@ export const t = {
       case 'newerHistory':
         return 'A newer Linkstone was used here';
       case 'programFilesNoPermission':
-        return "Windows won't let Linkstone change this folder";
+        return bySystem("Windows won't let Linkstone change this folder", "macOS won't let Linkstone change this folder", "Linkstone isn't allowed to change this folder"); // macOS and Linux: new wording, owner has not reviewed
       case 'mainKeptOutside':
         return `Can't link to ${a}'s addon settings`;
       case 'mainFolderMissing':
@@ -846,7 +915,11 @@ export const t = {
       case 'newerHistory':
         return extra.newer ? `Update Linkstone to ${extra.newer} or later to make changes.` : 'Update Linkstone to make changes.';
       case 'programFilesNoPermission':
-        return 'Usually this is because WoW is set to run as administrator.';
+        return bySystem(
+          'Usually this is because WoW is set to run as administrator.',
+          "Blizzard's steps for resetting game folder permissions usually fix it.", // new wording, owner has not reviewed
+          'Usually this is because the folder belongs to another user on this computer.', // new wording, owner has not reviewed
+        );
       case 'mainKeptOutside':
         return `They're kept in a folder outside the game, set up by another tool. Pick another main, or undo that setup first.`;
       case 'mainFolderMissing':
@@ -854,7 +927,7 @@ export const t = {
       case 'twoMains':
         return `${a} and ${b} are both set up as a main. Pick one. The other's addon settings are kept and can be brought back.`;
       case 'unsupportedDrive':
-        return `WoW is on a ${driveWord()} that doesn't allow it.`;
+        return `WoW is on a ${diskWord()} that doesn't allow it.`; // "disk" on macOS and Linux: new wording, owner has not reviewed
       case 'cloudFolder':
         return extra.cloud ? `WoW is inside your ${extra.cloud} folder, which keeps copies of everything in it.` : 'WoW is in a folder that a cloud service keeps copies of.';
       case 'waitingToTidy':
@@ -870,7 +943,8 @@ export const t = {
       case 'programFilesNoPermission':
         return 'Copy the report and send it to whoever helps you.';
       case 'otherWindowsUser':
-        return 'This usually means it was opened with Run as administrator.'; // CLARITY
+        // CLARITY; macOS (nothing to add) and Linux: new wording, owner has not reviewed.
+        return bySystem<string | null>('This usually means it was opened with Run as administrator.', null, 'This usually means it was started with sudo.');
       case 'movedByAnotherTool':
         return `Move ${version}'s settings back with the tool that moved them, then press Check again.`; // new wording, owner has not reviewed
       case 'restorePointsMoved':
@@ -885,7 +959,7 @@ export const t = {
       case 'twoMains':
         return null;
       case 'unsupportedDrive':
-        return `Move WoW to another ${driveWord()} with Battle.net's Settings > Game install, then press Check again.`;
+        return `Move WoW to another ${diskWord()} with Battle.net's Settings > Game install, then press Check again.`; // "disk" on macOS and Linux: new wording, owner has not reviewed
       case 'cloudFolder':
         return "Move WoW out of that folder with Battle.net's Settings > Game install, then press Check again.";
       case 'waitingToTidy':
@@ -904,16 +978,33 @@ export const t = {
   interruptedGameOpen: (version: string) =>
     `Linkstone was interrupted last time. Close World of Warcraft (${version}) so it can tidy up.`,
   preferencesReadOnly: () => `Linkstone can't save its preferences on this ${pc()}. Everything else still works.`,
-  // macOS: coordinator's wording, owner has not reviewed.
+  // macOS: coordinator's wording, owner has not reviewed. Linux: new wording, owner has not reviewed.
   get runFromZip() {
-    return platform === 'macos' ? 'Move Linkstone to your Applications folder, then open it again.' : 'Unzip Linkstone first, then open it from there.';
+    return bySystem(
+      'Unzip Linkstone first, then open it from there.',
+      'Move Linkstone to your Applications folder, then open it again.',
+      'Extract Linkstone first, then open it from there.',
+    );
   },
   get runFromZipHow() {
-    return platform === 'macos'
-      ? 'In Finder, drag Linkstone into Applications, quit this copy, then open Linkstone from Applications.'
-      : 'In File Explorer, right-click the zip, choose Extract All, then open Linkstone from the new folder.';
+    return bySystem(
+      'In File Explorer, right-click the zip, choose Extract All, then open Linkstone from the new folder.',
+      'In Finder, drag Linkstone into Applications, quit this copy, then open Linkstone from Applications.',
+      'In your file manager, extract the archive, quit this copy, then open Linkstone from the new folder.',
+    );
   },
-  macPreview: 'Mac: preview, not tested with the game',
+  /**
+   * Settings, on the preview systems (DECISIONS 2026-12-10, night, item 4); none on Windows.
+   * The Mac label as DESIGN.md had it, then the advice; the second sentence and the Linux line
+   * are new wording, owner has not reviewed.
+   */
+  get previewNote(): string | null {
+    return bySystem<string | null>(
+      null,
+      'Mac: preview, not tested with the game. Use Back up now before you link.',
+      'Linux: preview, not yet tried on a real install. Use Back up now before you link.',
+    );
+  },
   /** The system notification from the sign-in check (sent by the Rust side). */
   updateNotice: (version: string) => `A game update unlinked your ${version} accounts. Open Linkstone to fix it.`,
 
@@ -1004,7 +1095,7 @@ export const t = {
   undidLine: (when: string) => `Undid the change of ${when}`, // new wording, owner has not reviewed
   changeMainNoUndo: "To undo this, change the main back on the version's page.", // Settings has no Change main any more; new wording, owner has not reviewed
   undone: 'Undone', // new wording, owner has not reviewed (MOTION "Brought back, 9 Dec" reads as a second event)
-  showInFileManager: () => `Show in ${fileManager()}`,
+  showInFileManager: () => bySystem('Show in File Explorer', 'Show in Finder', 'Show in file manager'), // Linux: new wording, owner has not reviewed
   undoTitle: 'Undo this change?', // CLARITY fix 11
   undoComesBack: (names: string, when: string) => `${names} go back to what they had before ${when}.`, // CLARITY
   undoComesBackOne: (name: string, when: string) => `${name} goes back to what it had before ${when}.`, // CLARITY
@@ -1023,7 +1114,7 @@ export const t = {
   olderBackups: (n: number) =>
     `Found ${plural(n, 'older backup', 'older backups')} of addon settings made by another tool. Linkstone leaves them where they are.`,
   show: 'Show',
-  storage: (size: string, d: string) => `Backups use ${size} on ${driveWord()} ${d}`, // CLARITY
+  storage: (size: string, d: string) => `Backups use ${size}${onDrive(d)}`, // CLARITY
   storageHow: 'They stay until you delete them. Uninstalling WoW deletes them too, so keep a copy elsewhere if you want one.', // CLARITY, adjusted: the button now sits under it; new wording, owner has not reviewed
   backUpEverything: 'Back up everything now',
   backingUp: 'Backing up…',
@@ -1129,13 +1220,16 @@ export const t = {
     `Stopped before the end. ${files.toLocaleString('en-GB')} ${files === 1 ? 'file was' : 'files were'} copied and kept as unfinished.`,
   outcomeNotStarted: 'Not started.',
   outcomeGameRunning: 'Not backed up: the game is open. Close it, then back up again.',
-  outcomeNoSpace: (d: string, need: string, free: string) => `Not backed up: it needs ${need} free on ${driveWord()} ${d} and there is ${free}.`,
+  outcomeNoSpace: (d: string, need: string, free: string) => `Not backed up: it needs ${need} free${onDrive(d)} and there is ${free}.`,
   runFolderRefused: "Nothing was backed up: the backup folder can't be used.",
   seeBackupFolder: 'See the backup folder',
   backupFolderHeading: 'Backup folder',
   folderNotChosen: 'No folder chosen yet',
   folderWillBeMade: 'It will be made when you first back up.',
-  folderMissing: "This folder isn't there. If it's on a drive that isn't plugged in, plug it in, or choose another folder.",
+  // "disk" on macOS and Linux: new wording, owner has not reviewed.
+  get folderMissing() {
+    return `This folder isn't there. If it's on a ${diskWord()} that isn't plugged in, plug it in, or choose another folder.`;
+  },
   folderRefused: (reason?: string) => {
     switch (reason) {
       case 'insideGame':
@@ -1161,9 +1255,24 @@ export const t = {
     service
       ? `This folder is kept in ${service}, so every full backup is uploaded there too.`
       : 'This folder is kept in a cloud folder, so every full backup is uploaded too.',
-  folderRemovable: "This folder is on a removable drive. Full backups can only be made while it's plugged in.",
-  folderNetwork: 'This folder is on a network drive. Full backups need it to be reachable, and may be slow.',
-  folderSameDrive: 'This folder is on the same drive as the game. For more safety, choose another drive.',
+  // "disk" and "on the network" on macOS and Linux: new wording, owner has not reviewed.
+  get folderRemovable() {
+    return `This folder is on a removable ${diskWord()}. Full backups can only be made while it's plugged in.`;
+  },
+  get folderNetwork() {
+    return bySystem(
+      'This folder is on a network drive. Full backups need it to be reachable, and may be slow.',
+      'This folder is on the network. Full backups need it to be reachable, and may be slow.',
+      'This folder is on the network. Full backups need it to be reachable, and may be slow.',
+    );
+  },
+  get folderSameDrive() {
+    return bySystem(
+      'This folder is on the same drive as the game. For more safety, choose another drive.',
+      'This folder is on the same disk as the game. For more safety, choose a folder on another disk.',
+      'This folder is on the same disk as the game. For more safety, choose a folder on another disk.',
+    );
+  },
   yourBackupsHeading: 'Your full backups',
   backupsEmpty: 'Full backups you make will be listed here.',
   backupReason: (reason: string) => (reason === 'beforeChange' ? 'Before a change' : reason === 'scheduled' ? 'On a schedule' : 'Made by you'),

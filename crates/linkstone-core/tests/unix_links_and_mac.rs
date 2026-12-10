@@ -493,3 +493,136 @@ fn this_test_process_is_in_the_native_process_list() {
         list.len()
     );
 }
+
+/// How long one full listing takes on this machine (L5-1 cost). Ignored: run by hand with
+/// `-- --ignored --nocapture`.
+#[test]
+#[ignore = "a timing, run by hand"]
+fn time_one_full_listing() {
+    let _ = NativeProcesses.running_processes().unwrap();
+    for _ in 0..5 {
+        let t = std::time::Instant::now();
+        let list = NativeProcesses.running_processes().unwrap();
+        println!("{} processes listed in {:?}", list.len(), t.elapsed());
+    }
+}
+
+/// Linux: the list carries each process's short name, its other threads' short names and
+/// its command words, read from `/proc`; this test process finds its own and they equal
+/// what `/proc/self` and its own arguments say (L5-1). No program is started.
+#[cfg(target_os = "linux")]
+#[test]
+fn this_test_process_carries_its_short_names_and_command_words() {
+    use std::os::unix::ffi::OsStrExt;
+
+    use linkstone_core::platform::processes::{
+        COMMAND_LINE_CAP, COMMAND_WORDS_MAX, ProgramEvidence, SHORT_NAME_MAX, THREADS_LOOKED_AT,
+        command_word_last_part, command_words, process_is_program, program_evidence,
+        short_name_from_comm,
+    };
+    // This thread's name: the test harness names it after the test, cut to 15 bytes. A
+    // second thread is started and named, so the process has a thread whose name is on
+    // no other field, and it stays alive while the list is read.
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel::<()>();
+    let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+    let helper = std::thread::Builder::new()
+        .name("lkst-thr-probe".into())
+        .spawn(move || {
+            ready_tx.send(()).unwrap();
+            let _ = done_rx.recv();
+        })
+        .unwrap();
+    ready_rx.recv().unwrap();
+
+    let comm = short_name_from_comm(std::fs::read("/proc/self/comm").unwrap()).unwrap();
+    let words = command_words(std::fs::read("/proc/self/cmdline").unwrap());
+    // The same words as this process's own arguments, as far as the caps allow.
+    let args: Vec<Vec<u8>> = std::env::args_os()
+        .map(|a| a.as_bytes().to_vec())
+        .filter(|a| !a.is_empty())
+        .take(COMMAND_WORDS_MAX)
+        .collect();
+    if args.iter().map(|a| a.len() + 1).sum::<usize>() <= COMMAND_LINE_CAP {
+        assert_eq!(
+            words, args,
+            "the command words are this process's arguments"
+        );
+    }
+    let mine = n().identity(&std::env::current_exe().unwrap()).unwrap();
+    let list = NativeProcesses.running_processes().unwrap();
+    let _ = done_tx.send(());
+    helper.join().unwrap();
+    let me: Vec<_> = list
+        .iter()
+        .filter(|p| {
+            p.exe
+                .as_deref()
+                .is_some_and(|e| n().identity(e).is_ok_and(|id| id == mine))
+        })
+        .collect();
+    assert!(!me.is_empty(), "this test is not in the list");
+    let p = *me
+        .iter()
+        .find(|p| p.short_name.as_deref() == Some(&comm[..]) && p.command_words == words)
+        .unwrap_or_else(|| {
+            panic!(
+                "short name {:?} and command words {:?} not found in {me:#?}",
+                String::from_utf8_lossy(&comm),
+                words
+                    .iter()
+                    .map(|w| String::from_utf8_lossy(w))
+                    .collect::<Vec<_>>()
+            )
+        });
+    // The kernel keeps at most 15 bytes of the short name.
+    assert!(comm.len() <= SHORT_NAME_MAX);
+    // The named helper thread is among the other threads' names, and found by name.
+    assert!(
+        p.thread_names.iter().any(|t| t == b"lkst-thr-probe"),
+        "{:?}",
+        p.thread_names
+            .iter()
+            .map(|t| String::from_utf8_lossy(t))
+            .collect::<Vec<_>>()
+    );
+    assert!(matches!(
+        program_evidence(p, &["lkst-thr-probe"]),
+        Some(ProgramEvidence::ThreadName(_))
+    ));
+    // By name, this process is its own program, through every one of its command words'
+    // last parts (each word is evidence on its own) and its short name.
+    for w in &words {
+        let part = String::from_utf8_lossy(command_word_last_part(w)).into_owned();
+        if !part.is_empty() {
+            assert!(process_is_program(p, &[part.as_str()]), "{part}");
+        }
+    }
+    let first = String::from_utf8(command_word_last_part(&words[0]).to_vec()).unwrap();
+    assert!(process_is_program(p, &[first.as_str()]));
+    assert!(!process_is_program(p, &["Wow.exe", "WowClassic.exe"]));
+    // The caps hold for every process listed.
+    for p in &list {
+        assert!(p.command_words.len() <= COMMAND_WORDS_MAX);
+        assert!(
+            p.command_words
+                .iter()
+                .all(|w| !w.is_empty() && w.len() <= COMMAND_LINE_CAP)
+        );
+        assert!(
+            p.short_name
+                .as_ref()
+                .is_none_or(|s| !s.is_empty() && s.len() <= SHORT_NAME_MAX)
+        );
+        assert!(p.thread_names.len() < THREADS_LOOKED_AT);
+        assert!(
+            p.thread_names
+                .iter()
+                .all(|t| !t.is_empty() && t.len() <= SHORT_NAME_MAX)
+        );
+        assert!(
+            p.thread_names
+                .iter()
+                .all(|t| p.short_name.as_deref() != Some(&t[..]))
+        );
+    }
+}

@@ -1,9 +1,22 @@
 //! The WebView2 check (ARCHITECTURE 3.2): without the runtime there is no window to show
-//! a message in, so the explanation is a native Windows message box.
+//! a message in, so the explanation is a native Windows message box. Only Windows has a
+//! web view that may be missing: macOS's is part of the system, and on Linux WebKitGTK is
+//! a library the app is linked against (bundled in the AppImage, a dependency of the
+//! package), so without it the app does not start at all. If the check fails there anyway,
+//! the reason goes to the log only: no Windows wording is ever shown.
 
 /// "Windows 10 Pro 22H2 (19045)" or similar, for the log.
 pub fn os_description() -> String {
     sysinfo::System::long_os_version().unwrap_or_else(|_| std::env::consts::OS.to_string())
+}
+
+/// The system's web view, by name, for the log.
+pub fn web_view_name(platform: crate::wire::PlatformName) -> &'static str {
+    match platform {
+        crate::wire::PlatformName::Windows => "WebView2",
+        crate::wire::PlatformName::Macos => "WKWebView",
+        crate::wire::PlatformName::Linux => "WebKitGTK",
+    }
 }
 
 /// Microsoft's WebView2 download page (a fixed address).
@@ -14,7 +27,8 @@ const WEBVIEW2_URL: &str = "https://developer.microsoft.com/microsoft-edge/webvi
 /// box offering Microsoft's download page, opened in the user's browser.
 pub fn explain_missing(error: &str) {
     log::error!(
-        "WebView2 is missing or broken ({error}) on {}",
+        "{} is missing or broken ({error}) on {}",
+        web_view_name(crate::wire::PlatformName::current()),
         os_description()
     );
     #[cfg(windows)]
@@ -54,4 +68,19 @@ fn message_box_yes() -> bool {
         )
     };
     answer == IDYES
+}
+
+#[cfg(test)]
+mod tests {
+    use super::web_view_name;
+    use crate::wire::PlatformName as P;
+
+    /// Only Windows' web view is called WebView2, even in the log.
+    #[test]
+    fn each_system_names_its_own_web_view() {
+        assert_eq!(web_view_name(P::Windows), "WebView2");
+        for p in [P::Macos, P::Linux] {
+            assert!(!web_view_name(p).contains("WebView2"), "{p:?}");
+        }
+    }
 }

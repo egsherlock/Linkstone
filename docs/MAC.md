@@ -1,11 +1,13 @@
 # Linkstone on macOS
 
 Gathered 2026-12-08/09, from sources only: no Mac was available and nothing was run on one.
-Status (decided 2026-12-09): macOS is built for from day one behind the same platform
-interface and tested in CI, but released later; Windows ships first. Mac builds are
+Status (decided 2026-12-09, changed 2026-12-10 night): macOS is built for from day one
+behind the same platform interface and tested in CI, and since 2026-12-10 is released as a
+preview beside Windows (`DECISIONS.md` top section). Mac builds are
 labelled "Mac: preview, not tested with the game" until a Mac owner has run the checklist
-in section 8 and a link has survived one game patch. A Mac release needs Developer ID
-signing and notarization, which the owner has not decided to pay for.
+in section 8 and a link has survived one game patch. The preview ships ad-hoc signed and
+not notarized (one Terminal line to open it, section 5); a release with no Terminal step
+needs Developer ID signing and notarization, which the owner has not decided to pay for.
 
 **Build state (2026-12-09, at `af6b961`).** The Unix half of the platform layer is built
 (`crates/linkstone-core/src/platform/unix.rs`): relative symlinks built beside P and
@@ -32,6 +34,29 @@ corrected in `b1d14fc`.) Still true: the app has never been opened on a Mac, not
 run against the game on a Mac, `mac-app.yml` has never run, and whether the Mac game saves
 addon settings through a symlinked folder is unproven: that is still the deciding unknown.
 Notes marked **As built** below say where the code settles or departs from this file.
+
+**Changed 2026-12-10, night** (`DECISIONS.md` top section: Mac and Linux are released as
+previews; the README and Settings say so). Still true: the app has never been opened on a
+real Mac and nothing has run against the game there.
+- **The game check uses the native process list on macOS** (`processes::NativeProcesses`,
+  libproc), not `sysinfo`: a process whose image path cannot be read is kept by name, so
+  LK-03's fail-safe can fire (`crates/linkstone-scan/src/checks.rs` `SystemProcesses`;
+  `sysinfo` is now a dependency of the scan crate on Windows only).
+- **A running image inside one of the version's `.app` bundles counts as running**, the
+  bundle matched by file identity, so a firmlink or symlink spelling still matches
+  (`checks.rs` `game_running` rule 2). Section 7.
+- **A "files and folders" System Settings page:** the command `open_system_settings` takes
+  `filesAndFolders` on macOS and opens
+  `x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders`
+  (`src-tauri/src/wire.rs`; the anchor is UNVERIFIED on current releases, section 4). Being
+  wired into the interface at the time of writing.
+- **A universal dmg is built by `.github/workflows/release.yml`** (`npm run
+  app:build:mac`: Apple silicon and Intel, the `changes` feature, ad-hoc signed, not
+  notarized), its signature and both architectures checked, then copied out of the dmg and
+  started once on a runner with no game, with a screenshot (`smoke-macos`). File name
+  `Linkstone-<version>-macos.dmg`. A downloaded copy opens only after the quarantine line in
+  section 5; the README gives it.
+- The identifier `io.github.egsherlock.linkstone` is final (`DECISIONS.md` item 3).
 
 **A symlink to a file differs by platform.** On macOS and Linux a symlink has no file or
 folder kind, so every symlink at a settings path is treated as a link, and one that leads to
@@ -442,8 +467,7 @@ practical route. Every update repeats it, and any privacy grant is asked for aga
   https://v2.tauri.app/reference/javascript/api/namespacepath/ .
   App data holds preferences only; the journal, lock and restore points live in
   `<version folder>/Linkstone/` on both platforms (decided 2026-12-09, `DECISIONS.md`).
-  The identifier is now `io.github.egsherlock.linkstone` (provisional; the owner has not
-  confirmed it), so the folders are `~/Library/Application Support/io.github.egsherlock.linkstone`
+  The identifier is `io.github.egsherlock.linkstone` (final since 2026-12-10), so the folders are `~/Library/Application Support/io.github.egsherlock.linkstone`
   and so on. Changing it later orphans preferences and privacy grants. **INFERENCE**.
 - **As built (2026-12-09):** the macOS settings live in `src-tauri/tauri.macos.conf.json`,
   which Tauri merges into `tauri.conf.json` only when building on macOS (JSON Merge Patch;
@@ -481,7 +505,8 @@ practical route. Every update repeats it, and any privacy grant is asked for aga
 - Same-user, non-sandboxed processes need no entitlement. **INFERENCE**; prove on CI by
   launching a dummy `.app` and finding it.
 - Mid-update: `product.db` state, see section 2. **INFERENCE**.
-- **As built:** the app's probe is the scan crate's `sysinfo` one; the version's
+- **As built:** the app's probe on macOS is the core's `NativeProcesses` (since
+  2026-12-10; before that the scan crate's `sysinfo` one); the version's
   executables are the files in each bundle's `Contents/MacOS`, matched by file identity.
   The core adds `processes::exe_in_bundle` (a running image anywhere inside a version's
   `.app`, by identity, so a firmlink or symlink spelling still matches) and a direct
@@ -636,8 +661,8 @@ If you have only one licence, steps 6 to 12 cannot be done. Send steps 1 to 5 an
   **As built (2026-12-09), settled:** the allow list. On macOS only `apfs` and `hfs`
   support links (`platform::unix::fs_supports_links`); any mount without `MNT_LOCAL` is
   remote and refused; a mount under `/Volumes/` is reported as external (removable), which
-  is allowed with the removable-volume note. Linux (development and CI only) keeps a
-  refuse list of the FAT family.
+  is allowed with the removable-volume note. Linux keeps a refuse list instead (FAT, NTFS,
+  FUSE; `LINUX.md` 6).
   exFAT/FAT (`exfat`, `msdos`) store symlinks as small Minshall-French placeholder files
   that other systems see as plain files; SMB (`smbfs`) is unreliable. **SOURCE**
   https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man2/statfs.2.html ,

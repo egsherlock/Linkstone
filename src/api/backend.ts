@@ -1,3 +1,4 @@
+import type { SystemPage } from '../bindings/SystemPage';
 import type {
   AccountId,
   BuildPlanRequest,
@@ -70,8 +71,12 @@ export interface Backend {
   revealVersionFolder(req: { versionId: VersionId }): Promise<void>;
   /** "Show in File Explorer" for one place that needs a person to look (`Attention.id`). */
   revealAttention(req: { versionId: VersionId; attentionId: string }): Promise<void>;
-  /** "Open Windows Security" from the ransomware refusal. */
-  openSystemSettings(req: { page: 'ransomwareProtection' }): Promise<void>;
+  /**
+   * The system's own settings page for a refusal: "Open Windows Security" (`ransomwareProtection`,
+   * Windows only) or "Open System Settings" at Privacy & Security, Files and Folders
+   * (`filesAndFolders`, macOS only). Linux has no such page and no button.
+   */
+  openSystemSettings(req: { page: SystemPage }): Promise<void>;
   copyReport(): Promise<string>;
   setUpdateNotice(req: { on: boolean }): Promise<void>;
   /** "Not now" or "Leave it" on an account question. */

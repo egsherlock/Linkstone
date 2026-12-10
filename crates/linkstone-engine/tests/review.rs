@@ -1172,8 +1172,9 @@ fn l5_a_case_sensitive_account_folder_is_left_alone() {
         fx2.platform.volumes = Arc::new(CaseVol(d2));
         let p = fx2.plan(&link());
         if cfg!(target_os = "linux") {
-            // Linux file systems are case-sensitive throughout: the rule is not applied
-            // there (plan.rs, L-5), so the account is linked like any other.
+            // Linux file systems are case-sensitive throughout: the folder setting is not
+            // asked there; names that differ only in case decide instead (plan.rs, L-5,
+            // `case_names`), and this account has none, so it is linked like any other.
             assert!(!p.accounts[1].notes.contains(&Note::CaseSensitiveFolder));
             assert!(!matches!(p.accounts[1].change, Change::NotIncluded { .. }));
             return;

@@ -19,8 +19,11 @@ jiff.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
 log.workspace = true
-sysinfo.workspace = true
 ts-rs.workspace = true
+
+# The process list on Windows. Linux and macOS use the core's own probe (checks.rs).
+[target.'cfg(not(any(target_os = "linux", target_os = "macos")))'.dependencies]
+sysinfo.workspace = true
 
 [dev-dependencies]
 linkstone-backup.workspace = true

@@ -1,6 +1,8 @@
-//! Unix implementation (macOS, and Linux so core tests run on Linux CI): relative
-//! symlinks built beside P and renamed into place, exclusive renames, identity by
-//! `(st_dev, st_ino)` (MAC.md 3, FAILURE-MODES "macOS outline").
+//! Unix implementation, for macOS and Linux (both release targets; on Linux the game
+//! runs through Wine and Linkstone works on the files inside the Wine prefix, DECISIONS
+//! 2026-12-10 night, 6): relative symlinks built beside P and renamed into place,
+//! exclusive renames, identity by `(st_dev, st_ino)` (MAC.md 3, FAILURE-MODES "macOS
+//! outline").
 //!
 //! Every symlink is reported as a [`Node::DirLink`], whatever it points at: on Unix there
 //! is one kind of link, and a link at P that does not lead to a folder is broken (K6),
@@ -553,14 +555,54 @@ impl Identity for UnixPlatform {
 /// File systems a game folder may be on. macOS: an allow list, APFS and HFS+ only
 /// (MAC.md 9): exFAT and FAT store symlinks as placeholder files other systems read as
 /// plain files, NTFS is read-only, and network file systems are unreliable for links.
-/// Linux (development and CI only): a refuse list of the FAT family.
+/// Linux: a refuse list, [`super::mounts::refused`]: the FAT family, NTFS in every form
+/// (`fuseblk` included) and every FUSE type.
 pub fn fs_supports_links(fs_name: &str) -> bool {
-    let lower = fs_name.to_ascii_lowercase();
     if cfg!(target_os = "macos") {
+        let lower = fs_name.to_ascii_lowercase();
         matches!(lower.as_str(), "apfs" | "hfs")
     } else {
-        !matches!(lower.as_str(), "msdos" | "exfat" | "vfat" | "fat32")
+        !super::mounts::refused(fs_name)
     }
+}
+
+/// Linux: the file system type, whether it is a network one, and whether it is mounted
+/// where removable disks go, for the folder `path` whose device is `dev` and whose
+/// `statfs` magic number is `magic`. The type comes from `/proc/self/mountinfo`, the
+/// mount whose point holds the folder's real path (links followed) most closely, when
+/// that mount point is on the same device as the folder; otherwise (mountinfo
+/// unreadable, or a btrfs subvolume or other nested file system that is not itself a
+/// mount) from the magic number, and the folder is then not called removable.
+#[cfg(not(target_os = "macos"))]
+fn linux_volume_facts(path: &Path, dev: u64, magic: i64) -> (String, bool, bool) {
+    use super::mounts;
+    const MOUNTINFO_CAP: u64 = 16 << 20;
+    let from_mountinfo = || -> Option<(String, bool)> {
+        use std::io::Read;
+        let real = std::fs::canonicalize(path).ok()?;
+        let mut text = Vec::new();
+        std::fs::File::open("/proc/self/mountinfo")
+            .ok()?
+            .take(MOUNTINFO_CAP)
+            .read_to_end(&mut text)
+            .ok()?;
+        let entries = mounts::parse(&text);
+        let m = mounts::mount_for(&entries, real.as_os_str().as_bytes())?;
+        let mp = Path::new(OsStr::from_bytes(&m.mount_point));
+        // The mount point must be the same file system as the folder: a nested btrfs
+        // subvolume or a stale entry is left to the magic number.
+        if std::fs::metadata(mp).ok()?.dev() != dev {
+            return None;
+        }
+        Some((
+            m.fs_type.clone(),
+            mounts::is_removable_mount(&m.mount_point),
+        ))
+    };
+    let (name, removable) =
+        from_mountinfo().unwrap_or_else(|| (mounts::name_from_magic(magic).to_string(), false));
+    let remote = mounts::is_network(&name);
+    (name, remote, removable)
 }
 
 impl VolumeProbe for UnixPlatform {
@@ -599,26 +641,11 @@ impl VolumeProbe for UnixPlatform {
         };
         #[cfg(not(target_os = "macos"))]
         let (fs_name, is_remote, is_removable) = {
-            // Linux statfs(2) magic numbers.
+            // statfs(2) magic numbers are 32-bit; f_type is signed and its width varies
+            // by architecture, so only the low 32 bits are read.
             #[allow(clippy::unnecessary_cast)]
-            let magic = st.f_type as i64;
-            let name = match magic {
-                0xEF53 => "ext4",
-                0x9123_683E => "btrfs",
-                0x5846_5342 => "xfs",
-                0x0102_1994 => "tmpfs",
-                0x0102_1997 => "v9fs",
-                0x6573_5546 => "fuse",
-                0x4d44 => "msdos",
-                0x2011_BAB0 => "exfat",
-                0x6969 => "nfs",
-                0x517B => "smb",
-                0xFF53_4D42 => "cifs",
-                0xFE53_4D42 => "smb2",
-                _ => "other",
-            };
-            let remote = matches!(magic, 0x6969 | 0x517B | 0xFF53_4D42 | 0xFE53_4D42);
-            (name.to_string(), remote, false)
+            let magic = (st.f_type as i64) & 0xFFFF_FFFF;
+            linux_volume_facts(path, md.dev(), magic)
         };
         Ok(VolumeInfo {
             serial: md.dev(),
@@ -647,7 +674,9 @@ impl VolumeProbe for UnixPlatform {
 
     /// macOS: `pathconf(_PC_CASE_SENSITIVE)` (pathconf(2)); APFS is case-insensitive
     /// unless formatted otherwise. Linux: `true`: its file systems compare names exactly
-    /// (ext4's per-folder casefold is not looked at; Linux is not a game platform).
+    /// (ext4's and f2fs's per-folder casefold is not looked at: in such a folder two
+    /// names that differ only in case cannot both exist, so `true` errs on the side of
+    /// looking for them).
     fn case_sensitive_dir(&self, path: &Path) -> Result<bool, PlatformError> {
         #[cfg(target_os = "macos")]
         {
@@ -686,7 +715,8 @@ impl VolumeProbe for UnixPlatform {
 }
 
 /// Which cloud service keeps `path`, judged by where it is under `home` (macOS layout;
-/// on Linux these folders do not exist, so it answers `None`).
+/// on Linux these folders do not normally exist, so it answers `None`: Linux sync
+/// clients' folders such as `~/Dropbox` are not recognised here).
 pub fn cloud_by_location(path: &Path, home: &Path) -> Option<CloudProvider> {
     let library = home.join("Library");
     if path.starts_with(library.join("Mobile Documents")) {
@@ -1345,6 +1375,63 @@ mod tests {
         assert!(!fs_supports_links("msdos"));
         assert!(fs_supports_links("apfs"));
         assert_eq!(fs_supports_links("ext4"), !cfg!(target_os = "macos"));
+        // Linux: NTFS in every form and every FUSE type are refused too; macOS refuses
+        // everything but APFS and HFS+ anyway.
+        for t in [
+            "ntfs",
+            "ntfs3",
+            "ntfs-3g",
+            "fuseblk",
+            "fuse",
+            "fuse.sshfs",
+            "vfat",
+        ] {
+            assert!(!fs_supports_links(t), "{t}");
+        }
+        for t in ["btrfs", "xfs", "zfs", "f2fs", "overlay", "ecryptfs"] {
+            assert_eq!(fs_supports_links(t), !cfg!(target_os = "macos"), "{t}");
+        }
+    }
+
+    /// The real volume probe on this Linux machine: the type it names for `/` and for
+    /// the temp folder is the one `/proc/self/mountinfo` gives for the mount holding
+    /// them (or, where that mount is not the same device, the magic number's name).
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_volume_names_come_from_mountinfo() {
+        let text = std::fs::read("/proc/self/mountinfo").unwrap();
+        let entries = crate::platform::mounts::parse(&text);
+        assert!(!entries.is_empty());
+        let temp = tempfile::Builder::new()
+            .prefix("linkstone-test-")
+            .tempdir()
+            .unwrap();
+        for p in [Path::new("/"), temp.path()] {
+            let vi = UnixPlatform.volume(p).unwrap();
+            let real = std::fs::canonicalize(p).unwrap();
+            let m =
+                crate::platform::mounts::mount_for(&entries, real.as_os_str().as_bytes()).unwrap();
+            let same_dev = std::fs::metadata(OsStr::from_bytes(&m.mount_point))
+                .unwrap()
+                .dev()
+                == std::fs::metadata(p).unwrap().dev();
+            eprintln!(
+                "{p:?}: {vi:?}; mount {:?} {}",
+                String::from_utf8_lossy(&m.mount_point),
+                m.fs_type
+            );
+            if same_dev {
+                assert_eq!(vi.fs_name, m.fs_type);
+            }
+            assert_eq!(
+                vi.is_remote,
+                crate::platform::mounts::is_network(&vi.fs_name)
+            );
+            assert_eq!(
+                vi.supports_links,
+                !vi.is_remote && !crate::platform::mounts::refused(&vi.fs_name)
+            );
+        }
     }
 
     #[test]

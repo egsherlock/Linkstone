@@ -67,6 +67,9 @@ fn main() {
             ScanProblem::ProductDbDamaged { .. } => "a product list is damaged",
             ScanProblem::ListedRootMissing { .. } => "a listed install is missing",
             ScanProblem::NotWow { .. } => "a chosen folder is not WoW",
+            ScanProblem::ListedRootAmbiguous { .. } => {
+                "a listed install's folder names differ only in case"
+            }
         };
         println!("  problem: {kind}");
     }

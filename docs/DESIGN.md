@@ -50,7 +50,22 @@ term table: `FLOW.md` section 2.
 | backup, bring back, undo, put back | restore point (on screen), rollback |
 | fix, update | repair, sync |
 | Battle.net login | Battle.net account ("account" already means each licence here) |
-| PC, drive (Windows); Mac, folder (macOS) | the other platform's words |
+| PC, drive, File Explorer (Windows); Mac, folder, Finder (macOS); computer, folder, file manager (Linux) | another system's words |
+
+Words by system (DECISIONS 2026-12-10, night, item 7; `src/text/en.ts`, the helpers `pc()`, `driveWord()`, `signIn()` and `fileManager()`). The macOS and Linux words are new wording the owner has not reviewed.
+
+| | Windows | macOS | Linux |
+|---|---|---|---|
+| The machine | PC | Mac | computer |
+| A drive by its name | drive C: | (no name is sent: the place is left out) | (the same) |
+| A drive as a thing plugged in (removable, network, not connected) | drive | disk | disk |
+| The file manager | File Explorer | Finder | file manager |
+| Signing in | Windows | your Mac | your computer |
+| Another user | another Windows user on this PC | another user on this Mac | another user on this computer |
+| Opened with raised rights | Run as administrator | (nothing said) | started with sudo |
+| A folder it may not change | WoW set to run as administrator | Blizzard's steps for resetting game folder permissions | the folder belongs to another user |
+
+macOS and Linux have no drive letters, so the backend sends an empty drive name there and every sentence that names one reads without it: "Linkstone needs 120 MB free and there is 40 MB." On Linux nothing names a Windows-only thing (drive letters, Program Files, Run as administrator, Windows Security, WebView2).
 
 "Copy report" stays: it copies text to the clipboard. In messages below, "WoW2" stands for
 the account's display name: its nickname if the user set one, else the in-game licence
@@ -156,8 +171,11 @@ states are plain lines, not cards.
 
 ### First open
 
-1. **Looking for WoW.** Nothing found: "Couldn't find World of Warcraft on this PC." with
-   "Find it myself" and "Look again". Only one account: "Only one account here, so there's
+1. **Looking for WoW.** Nothing found: "Couldn't find World of Warcraft on this PC." ("Mac",
+   "computer") with a line on where to look; on Linux, where the game is inside a Wine folder:
+   "WoW is inside its Wine folder (with Lutris, usually in Games in your home folder). Show
+   Linkstone that Wine folder or the World of Warcraft folder inside it; Ctrl+H shows hidden
+   folders." Buttons: "Find it myself" and "Look again". Only one account: "Only one account here, so there's
    nothing to link yet."
 2. **"Which account is your main?"** The pick list is the welcome. One line defines the
    word ("The one you play most. Linkstone makes your other accounts use its addon
@@ -246,7 +264,7 @@ fresh press.
   the rail's widths), with the full meaning in its tooltip and its accessible name.
   Awaiting his word on the short form. The tooltip, which is also the button's description
   for keyboard and screen-reader users: "Stops showing it here and leaves it out of linking
-  and backups. Nothing on your PC is deleted. Put it back in Settings." ("Mac" on macOS).
+  and backups. Nothing on your PC is deleted. Put it back in Settings." ("Mac" on macOS, "computer" on Linux).
   Screen readers have the name "Remove Retail (old install) from the list". It asks
   nothing: the row folds away, focus goes to the row beside it, and if it was the version
   open, the first version still shown opens; when it leaves one version and the rail goes,
@@ -465,7 +483,7 @@ still means the small copies kept for Undo, and none of those words changed.
   gone: versions are hidden and shown from the version list.)
 - **Removed from the list** (only while an old install is removed, DECISIONS 2026-12-10),
   after Linkstone and before Help: the line "These old installs aren't shown in the list.
-  Nothing on your PC was deleted." ("Mac" on macOS), then each removed old install as a row (its icon
+  Nothing on your PC was deleted." ("Mac" on macOS, "computer" on Linux), then each removed old install as a row (its icon
   without colour, its name greyed, "Old install" under it) with "Put back". Putting back
   returns it to the list where it was (and to the drawer if it was hidden before); its row
   leaves here, and the section goes with the last one. Focus then goes to the next "Put
@@ -474,7 +492,11 @@ still means the small copies kept for Undo, and none of those words changed.
   "Tell me if a game update breaks a link" is designed but not built, so neither the
   switch nor the finished screen's offer is shown.
 - **Help:** "Is it safe?" and "Copy report" (the report names the build, the switches and
-  the backups). On Mac, the line "Mac: preview, not tested with the game".
+  the backups).
+- **The preview line**, at the top of Settings on the preview systems (DECISIONS 2026-12-10,
+  night, item 4), none on Windows. macOS: "Mac: preview, not tested with the game. Use Back up
+  now before you link." Linux: "Linux: preview, not yet tried on a real install. Use Back up
+  now before you link."
 
 ### Look-only
 
@@ -551,7 +573,8 @@ The scenario switcher and icon sheet exist only in development builds and never 
 The situation and the gist; the exact words are in `src/text/en.ts`. Refusals lead with
 "Nothing was changed." where something could have changed. Mac builds say "Mac" and
 "folder" where Windows says "PC" and "drive", and add the macOS permission messages in
-`MAC.md` section 4.
+`MAC.md` section 4; Linux builds say "computer" and "folder" (the table under "Words"
+above).
 
 | Situation | Message (gist) |
 |---|---|
@@ -574,7 +597,9 @@ The situation and the gist; the exact words are in `src/text/en.ts`. Refusals le
 | Windows won't allow it | "Windows won't let Linkstone change WoW2's settings. They may belong to another Windows user on this PC." |
 | Program Files, no permission | "Windows won't let Linkstone change files in this WoW folder, usually because WoW is set to run as administrator." + "Copy report" |
 | Ransomware protection | "Windows security blocked Linkstone from changing your WoW folder." + the steps and "Open Windows Security" |
-| Not enough space | Says how much is needed and how much is free on that drive |
+| macOS privacy protection | "macOS privacy protection blocked Linkstone from changing your WoW folder." + the steps and "Open System Settings" (Privacy & Security, Files and Folders) |
+| Linux: something blocked a change | "Something on this computer blocked Linkstone from changing your WoW folder." + "Check that your user owns the WoW folder and can change it, then press Try again." No button: Linux has no such settings page |
+| Not enough space | Says how much is needed and how much is free on that drive; with no drive name (macOS, Linux) it names no place |
 | Not enough space to unlink | "Unlinking 4 accounts needs 480 MB, so each keeps its own copy. Drive C: has 210 MB free." |
 | Already linked (accounts page row) | The two-ring mark and "Linked" beside the name; no sentence |
 | Different login (accounts page) | Its own group, "Another Battle.net login", with "Only link these if they're yours." under the heading |
@@ -613,7 +638,8 @@ The situation and the gist; the exact words are in `src/text/en.ts`. Refusals le
 | Preferences can't be saved | "Linkstone can't save its preferences on this PC. Everything else still works." |
 | Run from a zip | "Unzip Linkstone first, then open it from there." |
 | WebView2 missing (native message box) | Explains the free Microsoft component and offers its download page |
-| Mac, preview build | "Mac: preview, not tested with the game" |
+| Mac, preview build | "Mac: preview, not tested with the game. Use Back up now before you link." |
+| Linux, preview build | "Linux: preview, not yet tried on a real install. Use Back up now before you link." |
 
 ## Version 1 and later
 

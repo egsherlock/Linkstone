@@ -713,7 +713,7 @@ Purpose: show the app is alive while it scans.
 +--------------------------------------------------------------+
 ```
 
-- Title: "Couldn't find World of Warcraft on this PC" ("on this Mac" on macOS).
+- Title: "Couldn't find World of Warcraft on this PC" ("on this Mac" on macOS, "on this computer" on Linux).
 - Body: "If WoW is installed somewhere unusual, show Linkstone the folder you installed it
   in."
 - Main: "Find it myself" (opens the folder picker). Companion: "Look again".
@@ -1005,7 +1005,7 @@ Purpose: confirm, say the one thing to do next, offer the next version.
 - The account list is removed from this screen. It repeated the working screen word for
   word; the title carries the count. (On partial failure the list returns, see below.)
 - Update offer, first finish only: a quiet panel. Title "Tell me if a game update breaks
-  a link", body "Linkstone can check when you sign in to Windows." ("your Mac" on macOS),
+  a link", body "Linkstone can check when you sign in to Windows." ("your Mac" on macOS, "your computer" on Linux),
   one button "Turn on" at the panel's right. No "No thanks" button: not pressing it is
   "no", and it is always in Settings. After pressing: the panel reads "Turned on. You can
   change this in Settings."

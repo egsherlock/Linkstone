@@ -8,6 +8,7 @@
 mod accounts;
 mod characters;
 mod install;
+pub mod wine;
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -34,11 +35,30 @@ pub struct Locations {
 }
 
 /// The real machine's `product.db` locations: `%ProgramData%` and `X:\ProgramData` on
-/// every drive letter (Windows), `/Users/Shared` (macOS). Never used by tests.
+/// every drive letter (Windows), `/Users/Shared` (macOS), and on Linux the one inside each
+/// Wine prefix found in the usual places ([`wine::candidate_places`], from the home
+/// folder and `$WINEPREFIX`), listed whether or not the file is there: [`scan`] knows a
+/// prefix by that path's shape, and also looks in its usual install folders. Never used
+/// by tests.
 pub fn default_product_db_paths() -> Vec<PathBuf> {
-    // Only Windows and macOS add to this list.
-    #[cfg_attr(not(any(windows, target_os = "macos")), allow(unused_mut))]
+    // Only Windows, macOS and Linux add to this list.
+    #[cfg_attr(
+        not(any(windows, target_os = "macos", target_os = "linux")),
+        allow(unused_mut)
+    )]
     let mut out: Vec<PathBuf> = Vec::new();
+    #[cfg(target_os = "linux")]
+    {
+        let platform = Platform::native(std::sync::Arc::new(
+            linkstone_core::platform::processes::NativeProcesses,
+        ));
+        let home = std::env::home_dir();
+        let wineprefix = std::env::var_os("WINEPREFIX");
+        let places = wine::candidate_places(home.as_deref(), wineprefix.as_deref());
+        for prefix in wine::find_prefixes(&platform, &places) {
+            out.push(wine::product_db_path(&platform, &prefix));
+        }
+    }
     #[cfg(windows)]
     {
         let tail = ["Battle.net", "Agent", "product.db"];
@@ -126,6 +146,12 @@ pub enum ScanProblem {
     NotWow {
         path: PathBuf,
     },
+    /// Linux: a Wine prefix's `product.db` names a root whose path, read without regard to
+    /// case as the game reads it, matches two folders that differ only in case. Never
+    /// guessed; `root` is the path as Battle.net wrote it.
+    ListedRootAmbiguous {
+        root: PathBuf,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -135,6 +161,9 @@ pub struct InstallRoot {
     pub picked: bool,
     /// `.build.info` was present and readable.
     pub has_build_info: bool,
+    /// Linux: the Wine prefix this root was found through (its `product.db` or its usual
+    /// install folders). `None` for a root found any other way.
+    pub wine_prefix: Option<PathBuf>,
     pub versions: Vec<Version>,
 }
 
@@ -149,6 +178,11 @@ pub enum SettingsTree {
     /// A component is a link or reparse point: not walked, and the version is refused for
     /// changes (FAILURE-MODES EX-10).
     Linked(LinkedPart),
+    /// Linux only: `WTF` or `WTF/Account` is spelled otherwise (`wtf`), or has a twin that
+    /// differs only in case. The game, through Wine, reads names without case, so the two
+    /// would be one to it: not walked, and the version is refused for changes like a
+    /// rearranged settings tree (EX-10; DECISIONS 2026-12-10 night 6).
+    NamesDifferOnlyInCase,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

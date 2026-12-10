@@ -4,7 +4,7 @@
 
 use std::collections::BTreeSet;
 use std::fmt::Write;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
 
@@ -101,7 +101,15 @@ impl Scrubber {
     }
 
     /// A path for the report: the profile prefix replaced, the folder after any `Users`
-    /// component replaced, then [`Scrubber::text`].
+    /// or `home` part replaced, the user and disk after a top-level `media`, `run/media`
+    /// or `mnt` replaced ([`personal_parts_after`], L5-2), then [`Scrubber::text`].
+    ///
+    /// The path is cut at both kinds of slash on every system. On Linux a path Battle.net
+    /// wrote inside a Wine prefix is a Windows one (drive `Z:`, then `home`, then the
+    /// person's name), which the system's own path rules see as one long name; cutting it
+    /// as text is what keeps the name after `home` out of the report. A game folder that
+    /// happens to sit below a folder called `home` loses one more name than it needs to,
+    /// which is harmless.
     pub fn path(&self, path: &Path) -> String {
         let (prefix, rest): (Option<&str>, &Path) = match &self.user_profile {
             Some(home) => match strip_prefix_ci(path, home) {
@@ -113,36 +121,70 @@ impl Scrubber {
             },
             None => (None, path),
         };
-        let sep = if cfg!(windows) { "\\" } else { "/" };
-        let mut parts: Vec<String> = Vec::new();
+        let sep = if cfg!(windows) { '\\' } else { '/' };
+        let is_slash = |ch: char| ch == '\\' || ch == '/';
+        let text = rest.to_string_lossy();
+        let mut out = String::new();
         if let Some(p) = prefix {
-            parts.push(p.to_string());
-        }
-        let mut after_users = false;
-        let mut lead = String::new();
-        for c in rest.components() {
-            match c {
-                Component::Prefix(p) => lead = p.as_os_str().to_string_lossy().into_owned(),
-                Component::RootDir => {
-                    if parts.is_empty() {
-                        lead.push_str(sep);
-                    }
-                }
-                Component::Normal(n) => {
-                    let s = n.to_string_lossy();
-                    if after_users {
-                        parts.push("<user>".into());
-                        after_users = false;
-                    } else {
-                        after_users = s.eq_ignore_ascii_case("Users");
-                        parts.push(self.text(&s));
-                    }
-                }
-                Component::CurDir => parts.push(".".into()),
-                Component::ParentDir => parts.push("..".into()),
+            out.push_str(p);
+            if !text.is_empty() && !text.starts_with(is_slash) {
+                out.push(sep);
             }
         }
-        format!("{lead}{}", parts.join(sep))
+        // Placeholders for the parts still to hide, in order.
+        let mut hide: std::collections::VecDeque<&'static str> = Default::default();
+        let mut parts: Vec<String> = Vec::new();
+        let mut part = String::new();
+        for ch in text.chars().chain(std::iter::once('\0')) {
+            if ch != '\0' && !is_slash(ch) {
+                part.push(ch);
+                continue;
+            }
+            if !part.is_empty() {
+                if let Some(placeholder) = hide.pop_front() {
+                    out.push_str(placeholder);
+                } else {
+                    hide.extend(personal_parts_after(prefix.is_none(), &parts, &part));
+                    out.push_str(&self.text(&part));
+                }
+                parts.push(std::mem::take(&mut part));
+            }
+            if ch != '\0' {
+                out.push(ch);
+            }
+        }
+        out
+    }
+}
+
+/// What the parts after `part` hide, given the parts before it (`before`) and whether
+/// the path is absolute as written (`rooted`, no profile prefix taken off). `Users` and
+/// `home` anywhere hide the next part (a person's name). At the top of the path, after
+/// `/` or a drive such as `Z:` (a path Battle.net wrote inside a Wine prefix): `media`
+/// and `run/media` hide the next two (udisks2's `/media/<user>/<disk>`; a disk's label is
+/// often a person's name too) and `mnt` hides the next one (`/mnt/<name>`) (L5-2).
+/// Everything from the game folder down, `drive_c` included, stays readable.
+fn personal_parts_after(rooted: bool, before: &[String], part: &str) -> Vec<&'static str> {
+    if part.eq_ignore_ascii_case("Users") || part.eq_ignore_ascii_case("home") {
+        return vec!["<user>"];
+    }
+    if !rooted {
+        return Vec::new();
+    }
+    let is_drive = |p: &str| p.len() == 2 && p.ends_with(':');
+    // The parts above this one, with a leading drive left out.
+    let above = match before.first() {
+        Some(d) if is_drive(d) => &before[1..],
+        _ => before,
+    };
+    let top = above.is_empty();
+    let under_run = above.len() == 1 && above[0].eq_ignore_ascii_case("run");
+    if part.eq_ignore_ascii_case("media") && (top || under_run) {
+        vec!["<user>", "<disk>"]
+    } else if part.eq_ignore_ascii_case("mnt") && top {
+        vec!["<disk>"]
+    } else {
+        Vec::new()
     }
 }
 
@@ -174,6 +216,9 @@ fn settings_line(v: &Version) -> &'static str {
         }
         SettingsTree::Linked(LinkedPart::Account) => {
             "accounts folder is a link set up by another tool (not read)"
+        }
+        SettingsTree::NamesDifferOnlyInCase => {
+            "settings folder names differ from the game's only in letter case (not read)"
         }
     }
 }
@@ -225,6 +270,12 @@ pub fn copy_report(scan: &Scan, ctx: &ReportContext) -> String {
             }
             ScanProblem::NotWow { path } => {
                 format!("A chosen folder is not a WoW install: {}", s.path(path))
+            }
+            ScanProblem::ListedRootAmbiguous { root } => {
+                format!(
+                    "Battle.net lists an install whose folder names differ only in letter case: {}",
+                    s.path(root)
+                )
             }
         };
         let _ = writeln!(out, "Note: {line}");
@@ -392,5 +443,99 @@ mod tests {
             s.path(Path::new(r"C:\Program Files (x86)\World of Warcraft")),
             r"C:\Program Files (x86)\World of Warcraft"
         );
+    }
+
+    /// A path as Battle.net writes it inside a Wine prefix, and plain Linux and macOS
+    /// paths under another person's home folder: the name never reaches the report, on
+    /// any system, whichever way the slashes lean.
+    #[test]
+    fn hides_the_name_after_home_and_users_whichever_way_the_slashes_lean() {
+        let s = Scrubber {
+            numbers: vec![],
+            legacy: vec![],
+            user_profile: None,
+        };
+        for (given, want) in [
+            (
+                r"Z:\home\sam\Games\battlenet\drive_c\World of Warcraft",
+                r"Z:\home\<user>\Games\battlenet\drive_c\World of Warcraft",
+            ),
+            (
+                "Z:/home/sam/Games/World of Warcraft",
+                "Z:/home/<user>/Games/World of Warcraft",
+            ),
+            (
+                "/home/sam/.var/app/com.usebottles.bottles/data/bottles/bottles/WoW/drive_c",
+                "/home/<user>/.var/app/com.usebottles.bottles/data/bottles/bottles/WoW/drive_c",
+            ),
+            ("/var/home/sam/Games", "/var/home/<user>/Games"),
+            ("/Users/sam/Games", "/Users/<user>/Games"),
+            (r"C:\users\sam\Games", r"C:\users\<user>\Games"),
+            ("/home", "/home"),
+            ("/home/", "/home/"),
+        ] {
+            let got = s.path(Path::new(given));
+            assert_eq!(got, want, "for {given}");
+            assert!(!got.contains("sam"), "the name is still in {got}");
+        }
+    }
+
+    /// L5-2: removable disks and hand-made mounts carry a person's name, and so does a
+    /// disk's label; Battle.net writes the same places as `Z:` paths. The game folder and
+    /// everything under it stay readable.
+    #[test]
+    fn hides_the_names_in_media_and_mnt_paths() {
+        let s = Scrubber {
+            numbers: vec![],
+            legacy: vec![],
+            user_profile: None,
+        };
+        for (given, want) in [
+            (
+                "/media/sam/Sams Disk/Games/World of Warcraft/_retail_",
+                "/media/<user>/<disk>/Games/World of Warcraft/_retail_",
+            ),
+            (
+                "/run/media/sam/Sams Disk/battlenet/drive_c/Program Files (x86)/World of Warcraft",
+                "/run/media/<user>/<disk>/battlenet/drive_c/Program Files (x86)/World of Warcraft",
+            ),
+            (
+                "/mnt/sam/Games/World of Warcraft",
+                "/mnt/<disk>/Games/World of Warcraft",
+            ),
+            (
+                r"Z:\media\sam\Sams Disk\Games\World of Warcraft",
+                r"Z:\media\<user>\<disk>\Games\World of Warcraft",
+            ),
+            (
+                r"Z:\run\media\sam\Sams Disk\World of Warcraft",
+                r"Z:\run\media\<user>\<disk>\World of Warcraft",
+            ),
+            (
+                r"Z:\mnt\sam\World of Warcraft",
+                r"Z:\mnt\<disk>\World of Warcraft",
+            ),
+            (
+                "Z:/mnt/sam/World of Warcraft",
+                "Z:/mnt/<disk>/World of Warcraft",
+            ),
+            ("/var/home/sam/Games", "/var/home/<user>/Games"),
+            ("/media", "/media"),
+            ("/media/sam", "/media/<user>"),
+        ] {
+            let got = s.path(Path::new(given));
+            assert_eq!(got, want, "for {given}");
+            assert!(!got.contains("sam"), "the name is still in {got}");
+            assert!(!got.contains("Sams"), "the disk is still in {got}");
+        }
+        // Only at the top: a folder called `media` or `mnt` lower down is not hidden.
+        for kept in [
+            "/home2/games/media/World of Warcraft",
+            "/opt/games/mnt/World of Warcraft",
+            r"C:\Program Files (x86)\World of Warcraft\_retail_\Interface\media",
+            "/srv/run/media/x",
+        ] {
+            assert_eq!(s.path(Path::new(kept)), kept);
+        }
     }
 }

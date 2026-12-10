@@ -1,4 +1,4 @@
-//! Everything that differs between Windows and macOS, or that tests must fake
+//! Everything that differs between Windows, macOS and Linux, or that tests must fake
 //! (ARCHITECTURE 6.3). Code outside this module never calls `windows-sys`, `junction` or
 //! `libc`, and never moves, writes or removes anything except through [`Fs`] and
 //! [`LinkOps`], so the test kit can fail or "crash" any call.
@@ -16,6 +16,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 pub mod denial;
 pub mod location;
+pub mod mounts;
 pub mod processes;
 pub mod session;
 #[cfg(unix)]
@@ -328,14 +329,41 @@ pub enum CloudProvider {
     Unknown,
 }
 
-/// A running process, as the detection crate's real probe will report it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A running process, as a process probe reports it.
+///
+/// `short_name`, `thread_names` and `command_words` are what a game run through Wine
+/// shows on Linux (DECISIONS 2026-12-10 night, 6; L5-1): there `exe` is the Wine loader,
+/// never `Wow.exe`. They are the kernel's raw bytes, not guaranteed to be UTF-8, so they
+/// are kept as bytes and never decoded; [`processes::process_is_program`] compares them
+/// with a program name byte by byte, ignoring ASCII case only. They are empty on Windows
+/// and macOS, where `name` and `exe` already say what the program is.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RunningProcess {
-    /// The image name, such as `Wow.exe`.
+    /// The image name, such as `Wow.exe`. On Linux the last name of `exe` when it can be
+    /// read (under Wine that is the loader, such as `wine64-preloader`), else the short
+    /// name.
     pub name: OsString,
     /// The full image path, or `None` when it could not be read (treated as running,
     /// LK-03).
     pub exe: Option<PathBuf>,
+    /// Linux: the process's short name as the kernel keeps it (`/proc/<pid>/comm`, the
+    /// trailing newline removed): at most [`processes::SHORT_NAME_MAX`] bytes, cut there
+    /// by the kernel. Wine sets it to the Windows program's file name (`Wow.exe`).
+    /// `None` when unreadable or empty, and always on Windows and macOS.
+    pub short_name: Option<Vec<u8>>,
+    /// Linux: the short names of the process's other threads (`/proc/<pid>/task/*/comm`),
+    /// each once, none equal to `short_name`, from at most
+    /// [`processes::THREADS_LOOKED_AT`] threads (L5-1). A program that renames its main
+    /// thread may leave its own name here. Empty for a kernel thread, when unreadable, and
+    /// always on Windows and macOS.
+    pub thread_names: Vec<Vec<u8>>,
+    /// Linux: the words of the command line (`/proc/<pid>/cmdline` split at its NULs, empty
+    /// words left out), at most [`processes::COMMAND_WORDS_MAX`] of them, from the first
+    /// [`processes::COMMAND_LINE_CAP`] bytes (L5-1). Under Wine 10 the first is the path
+    /// the program was started with (a Windows, `Z:\` or Unix path); other launchers may
+    /// put the loader first and the program later. Empty when unreadable, for kernel
+    /// threads, and always on Windows and macOS.
+    pub command_words: Vec<Vec<u8>>,
 }
 
 /// Directory links: create at a temporary name, inspect, remove a verified one.
@@ -427,7 +455,26 @@ pub trait VolumeProbe: Send + Sync {
 /// Running processes. The real implementation belongs to the scan crate; the test kit
 /// has a fake.
 pub trait ProcessProbe: Send + Sync {
+    /// The running processes. A probe may answer from a list it read a moment ago.
     fn running_processes(&self) -> Result<Vec<RunningProcess>, PlatformError>;
+
+    /// The running processes read now, never a list kept from before (L5-5): for the
+    /// checks made while a change runs. The default is [`Self::running_processes`], right
+    /// for every probe that keeps nothing.
+    fn running_processes_now(&self) -> Result<Vec<RunningProcess>, PlatformError> {
+        self.running_processes()
+    }
+}
+
+/// A probe whose every answer is read now: [`ProcessProbe::running_processes_now`] of the
+/// probe inside (L5-5). Wrap a platform's probe in this for checks that must not see a
+/// list from before, such as the engine's checks during a run.
+pub struct FreshProcesses(pub Arc<dyn ProcessProbe>);
+
+impl ProcessProbe for FreshProcesses {
+    fn running_processes(&self) -> Result<Vec<RunningProcess>, PlatformError> {
+        self.0.running_processes_now()
+    }
 }
 
 pub trait Clock: Send + Sync {

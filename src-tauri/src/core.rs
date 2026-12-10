@@ -11,6 +11,7 @@ mod backup;
 mod backup_page;
 mod changes;
 
+pub use backup_page::default_folder_in as default_backup_folder_in;
 pub use changes::{BringBackAnswers, bring_back_answers, replace_shared_taken, request_answers};
 
 use std::collections::HashMap;
@@ -624,11 +625,7 @@ impl AppCore {
     pub fn app_info(&self) -> AppInfo {
         AppInfo {
             version: self.app_version.clone(),
-            platform: if cfg!(target_os = "macos") {
-                PlatformName::Macos
-            } else {
-                PlatformName::Windows
-            },
+            platform: PlatformName::current(),
             webview_version: self.webview_version.clone(),
             run_from_zip: self.run_from_zip,
             preferences_read_only: lock(&self.state).prefs_read_only,

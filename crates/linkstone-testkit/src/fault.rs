@@ -167,9 +167,12 @@ struct State {
     read_only_before: Vec<(&'static str, usize, Option<crate::Guard>, PathBuf)>,
 }
 
-/// macOS `UF_IMMUTABLE` ("uchg", Finder's "Locked"), as [`Attributes::lock_flags`] reports
-/// it; the fake Locked flag of [`FaultyPlatform::lock_like_macos`] shows as this.
-pub const FAKE_LOCK_FLAG: u32 = 0x0000_0002;
+/// How the fake Locked flag of [`FaultyPlatform::lock_like_macos`] shows in
+/// [`Attributes::lock_flags`]. A bit no real platform reports (macOS reports only
+/// `UF_IMMUTABLE` 0x2 and `UF_APPEND` 0x4 there), so that on a Mac the wrapper never
+/// mistakes the real Locked flag for its own fake and strips it from the attributes it
+/// hands to the real [`Fs::restore_read_only`].
+pub const FAKE_LOCK_FLAG: u32 = 0x8000_0000;
 
 /// Wraps an [`Fs`] and a [`LinkOps`] with counting and fault injection.
 pub struct FaultyPlatform {

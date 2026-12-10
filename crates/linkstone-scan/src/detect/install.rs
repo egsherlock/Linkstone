@@ -7,8 +7,9 @@ use sha2::{Digest, Sha256};
 
 use linkstone_core::model::VersionId;
 use linkstone_core::platform::{FileIdentity, Platform};
+use linkstone_engine::case_names::{self, CASE_BLIND_GAME};
 
-use super::{InstallRoot, LinkedPart, Locations, Scan, ScanProblem, SettingsTree, Version};
+use super::{InstallRoot, LinkedPart, Locations, Scan, ScanProblem, SettingsTree, Version, wine};
 use crate::codes::{Expansion, VersionCode};
 use crate::disk::{self, Disk, Kind};
 use crate::product_db::{self, ProductDbError, ProductEntry};
@@ -108,7 +109,9 @@ pub enum PickedFolder {
 
 /// A hand-picked folder may be the root, a version folder, `WTF` or below; walk up at most
 /// four levels to the root (RESEARCH "Finding installs"). Without `.build.info`, a folder
-/// holding a known version folder with `WTF` is accepted too (macOS).
+/// holding a known version folder with `WTF` is accepted too (macOS). On Linux a Wine
+/// prefix, its `drive_c` or a `Program Files` folder is accepted too: the root is looked
+/// for below it through the usual names only ([`wine::roots_below_picked`]).
 pub fn resolve_picked_folder(platform: &Platform, path: &Path) -> PickedFolder {
     if !path.is_absolute() {
         return PickedFolder::NotWow;
@@ -121,6 +124,13 @@ pub fn resolve_picked_folder(platform: &Platform, path: &Path) -> PickedFolder {
             return PickedFolder::Root(dir.to_path_buf());
         }
         current = dir.parent();
+    }
+    if wine::WINE_PREFIXES
+        && let Some(root) = wine::roots_below_picked(platform, path)
+            .into_iter()
+            .find(|r| is_root(d, r) || has_version_with_wtf(d, r))
+    {
+        return PickedFolder::Root(root);
     }
     PickedFolder::NotWow
 }
@@ -199,6 +209,7 @@ struct Candidate {
     identity: Option<FileIdentity>,
     entries: Vec<ProductEntry>,
     picked: bool,
+    wine_prefix: Option<PathBuf>,
 }
 
 impl Candidate {
@@ -216,8 +227,22 @@ pub(super) fn find_roots(platform: &Platform, locations: &Locations) -> Scan {
     let identity = |p: &Path| platform.identity.identity(p).ok();
     let mut problems = Vec::new();
     let mut candidates: Vec<Candidate> = Vec::new();
+    // Linux: a prefix's usual install folders, looked at after everything else.
+    let mut wine_defaults: Vec<(PathBuf, PathBuf)> = Vec::new();
 
     for db in &locations.product_dbs {
+        // Linux: a `product.db` inside a Wine prefix lists Windows paths (DECISIONS
+        // 2026-12-10 night 6); the prefix is known by the path's shape.
+        let prefix = if wine::WINE_PREFIXES {
+            wine::prefix_of_product_db(db)
+        } else {
+            None
+        };
+        if let Some(prefix) = &prefix {
+            for root in wine::default_roots(platform, prefix) {
+                wine_defaults.push((root, prefix.clone()));
+            }
+        }
         if d.kind(db).is_none() {
             continue;
         }
@@ -233,7 +258,28 @@ pub(super) fn find_roots(platform: &Platform, locations: &Locations) -> Scan {
                 continue;
             }
         };
-        for entry in entries {
+        for mut entry in entries {
+            if let Some(prefix) = &prefix {
+                let listed = entry.install_root.clone();
+                let problem = match wine::translate(platform, prefix, &listed.to_string_lossy()) {
+                    Ok(real) => {
+                        entry.install_root = real;
+                        None
+                    }
+                    Err(wine::Unusable::Missing) => {
+                        Some(ScanProblem::ListedRootMissing { root: listed })
+                    }
+                    Err(wine::Unusable::Ambiguous) => {
+                        Some(ScanProblem::ListedRootAmbiguous { root: listed })
+                    }
+                };
+                if let Some(p) = problem {
+                    if !problems.contains(&p) {
+                        problems.push(p);
+                    }
+                    continue;
+                }
+            }
             let key = root_key(&entry.install_root);
             let id = identity(&entry.install_root);
             match candidates.iter_mut().find(|c| c.same_as(&key, id)) {
@@ -244,6 +290,7 @@ pub(super) fn find_roots(platform: &Platform, locations: &Locations) -> Scan {
                     identity: id,
                     entries: vec![entry],
                     picked: false,
+                    wine_prefix: prefix.clone(),
                 }),
             }
         }
@@ -262,11 +309,36 @@ pub(super) fn find_roots(platform: &Platform, locations: &Locations) -> Scan {
                         identity: id,
                         entries: Vec::new(),
                         picked: true,
+                        wine_prefix: None,
                     }),
                 }
             }
             PickedFolder::NotWow => problems.push(ScanProblem::NotWow {
                 path: picked.clone(),
+            }),
+        }
+    }
+
+    // Linux: a prefix's usual install folders, so a game is found without a readable
+    // `product.db` (as macOS looks in `/Applications`). Found, not picked: a folder there
+    // that is not a WoW install is passed over quietly.
+    for (root, prefix) in wine_defaults {
+        if !(is_root(d, &root) || has_version_with_wtf(d, &root)) {
+            continue;
+        }
+        let key = root_key(&root);
+        let id = identity(&root);
+        match candidates.iter_mut().find(|c| c.same_as(&key, id)) {
+            Some(c) => {
+                c.wine_prefix.get_or_insert(prefix);
+            }
+            None => candidates.push(Candidate {
+                path: root,
+                key,
+                identity: id,
+                entries: Vec::new(),
+                picked: false,
+                wine_prefix: Some(prefix),
             }),
         }
     }
@@ -284,6 +356,7 @@ pub(super) fn find_roots(platform: &Platform, locations: &Locations) -> Scan {
             in_product_db: !c.entries.is_empty(),
             picked: c.picked,
             has_build_info: build_info.is_some(),
+            wine_prefix: c.wine_prefix,
             path: c.path,
             versions,
         });
@@ -368,11 +441,18 @@ fn read_versions(
             None
         };
 
-        let (settings, licence_lists) = if is_link {
-            (SettingsTree::Linked(LinkedPart::VersionFolder), Vec::new())
-        } else {
-            settings_tree(d, &entry.path, &inner)
-        };
+        // L5-4, Linux: the version folder, the install folder or a folder between it and the
+        // prefix's `drive_c` has a twin that differs only in case (`_retail_` and
+        // `_Retail_`): Wine could use either, so neither is worked on. Checked before
+        // anything else, as one of the pair may hold no settings at all.
+        let (settings, licence_lists) =
+            if CASE_BLIND_GAME && case_names::twin_on_path(d.fs, &entry.path) {
+                (SettingsTree::NamesDifferOnlyInCase, Vec::new())
+            } else if is_link {
+                (SettingsTree::Linked(LinkedPart::VersionFolder), Vec::new())
+            } else {
+                settings_tree(d, &entry.path, &inner)
+            };
 
         out.push(Version {
             id: version_id(root, &entry.name),
@@ -409,6 +489,11 @@ fn settings_tree(
     let Some(wtf) = disk::find(entries, "WTF") else {
         return (SettingsTree::NeverLaunched, Vec::new());
     };
+    // Linux: only the usual spellings, with no twin (the engine's `case_names`). The joins
+    // elsewhere (`Version::accounts_dir`, the engine's paths) use them exactly.
+    if CASE_BLIND_GAME && case_names::settings_tree_clash(d.fs, version) {
+        return (SettingsTree::NamesDifferOnlyInCase, Vec::new());
+    }
     match wtf.kind {
         Kind::Link => return (SettingsTree::Linked(LinkedPart::Wtf), Vec::new()),
         Kind::Dir => {}

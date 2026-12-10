@@ -79,6 +79,7 @@ impl ProcessProbe for Game {
             vec![RunningProcess {
                 name: "Wow.exe".into(),
                 exe: Some(self.exe.clone()),
+                ..RunningProcess::default()
             }]
         } else {
             Vec::new()

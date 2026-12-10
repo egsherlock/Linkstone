@@ -8,6 +8,59 @@ fills in the detail. Everything here stands until the owner overturns it. Entrie
 From 2026-12-09 evening the newest sections are placed first, newest at the top; the
 sections after them run oldest first, as they were written.
 
+## 2026-12-10, night: the repo is public, a first release, and Mac and Linux builds
+
+The owner's word, before he slept: make a tagged release people can download, make the
+repo public, and deliver Mac and Linux releases, "the experience and functionality all the
+same and tailored to each operating system"; "handle this all yourself". The detail below
+is the overseer's. It overturns two older lines: "Windows ships first; macOS is released
+later as a preview", and Linux being "for type-checking and tests only".
+
+1. **The repo is public** (done 2026-12-10, after the whole history was searched for
+   personal details and secrets and none was found; every commit carries a GitHub
+   no-reply address).
+2. **One release, `v0.1.0`, with a download for each system**, built only by the release
+   workflow and published by the overseer on the owner's word for this release:
+   `Linkstone-0.1.0-windows.exe`, `Linkstone-0.1.0-macos.dmg` (universal),
+   `Linkstone-0.1.0-linux.AppImage`, `Linkstone-0.1.0-linux.deb`, and `SHA256SUMS.txt`.
+   The Windows name gains "-windows" over what ARCHITECTURE 8.2 had.
+3. **The app identifier is final**: `io.github.egsherlock.linkstone`. A build has been
+   given out, so it never changes.
+4. **Mac and Linux are previews and say so**, in the app (Settings), in the README and in
+   the release notes: neither has been run against a real install, and the app has never
+   been opened on a real Mac. Static checks and CI runs are not proof.
+5. **macOS is not notarized**: there is no Apple developer account (99 USD a year, the
+   owner's to decide). The build is ad-hoc signed; on current macOS a downloaded copy
+   opens only after its quarantine mark is removed with one Terminal line, which the
+   README gives.
+6. **Linux means Wine.** The game runs on Linux only through Wine (Lutris, Bottles, Steam
+   Proton, plain prefixes). Linkstone runs natively and works on the game's files inside
+   the prefix; the link is a relative symbolic link, as on macOS.
+   - **The game counts as running** when the process list cannot be read, when a process
+     is the version's program by file identity (as everywhere), or, on Linux only, when
+     any process's short name or the last part of its first command-line word is one of
+     that version's program names, without regard to case, wherever it runs from. That
+     over-blocks a second copy of the same version in another folder, on purpose.
+     (Widened the same night after review L5-1: the short name of any of the process's
+     threads and any word of its command line count too, each enough by itself.)
+   - **Installs are found** by looking in the usual places for Wine prefixes (a folder
+     holding `drive_c`), reading Battle.net's list inside each, and turning its Windows
+     paths into real ones through the prefix's drive letters, name by name without regard
+     to case; two names that differ only in case make the path unusable. A folder added
+     by hand may be the prefix itself.
+   - **Names that differ only in case** inside a settings folder are refused, as on a
+     case-sensitive Mac volume (EX-25): Wine reads names without case, so two would be
+     one to the game.
+   - **NTFS and FAT volumes are refused on Linux.** An NTFS game folder may be shared with
+     Windows, whose links and records the Linux build cannot read.
+7. **Words by system.** Windows: "PC", "drive", "File Explorer". macOS: "Mac", "folder",
+   "Finder". Linux: "computer", "folder", "file manager". On screen the link is still
+   only ever called a link; the README names it once for the technically minded: a
+   junction on Windows, a symbolic link (symlink) on macOS and Linux.
+8. **Every download is started once in CI before the release is published** (the window
+   opens on a machine with no game), and the Linux game-running check is run against a
+   real Wine process there.
+
 ## 2026-12-10: an old install can be removed from the list
 
 The owner asked whether an old install could be ignored or removed from the list "instead

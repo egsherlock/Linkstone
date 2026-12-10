@@ -518,7 +518,21 @@ fn an_agreed_read_only_file_is_still_replaced_and_a_rollback_keeps_it_read_only(
     assert_eq!(r.failed.len(), 1, "{r:?}");
     assert!(r.failed[0].rolled_back, "{r:?}");
     assert_eq!(read(&t), b"100#2 bindings-cache.wtf\n");
-    assert!(is_read_only(&t), "the read-only flag is back");
+    assert!(
+        is_read_only(&t),
+        "the read-only flag is back: now {:?}, install move nth {nth}, calls {:#?}",
+        Native::default().file_info(&t).map(|i| i.attributes),
+        fx.faulty
+            .log()
+            .iter()
+            .filter(|c| [
+                ops::CLEAR_READ_ONLY,
+                ops::RESTORE_READ_ONLY,
+                ops::MOVE_EXCLUSIVE
+            ]
+            .contains(&c.op))
+            .collect::<Vec<_>>(),
+    );
     assert_nothing_lost(&before, &fx.snap());
     assert_eq!(fx.journal_unfinished(), 0);
     // Agreed and run cleanly: replaced.

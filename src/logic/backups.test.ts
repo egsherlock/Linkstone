@@ -21,6 +21,27 @@ describe('readablePath', () => {
     expect(readablePath('/home/player/Documents/Linkstone backups')).toBe('Documents › Linkstone backups');
     expect(readablePath('D:\\Documents\\Linkstone backups')).toBe('D: › Documents › Linkstone backups');
   });
+
+  it('names a second disk on macOS and Linux by its own name, never the user', () => {
+    expect(readablePath('/Volumes/Backup/WoW backups')).toBe('Backup › WoW backups');
+    expect(readablePath('/media/player/Backup/WoW backups')).toBe('Backup › WoW backups');
+    expect(readablePath('/run/media/player/Backup/WoW backups')).toBe('Backup › WoW backups');
+    expect(readablePath('/srv/backups')).toBe('srv › backups');
+  });
+});
+
+describe('the out-of-space outcome', () => {
+  it.each(['windows', 'macos', 'linux'] as const)('never puts C: on a screen when no drive is named (%s)', async (system) => {
+    const { setTextPlatform } = await import('../text/en');
+    setTextPlatform(system);
+    try {
+      expect(outcomeOf({ versionId: 'wow', error: { code: 'notEnoughSpace', neededBytes: 2 * 1024 ** 3, freeBytes: 1024 ** 3 } }, 'Retail').text).toBe(
+        'Not backed up: it needs 2.0 GB free and there is 1.0 GB.',
+      );
+    } finally {
+      setTextPlatform('windows');
+    }
+  });
 });
 
 describe('the folder', () => {

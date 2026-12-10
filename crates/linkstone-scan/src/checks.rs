@@ -21,11 +21,23 @@ use crate::detect::{SettingsTree, Version};
 // ---------------------------------------------------------------------------------------
 // Processes
 
-/// The real process probe over `sysinfo`: image names and full paths (ARCHITECTURE 5).
+/// The real process probe (ARCHITECTURE 5). Windows: over `sysinfo`, image names and full
+/// paths. Linux and macOS: the core's `processes::NativeProcesses`, which on Linux also
+/// gives each process's short name, its threads' short names and its command-line words
+/// (what a Wine-run game leaves visible, DECISIONS 2026-12-10 night 6, L5-1), and on
+/// macOS keeps a process whose image
+/// path cannot be read, by name, where `sysinfo` drops it (so LK-03's fail-safe can fire
+/// there). On both a list that cannot be read fails the whole call (counted as running).
 #[derive(Debug, Default, Clone, Copy)]
 pub struct SystemProcesses;
 
 impl ProcessProbe for SystemProcesses {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn running_processes(&self) -> Result<Vec<RunningProcess>, PlatformError> {
+        linkstone_core::platform::processes::NativeProcesses.running_processes()
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     fn running_processes(&self) -> Result<Vec<RunningProcess>, PlatformError> {
         use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
         let mut system = System::new().map_err(|_| {
@@ -42,6 +54,7 @@ impl ProcessProbe for SystemProcesses {
             .map(|p| RunningProcess {
                 name: p.name().to_os_string(),
                 exe: p.exe().map(Path::to_path_buf),
+                ..RunningProcess::default()
             })
             .collect())
     }
@@ -56,6 +69,11 @@ pub enum RunningBecause {
     UnreadablePath,
     /// The process list itself could not be read: fail safe.
     ProbeFailed,
+    /// A process's short name, one of its threads' short names, or the last part of one
+    /// of its command-line words is one of this version's program names, wherever it runs
+    /// from: how a game run through Wine shows on Linux (DECISIONS 2026-12-10 night 6,
+    /// L5-1).
+    ProgramName,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,11 +82,46 @@ pub struct GameCheck {
     pub because: Option<RunningBecause>,
 }
 
-/// Is this version's game running? By file identity of the running image against the
-/// version's executables, so a `subst` drive, 8.3 path or a linked game folder still
-/// matches (LK-01, I-1). A game-named process whose path cannot be read, or a process list
-/// that cannot be read, counts as running (LK-03). Retail and Forever share `Wow.exe`;
-/// only identity tells them apart.
+/// The program names a version's game runs as: its code's Windows executables (with and
+/// without `-arm64`) and the file names of the executables found in its folder (macOS
+/// bundle executables among them). Matched without regard to ASCII case.
+pub fn program_names(version: &Version) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for exe in version.code.exe_names() {
+        names.push(exe.to_string());
+        if let Some(stem) = exe.strip_suffix(".exe") {
+            names.push(format!("{stem}-arm64.exe"));
+        }
+    }
+    for p in &version.exe_paths {
+        if let Some(n) = p.file_name().and_then(OsStr::to_str)
+            && !names.iter().any(|x| x.eq_ignore_ascii_case(n))
+        {
+            names.push(n.to_string());
+        }
+    }
+    names
+}
+
+/// Is this version's game running? The one rule every caller uses (plan, each re-check
+/// during a run, undo, recovery, backups and the blockers), and fail safe throughout:
+///
+/// 1. The process list cannot be read: running (LK-03).
+/// 2. A running image is one of the version's executables by file identity, so a `subst`
+///    drive, 8.3 path or a linked game folder still matches (LK-01, I-1); on macOS also
+///    any image inside one of the version's `.app` bundles, by the bundle's identity.
+///    Retail and Forever share `Wow.exe`; only identity tells them apart.
+/// 3. A process carrying one of the version's program names whose path cannot be read:
+///    running (LK-03).
+/// 4. A process whose short name, any of its threads' short names, or the last part of
+///    any of its command-line words is one of the version's program names
+///    ([`program_names`]), without regard to case and wherever it runs from: running.
+///    This is how a game run through Wine shows on Linux, where the running image is the
+///    Wine loader (DECISIONS 2026-12-10 night 6, L5-1). Only Linux's probe fills those
+///    fields, so it never fires on Windows or macOS. It over-blocks on purpose: a second
+///    copy of the same version in another folder, Retail and Forever (both `Wow.exe`),
+///    the versions that share `WowClassic.exe`, and any process with an argument that is
+///    exactly a path ending in the program's name.
 pub fn game_running(platform: &Platform, version: &Version) -> GameCheck {
     let running = |because| GameCheck {
         running: true,
@@ -83,18 +136,7 @@ pub fn game_running(platform: &Platform, version: &Version) -> GameCheck {
         .iter()
         .filter_map(|p| identity.identity(p).ok())
         .collect();
-    let mut names: Vec<String> = version
-        .code
-        .exe_names()
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
-    names.extend(
-        version
-            .exe_paths
-            .iter()
-            .filter_map(|p| p.file_name()?.to_str().map(str::to_string)),
-    );
+    let names = program_names(version);
     let name_matches = |n: &OsStr| {
         n.to_str().is_some_and(|n| {
             names.iter().any(|exe| {
@@ -102,23 +144,33 @@ pub fn game_running(platform: &Platform, version: &Version) -> GameCheck {
             })
         })
     };
-    // macOS: the game is an `.app` bundle; any image inside one of the version's bundles
-    // is that game, compared by identity (no effect where there are no bundles).
-    let bundles: Vec<&Path> = version
-        .exe_paths
+    // macOS: the version's `.app` bundles that are there, by identity (MAC.md 7). None
+    // elsewhere, so this costs nothing on Windows and Linux.
+    let bundle_ids: Vec<_> = version
+        .code
+        .mac_bundles()
         .iter()
-        .filter(|p| {
-            p.extension()
-                .and_then(|e| e.to_str())
-                .is_some_and(|e| e.eq_ignore_ascii_case("app"))
-        })
-        .map(PathBuf::as_path)
+        .filter_map(|b| identity.identity(&version.path.join(b)).ok())
         .collect();
+    let in_bundle = |exe: &Path| {
+        !bundle_ids.is_empty()
+            && exe.ancestors().skip(1).any(|dir| {
+                // Only a folder named `*.app` can be a bundle: compared by identity, so a
+                // symlink or firmlink spelling of the path still matches.
+                dir.file_name().and_then(OsStr::to_str).is_some_and(|n| {
+                    let b = n.as_bytes();
+                    b.len() > 4 && b[b.len() - 4..].eq_ignore_ascii_case(b".app")
+                }) && identity
+                    .identity(dir)
+                    .is_ok_and(|id| bundle_ids.contains(&id))
+            })
+    };
     for p in processes {
+        if linkstone_core::platform::processes::process_is_program(&p, &names) {
+            return running(RunningBecause::ProgramName);
+        }
         if let Some(path) = &p.exe
-            && bundles
-                .iter()
-                .any(|b| linkstone_core::platform::processes::exe_in_bundle(path, b, identity))
+            && in_bundle(path)
         {
             return running(RunningBecause::SameFile);
         }
@@ -197,6 +249,12 @@ pub fn is_person(id: &str) -> bool {
 /// The PM-06 decision from the core's probes, as a pure function. `current`: this
 /// process's user and elevation; `desktop`: the desktop's user; `owner`: the owner of the
 /// game's settings folder. An `Err` (passed as `None`) is "cannot tell".
+///
+/// Linkstone running as root on Linux or macOS (uid `0`, as under `sudo`) is never "the
+/// desktop's user": under `sudo` on Linux both sides read as root, and a folder owned by
+/// root says nothing about who plays (see [`is_person`]), so without this a root-run app
+/// could change a game folder and leave files in it that its player cannot change. It
+/// looks only, with the status for another user (PM-06).
 pub fn decide_session(
     current: Option<&ProcessUser>,
     desktop: Option<&UserId>,
@@ -205,6 +263,7 @@ pub fn decide_session(
     Session {
         elevated: current.map(|c| c.elevated),
         same_user_as_shell: match (current, desktop) {
+            (Some(c), _) if c.user.as_str() == "0" => Some(false),
             (Some(c), Some(d)) => Some(c.user == *d),
             _ => None,
         },
@@ -437,9 +496,14 @@ pub fn provider_name(p: CloudProvider) -> Option<&'static str> {
 // ---------------------------------------------------------------------------------------
 // Folders moved by another tool, the lock
 
-/// `WTF`, `Account` or the version folder is a link (EX-10, I-2).
+/// `WTF`, `Account` or the version folder is a link (EX-10, I-2); or, on Linux, `WTF` or
+/// `Account` is spelled otherwise or has a twin that differs only in case (DECISIONS
+/// 2026-12-10 night 6), shown the same way: the settings tree is not as the game made it.
 pub fn moved_by_another_tool(platform: &Platform, version: &Version) -> bool {
-    if matches!(version.settings, SettingsTree::Linked(_)) {
+    if matches!(
+        version.settings,
+        SettingsTree::Linked(_) | SettingsTree::NamesDifferOnlyInCase
+    ) {
         return true;
     }
     if version.settings != SettingsTree::Present {
@@ -652,6 +716,35 @@ mod tests {
         assert!(!Session::normal().look_only());
         // Unix ids: root owns nothing that tells who plays.
         assert!(is_person("501") && !is_person("0"));
+    }
+
+    #[test]
+    fn root_on_linux_or_macos_looks_only() {
+        // `sudo` on Linux: current, desktop (the real uid) and a root-owned folder all
+        // read as root. Without the rule nothing would stop it.
+        let root = user("0", true);
+        for owner in ["0", "1000"] {
+            let s = decide_session(Some(&root), Some(&id("0")), Some(&id(owner)));
+            assert_eq!(s.same_user_as_shell, Some(false), "{owner}");
+            assert!(s.look_only());
+        }
+        // macOS: the console's owner is the person.
+        let s = decide_session(Some(&root), Some(&id("501")), Some(&id("501")));
+        assert!(s.look_only());
+        // An ordinary user on Linux is unchanged.
+        let s = decide_session(
+            Some(&user("1000", false)),
+            Some(&id("1000")),
+            Some(&id("1000")),
+        );
+        assert!(!s.look_only());
+        // A root-owned game folder, run by its person: allowed as before.
+        let s = decide_session(
+            Some(&user("1000", false)),
+            Some(&id("1000")),
+            Some(&id("0")),
+        );
+        assert!(!s.look_only());
     }
 
     #[test]

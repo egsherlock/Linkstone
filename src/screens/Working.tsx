@@ -19,7 +19,7 @@ import { groupedOrder } from '../logic/groups';
 import { errorText, needsReport } from '../logic/errors';
 import { actionOutcome, errorReport, toUiError } from '../logic/failure';
 import { isShown, labelOf } from '../logic/versions';
-import { t } from '../text/en';
+import { systemSettingsPage, t } from '../text/en';
 import { dayMonth } from '../logic/time';
 import { Modal } from '../components/Dialog';
 import { UndoConfirmBody } from './UndoConfirm';
@@ -513,6 +513,7 @@ export function Working({
     footer = <Footer left={<FooterNote tone="hint">{t.keepGameClosed}</FooterNote>} />;
   }
 
+  const settingsPage = systemSettingsPage();
   const barDone = presented.progress >= 1 && presented.failed === 0 && progress.finished;
 
   return (
@@ -538,9 +539,12 @@ export function Working({
             {refused.code === 'ransomwareProtection' && (
               <>
                 <p className="mt-2 max-w-[60ch] text-body text-ink-2">{t.ransomwareHow}</p>
-                <Button className="mt-5" onClick={() => void backend.openSystemSettings({ page: 'ransomwareProtection' }).catch(() => undefined)}>
-                  {t.openWindowsSecurity}
-                </Button>
+                {/* Windows Security on Windows, System Settings on macOS; Linux has no such page, so no button. */}
+                {settingsPage && t.openWindowsSecurity && (
+                  <Button className="mt-5" onClick={() => void backend.openSystemSettings({ page: settingsPage }).catch(() => undefined)}>
+                    {t.openWindowsSecurity}
+                  </Button>
+                )}
               </>
             )}
           </div>

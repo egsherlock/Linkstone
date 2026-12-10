@@ -23,6 +23,7 @@ use linkstone_core::restore::{
 use linkstone_core::walk;
 use serde::{Deserialize, Serialize};
 
+use crate::case_names::{self, CASE_BLIND_GAME};
 use crate::error::EngineError;
 use crate::fence::Fence;
 use crate::game::GameCheck;
@@ -589,6 +590,13 @@ pub(crate) fn survey(
             return Ok(s);
         }
     }
+    // Linux (DECISIONS 2026-12-10 night 6): `WTF` or `Account` spelled otherwise, or with a
+    // twin that differs only in case, would be one folder to the game: refused as a whole,
+    // as a settings tree another tool has rearranged (EX-10).
+    if CASE_BLIND_GAME && case_names::settings_tree_clash(fs, vdir) {
+        s.blockers.push(Blocker::MovedByAnotherTool);
+        return Ok(s);
+    }
     let accounts_dir = vdir.join("WTF").join("Account");
     if let Err(e) = idp.require_real_components(&accounts_dir, vdir) {
         match e.kind {
@@ -688,11 +696,18 @@ pub(crate) fn survey(
         };
         // L-5 / EX-25: on Windows and macOS a case-sensitive folder is the unusual case
         // and is refused, as is one whose setting cannot be told. Linux file systems are
-        // case-sensitive throughout, so there the check says nothing and is not made.
-        if dir_problem.is_none()
-            && !cfg!(target_os = "linux")
-            && !matches!(platform.volumes.case_sensitive_dir(&dir), Ok(false))
-        {
+        // case-sensitive throughout while the game, through Wine, reads names without
+        // case: there the account is refused when names in it differ only in case, or a
+        // name Linkstone uses is spelled otherwise (`case_names`, DECISIONS 2026-12-10
+        // night 6).
+        let case_problem = || {
+            if CASE_BLIND_GAME {
+                case_names::account_clash(fs, &accounts_dir, &a.folder)
+            } else {
+                !matches!(platform.volumes.case_sensitive_dir(&dir), Ok(false))
+            }
+        };
+        if dir_problem.is_none() && case_problem() {
             case_sensitive = true;
             dir_problem = Some(ErrorCode::Unknown);
         }

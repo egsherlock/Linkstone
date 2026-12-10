@@ -434,7 +434,9 @@ fn a_dismissed_question_stops_driving_the_card() {
     assert_eq!(row(&st, "100#3").status, Status::NeedsFixing);
 }
 
-#[cfg(not(target_os = "linux"))]
+/// Windows and macOS: the folder's case setting decides (EX-25). Linux asks no such
+/// setting (every folder there is case-sensitive): names that differ only in case decide
+/// instead, tested in `wine_prefix.rs`; here the setting is shown to change nothing.
 #[test]
 fn case_sensitive_or_unknown_account_folders_are_left_alone() {
     for answer in [Some(true), None] {
@@ -447,6 +449,17 @@ fn case_sensitive_or_unknown_account_folders_are_left_alone() {
             cloud: None,
             case_sensitive: answer,
         });
+        if cfg!(target_os = "linux") {
+            let (_, st) = eval(&p, &install, Some(MAIN));
+            let r = row(&st, "100#2");
+            assert_ne!(
+                r.reason,
+                Some(Reason::UnsupportedFolderSetting),
+                "{answer:?}"
+            );
+            assert_eq!(r.status, Status::Linked, "{answer:?}");
+            continue;
+        }
         // Without a main: nobody can be the main, and each account says why.
         let (_, st) = eval(&p, &install, None);
         assert_eq!(st.main, None, "{answer:?}");
@@ -1056,6 +1069,92 @@ fn game_running_by_file_identity_not_by_name() {
     )]);
     let c = checks_with(&p, retail, &good_session(), &[]);
     assert_eq!(c.blockers, vec![Blocker::GameRunning]);
+}
+
+#[test]
+fn any_image_inside_the_versions_app_bundle_is_the_game() {
+    // MAC.md 7: an image anywhere inside `<version>/World of Warcraft.app`, judged by the
+    // bundle's identity. Runs on every OS through real folders.
+    let install = FakeInstall::new();
+    install.version("_retail_", "wow", "Wow.exe");
+    install.version("_classic_", "wow_classic", "WowClassic.exe");
+    let g = install.guard();
+    let bundle = install
+        .root()
+        .join("_retail_")
+        .join("World of Warcraft.app");
+    for d in [
+        bundle.clone(),
+        bundle.join("Contents"),
+        bundle.join("Contents").join("MacOS"),
+        bundle.join("Contents").join("Frameworks"),
+    ] {
+        linkstone_testkit::tree::mkdir(g, &d);
+    }
+    let inner = bundle
+        .join("Contents")
+        .join("MacOS")
+        .join("World of Warcraft");
+    let helper = bundle
+        .join("Contents")
+        .join("Frameworks")
+        .join("Crash Reporter");
+    linkstone_testkit::tree::write(g, &inner, b"");
+    linkstone_testkit::tree::write(g, &helper, b"");
+    let procs = Arc::new(FakeProcesses::new());
+    let p = with_processes(procs.clone());
+    let scan = scan_of(&p, &install);
+    let retail = scan
+        .versions()
+        .find(|v| v.code == VersionCode::Wow)
+        .unwrap();
+    let classic = scan
+        .versions()
+        .find(|v| v.code == VersionCode::WowClassic)
+        .unwrap();
+    assert!(retail.exe_paths.contains(&inner));
+
+    procs.set(vec![FakeProcesses::process(helper.clone())]);
+    let g = checks::game_running(&p, retail);
+    assert_eq!(
+        (g.running, g.because),
+        (true, Some(RunningBecause::SameFile))
+    );
+    assert!(!checks::game_running(&p, classic).running);
+
+    // Reached through a link to the game folder: still inside the same bundle (I-1).
+    let link = install.elsewhere().join("WoW link");
+    linkstone_testkit::tree::junction(install.guard(), &link, install.root());
+    procs.set(vec![FakeProcesses::process(
+        link.join("_retail_")
+            .join("World of Warcraft.app")
+            .join("Contents")
+            .join("Frameworks")
+            .join("Crash Reporter"),
+    )]);
+    assert!(checks::game_running(&p, retail).running);
+
+    // A file beside the bundle, or in a folder that only looks like one, is not.
+    let beside = install.root().join("_retail_").join("Other.app");
+    linkstone_testkit::tree::mkdir(install.guard(), &beside);
+    linkstone_testkit::tree::write(install.guard(), &beside.join("x"), b"");
+    procs.set(vec![FakeProcesses::process(beside.join("x"))]);
+    assert!(!checks::game_running(&p, retail).running);
+}
+
+#[test]
+fn a_wine_game_blocks_like_any_running_game() {
+    let (install, _v) = retail();
+    let procs = Arc::new(FakeProcesses::new());
+    let p = with_processes(procs.clone());
+    let scan = scan_of(&p, &install);
+    let v = scan.versions().next().unwrap();
+    procs.set(vec![FakeProcesses::wine_program(
+        r"C:\Program Files (x86)\World of Warcraft\_retail_\Wow.exe",
+    )]);
+    let c = checks_with(&p, v, &good_session(), &[]);
+    assert_eq!(c.blockers, vec![Blocker::GameRunning]);
+    assert_eq!(c.game.because, Some(RunningBecause::ProgramName));
 }
 
 // ---------------------------------------------------------------- watch

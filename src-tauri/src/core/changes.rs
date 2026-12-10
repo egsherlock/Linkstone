@@ -287,9 +287,17 @@ impl AppCore {
             .ok_or_else(|| UiError::not_available_yet(command))
     }
 
+    /// The engine's game check reads a fresh process list every time (L5-5): on macOS and
+    /// Linux nothing at the file level stops a change while the game runs, so a list kept
+    /// from up to 1.5 s before is not good enough there. The status screen keeps using
+    /// the cached list.
     fn game_for(&self, v: &Version, cancel: Option<Arc<AtomicBool>>) -> AppGame {
+        let mut platform = self.platform.clone();
+        platform.processes = Arc::new(linkstone_core::platform::FreshProcesses(
+            platform.processes.clone(),
+        ));
         AppGame {
-            platform: self.platform.clone(),
+            platform,
             version: v.clone(),
             wait: self.game_wait,
             cancel,

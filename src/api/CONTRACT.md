@@ -64,7 +64,7 @@ Conventions:
 | `open_restore_point` | `{ historyId }` | none | "Show in File Explorer" on a History line (Finder on macOS). |
 | `reveal_version_folder` | `{ versionId }` | none | "Show the Retail folder" and "Show" for another tool's backups. |
 | `reveal_attention` | `{ versionId, attentionId }` | none | "Show in File Explorer" under one place in the attention notice. |
-| `open_system_settings` | `{ page: 'ransomwareProtection' }` | none | "Open Windows Security". Windows only. |
+| `open_system_settings` | `{ page: 'ransomwareProtection' \| 'filesAndFolders' }` | none | `ransomwareProtection`: "Open Windows Security", Windows only. `filesAndFolders`: "Open System Settings" at Privacy & Security, Files and Folders, macOS only (the address, `x-apple.systempreferences:...?Privacy_FilesAndFolders`, is not verified on a real Mac). Linux has no such page and no button. A page asked for on the wrong system is refused with `unknown`. |
 | `copy_report` | none | `string` | Plain text for whoever helps the user. No passwords, no Battle.net numbers beyond the folder names. |
 | `set_update_notice` | `{ on: boolean }` | none | "Tell me if a game update breaks a link". Also sets `updateNoticeOffered`. |
 | `dismiss_question` | `{ versionId }` | none | "Not now" or "Leave it" on an account question. Saved in the preferences per account and question kind; from then on that question no longer drives the card, and the row turns calm (`conditions` lose `broken`, gain `notLinked`; `reason` is kept). For `outsideFolder` the account is also switched off (`include` false). |
@@ -94,9 +94,9 @@ Conventions:
 | Field | Type | Notes |
 |---|---|---|
 | `version` | string | Linkstone's own version. |
-| `platform` | `'windows' \| 'macos'` | |
+| `platform` | `'windows' \| 'macos' \| 'linux'` | Picks the words by system (`src/text/en.ts`). On macOS and Linux every drive name the backend sends is empty. |
 | `webviewVersion` | string or null | |
-| `runFromZip` | boolean | Started from inside a zip: the app only says to unzip it. |
+| `runFromZip` | boolean | Started from inside a zip: the app only says to unzip it. On macOS also true when the app runs from App Translocation (opened straight from Downloads). Always false on Linux: an AppImage runs from its own temporary mount by design. |
 | `preferencesReadOnly` | boolean | Preferences cannot be saved; everything else works. |
 | `lookOnly` | boolean | The look-only build: nothing that changes game files is available; show the quiet preview notice. |
 

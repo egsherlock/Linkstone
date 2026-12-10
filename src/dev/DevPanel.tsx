@@ -3,6 +3,7 @@
 import { useState } from 'react';
 import { FlaskConical, X } from 'lucide-react';
 import { scenarioFromUrl, scenarioGroups } from '../api/mock/scenarios';
+import { mockPlatforms, platformFromUrl } from '../api/mock/platform';
 
 // Any command can be made to reject (MockBackend reads ?fail=command:code).
 const failCommands = ['', 'scan', 'versionDetail', 'listCharacters', 'history', 'buildPlan', 'applyPlan', 'undo', 'backupEverything', 'backupsOverview', 'backUpNow', 'changeBackupFolder', 'setSettings', 'setAccountPrefs', 'previewUndo'];
@@ -15,7 +16,15 @@ export function DevPanel() {
   const [open, setOpen] = useState(false);
   if (params.has('shots')) return null;
   const current = scenarioFromUrl();
-  const href = (scenario: string, screen = '') => `?scenario=${scenario}${screen ? `&screen=${screen}` : ''}`;
+  // `?platform=` keeps the system chosen below across scenarios.
+  const platform = platformFromUrl();
+  const href = (scenario: string, screen = '') => `?scenario=${scenario}${screen ? `&screen=${screen}` : ''}${platform ? `&platform=${platform}` : ''}`;
+  const withPlatform = (p: string) => {
+    const q = new URLSearchParams(window.location.search);
+    if (p) q.set('platform', p);
+    else q.delete('platform');
+    window.location.search = q.toString();
+  };
   const [failCmd, failCode = 'notAvailableYet'] = (params.get('fail') ?? '').split(':');
   const withFail = (cmd: string, code: string) => {
     const p = new URLSearchParams(window.location.search);
@@ -44,6 +53,17 @@ export function DevPanel() {
                 {screens.map((s) => (
                   <option key={s} value={s}>
                     {s || 'start'}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="mb-2 flex items-center gap-2 text-ink-2">
+              System
+              <select className="h-7 flex-1 rounded-sm border border-line-strong bg-canvas px-1 text-ink" value={platform ?? ''} onChange={(e) => withPlatform(e.target.value)}>
+                <option value="">as the scenario says</option>
+                {mockPlatforms.map((p) => (
+                  <option key={p} value={p}>
+                    {p}
                   </option>
                 ))}
               </select>

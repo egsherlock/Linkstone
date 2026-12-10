@@ -7,6 +7,21 @@ what needs the owner's word, what to do next. Detail lives in `docs/`.
 this folder from now on (the project began inside the owner's WoW Toolkit project, which
 keeps the original research in its `docs/account-link-tool.md`).
 
+## In flight (2026-12-10, overnight, the owner asleep)
+
+The owner's word, in full, is in `docs/DECISIONS.md` (top section): the repo is public
+(done), publish release `v0.1.0` with downloads for Windows, macOS and Linux, "handle this
+all yourself". He gave his word for the push, the tag, the release and the visibility
+change for this piece of work only. Order of work: Linux support in the Rust crates (the
+Wine-aware game-running check first, it is the safety net), wording per system, packaging
+and CI, an independent review, the release workflow run on GitHub with a smoke start of
+every download, then publish and update the README. Linux tests run for real in WSL with
+`wsl -d Ubuntu -- bash <scratchpad>/wsl/cargo.sh test -p <crate>` (build output in WSL's
+`/tmp`; WSL has Rust but no WebKitGTK and no sudo, so the app crate builds on Linux only
+in CI). Until this section is removed, assume the work may be half done: check
+`git status`, `git log origin/main..main` and the GitHub release page before trusting
+anything below.
+
 ## Where it stands
 
 Linkstone is built. It has not been released. **The owner has run it for real** (2026-12-09,

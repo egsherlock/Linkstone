@@ -52,8 +52,33 @@ pub fn run_from_zip(exe: &Path) -> bool {
     })
 }
 
+/// Whether the app runs from a copy the person should not keep using, so it only says
+/// where to put it first (`AppInfo.runFromZip`): on Windows an exe opened inside a zip
+/// ([`run_from_zip`]); on macOS the same, or App Translocation (an app opened from the
+/// Downloads folder runs from a random read-only place). Never on Linux: an AppImage runs
+/// from its own temporary mount (`/tmp/.mount_...`) by design, and that is how it is meant
+/// to run; file managers there extract an archive before running anything in it.
+pub fn runs_from_temporary_copy(exe: &Path, platform: wire::PlatformName) -> bool {
+    match platform {
+        wire::PlatformName::Windows => run_from_zip(exe),
+        wire::PlatformName::Macos => {
+            run_from_zip(exe) || linkstone_core::platform::location::is_app_translocated(exe)
+        }
+        wire::PlatformName::Linux => false,
+    }
+}
+
+/// The user's home folder: `USERPROFILE` on Windows, `HOME` elsewhere (macOS and Linux).
+/// Only used to say where the default backup folder goes when there is no Documents folder,
+/// and to replace the home part of paths in "Copy report".
+pub fn user_profile_from(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<PathBuf> {
+    var(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+}
+
 fn user_profile() -> Option<PathBuf> {
-    std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from)
+    user_profile_from(|k| std::env::var_os(k))
 }
 
 /// The real machine's core: real platform, real probes, the app data folder, and the
@@ -76,10 +101,9 @@ fn real_core(
         app_version: version,
         webview_version,
         // macOS: an app run from the Downloads folder is moved to a random read-only place
-        // (App Translocation): the same advice as running from a zip.
-        run_from_zip: std::env::current_exe().is_ok_and(|p| {
-            run_from_zip(&p) || linkstone_core::platform::location::is_app_translocated(&p)
-        }),
+        // (App Translocation): the same advice as running from a zip. Linux: never.
+        run_from_zip: std::env::current_exe()
+            .is_ok_and(|p| runs_from_temporary_copy(&p, wire::PlatformName::current())),
         game_wait: Duration::from_secs(2),
     })
 }
@@ -122,6 +146,9 @@ pub fn run() {
                 .target(Target::new(TargetKind::LogDir {
                     file_name: Some("linkstone".into()),
                 }))
+                // Also to standard output (R8-9), for a smoke start that reads it. With no
+                // console (a Windows window app, a desktop launch) the lines go nowhere.
+                .target(Target::new(TargetKind::Stdout))
                 .level(log::LevelFilter::Info)
                 .max_file_size(512 * 1024)
                 .rotation_strategy(RotationStrategy::KeepOne)
@@ -134,6 +161,11 @@ pub fn run() {
                 "Linkstone {} starting on {}",
                 app.package_info().version,
                 webview::os_description()
+            );
+            // R8-9: the release's smoke start searches the log for this exact text.
+            log::info!(
+                "this build can change game files: {}",
+                if CHANGES { "yes" } else { "no" }
             );
             // WebView2 first, before any window (ARCHITECTURE 3.2).
             let webview_version = match tauri::webview_version() {

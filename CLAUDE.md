@@ -4,13 +4,21 @@ A small desktop program that links every World of Warcraft licence on one Battle
 account to the main licence: the others use the main's addon settings through a directory
 link, and get copies of its keybinds, macros and HUD layout; everything replaced is backed
 up and can be undone. Built for the owner and for friends who are gamers but not
-technical, so every screen has to be obvious and every default safe. Windows ships first;
-macOS is built for from day one and released later as a preview.
+technical, so every screen has to be obvious and every default safe. It is built and
+released for Windows, macOS and Linux (where the game runs only through Wine and Linkstone
+works on the files inside the Wine prefix); Windows is the one tried for real, macOS and
+Linux are previews and say so. The repo is public on GitHub.
 
 Stack: Tauri 2 (pinned to the current 2.x minor), Rust stable (MSVC toolchain on Windows),
 web UI in React 19 + TypeScript + Vite + Tailwind 4.
 
-**Status (2026-12-09, night, at `af6b961`): built, not released.** Detection, the
+**Status (2026-12-10, night).** The first release, `v0.1.0`, is built only by
+`.github/workflows/release.yml` (a download for Windows, a universal dmg for macOS, an
+AppImage and a deb for Linux, and `SHA256SUMS.txt`); `HANDOFF.md` says whether it is
+published yet and what has run since. Owner's word: `docs/DECISIONS.md` top section. What
+follows is the status of 2026-12-09, still true unless HANDOFF says otherwise.
+
+**Status (2026-12-09, night, at `af6b961`).** Detection, the
 interface, the app and "Back up everything now" are built. Since 2026-12-09 there is one
 exe, `target/release/linkstone.exe` from `npm run app:build`, and it is the app that changes
 files (the owner asked for one exe; `docs/DECISIONS.md`). The engine that changes files is
@@ -24,9 +32,11 @@ one real non-main account on Windows, under its conditions. The rehearsal has ru
 of a real install with the source left unchanged (the overseer's record). `HANDOFF.md` says
 whether a build with `changes` on has yet been run against a real install. On GitHub's macOS runner every Rust test
 passes, the app's end-to-end tests included (run by hand at `b1d14fc`); the app has never
-been opened on a Mac and nothing has run against the game on a Mac. What is not built or
-not verified is
-listed in `docs/ARCHITECTURE.md` section 11.
+been opened on a Mac and nothing has run against the game on a Mac (the Mac build is
+ad-hoc signed, not notarized). On Linux the whole workspace's tests, the app included, run
+in CI; nothing has run against a real Wine install of the game, and the live Wine checks in
+CI are the only evidence for the game check and writes through a link under Wine. What is
+not built or not verified is listed in `docs/ARCHITECTURE.md` section 11.
 
 ## Every session
 
@@ -61,6 +71,7 @@ listed in `docs/ARCHITECTURE.md` section 11.
 | `docs/RESEARCH.md` | Anything that touches game files: detection, the link procedure, copy rules, change main, undo |
 | `docs/CHARACTERS.md` | Characters, realms, playstyles, last played, class, licence names |
 | `docs/MAC.md` | Anything macOS |
+| `docs/LINUX.md` | Anything Linux: Wine prefixes, the game check under Wine, file systems, packaging, the tester's checklist |
 | `docs/DECISIONS.md` | Questioning a decision, or when docs seem to disagree |
 
 If two docs disagree: the code as committed shows what is built; `DECISIONS.md` (newest
@@ -82,7 +93,10 @@ The owner's separate WoW Toolkit project holds the original research and install
   build with the `changes` feature pointed at a real install, needs the owner's say for
   that specific run. The one read-only exception: the overseeing session may run
   `cargo run -p linkstone-scan --example scan_summary`, which only reads and prints counts
-  with no names, numbers or paths, to check detection against reality. The `rehearsal`
+  with no names, numbers or paths, to check detection against reality. A Wine prefix
+  holding the game is a real install too; the live Wine checks
+  (`scripts/ci-wine-check.sh`) run only on GitHub's runners, in a fresh prefix with no
+  game, and refuse to run anywhere else. The `rehearsal`
   example is not covered by that exception: without `--fake` it reads the real install
   and copies its settings into a temp folder, so it needs the owner's word for each run.
   `rehearsal --fake` uses a built-in fake and is fine.
@@ -90,7 +104,9 @@ The owner's separate WoW Toolkit project holds the original research and install
   project's own code in `crates/linkstone-core/src/platform/` (on Windows
   `DeviceIoControl` with `FSCTL_SET_REPARSE_POINT` over `windows-sys`, and removal through
   the link's own handle; not the `junction` crate, which trims trailing dots and spaces
-  from names). Moves, copies and writes go through the core's `Fs` wrapper. Nothing
+  from names; on macOS and Linux a relative symbolic link made by `platform/unix.rs` at a
+  temporary name and renamed into place, removed with `unlinkat` relative to its parent
+  only after `readlinkat` matches the journal). Moves, copies and writes go through the core's `Fs` wrapper. Nothing
   builds a command line. Opening a folder in File Explorer goes through the opener
   plugin's Rust API with the path as one argument.
 - **No recursive delete and no launching programs from Rust, anywhere.** Enforced by
@@ -143,7 +159,10 @@ The owner's separate WoW Toolkit project holds the original research and install
 
 Installed on the owner's PC (2026-12-09): Node 22, Rust stable with the MSVC toolchain,
 Visual Studio Build Tools with a Windows SDK, and the Linux and macOS Rust targets, which
-are there for type-checking only (nothing for those platforms is built or run locally).
+are there for type-checking only. The macOS and Linux apps are built only in CI. Linux
+tests of the crates other than the app run locally in WSL (Ubuntu, with Rust), with the
+build output kept in the Linux home, outside the repo (`HANDOFF.md` has the exact line);
+the app crate needs WebKitGTK and builds on Linux only in CI.
 
 Web UI (script names as in `package.json`):
 
@@ -173,11 +192,15 @@ npm run app:build                                       the exe people use: targ
 npm run app:build:look-only                             a look-only exe in its own folder,
                                                         target/look-only/release/, for an agent to see the
                                                         real window start; never copy it over the real one
+npm run app:build:mac                                   the universal macOS app and dmg (CI only)
+npm run app:build:linux                                 the Linux AppImage and deb (CI only)
+bash scripts/ci-wine-check.sh process|link              the live Wine checks (refuses outside GitHub Actions)
 cargo deny check
 ```
 
-Release builds are made only in CI, as drafts; the owner publishes. The release workflow
-is not written yet.
+Release builds are made only in CI, as drafts; the owner publishes. The workflow is
+`.github/workflows/release.yml`: each system's gates, its downloads, a smoke start of every
+download on a fresh runner with a screenshot, `SHA256SUMS.txt`, then a draft release.
 
 ## Layout
 
@@ -189,24 +212,31 @@ src/                      web UI (React)
   screens/ components/ state/ logic/ ui/ text/ dev/ (dev-only) test/
   assets/                 Linkstone's mark; version-icons/ (Blizzard's, unaltered)
 scripts/screenshots.mjs   screen captures from the dev server
+scripts/ci-wine-check.sh  the live Wine checks, CI only
 Cargo.toml                Cargo workspace (src-tauri, crates/*), shared versions and lints
 rust-toolchain.toml  clippy.toml  deny.toml
-crates/linkstone-core/    platform layer (links, the Fs wrapper), classification of what
-                          is at a path, journal, restore points; pure Rust, no Tauri
-crates/linkstone-testkit/ fake installs, the temp-folder fence, crash and fault injection
-crates/linkstone-engine/  plan, run, recover, history, the settings merge
+crates/linkstone-core/    platform layer (links, the Fs wrapper, processes, Linux mounts),
+                          classification of what is at a path, journal, restore points;
+                          pure Rust, no Tauri
+crates/linkstone-testkit/ fake installs and fake Wine prefixes, the temp-folder fence,
+                          crash and fault injection
+crates/linkstone-engine/  plan, run, recover, history, the settings merge, the Linux case
+                          rule (case_names.rs)
 crates/linkstone-backup/  "Back up everything now": a whole settings folder to a folder
                           the user picks, verified by hash
-crates/linkstone-scan/    installs, accounts, characters, link state, status, proposals,
-                          preferences, the report; examples/ scan_summary and rehearsal
+crates/linkstone-scan/    installs (Wine prefixes on Linux: detect/wine.rs), accounts,
+                          characters, link state, checks (the game check), status,
+                          proposals, preferences, the report; examples/ scan_summary and
+                          rehearsal
 src-tauri/                the app (exe linkstone.exe): commands, state, the look-only
                           guard, the close guard, WebView2 check; capabilities/
-                          tauri.conf.json tauri.macos.conf.json icons/
-.github/workflows/        test.yml (every push), mac-app.yml (Mac builds, by hand)
+                          tauri.conf.json tauri.macos.conf.json tauri.linux.conf.json icons/
+.github/workflows/        test.yml (every push), mac-app.yml (Mac builds, by hand),
+                          release.yml (the release, on a tag or by hand)
 docs/                     design, ux/, architecture, research, characters, failure modes,
-                          engine reviews, Mac, decisions
+                          engine reviews, Mac, Linux, decisions
 ```
 
-The app identifier is `io.github.egsherlock.linkstone` (provisional: the owner has not
-confirmed it). Once a build has been given to anyone it must never change: it names the
-WebView2 data folder and the app data folder.
+The app identifier is `io.github.egsherlock.linkstone`, final (`docs/DECISIONS.md`,
+2026-12-10): a build has been given out, so it must never change. It names the web view's
+data folder and the app data folder on every system.

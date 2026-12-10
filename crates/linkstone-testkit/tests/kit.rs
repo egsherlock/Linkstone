@@ -311,3 +311,180 @@ fn fake_clock_and_processes() {
     assert_eq!(p.running_processes().unwrap()[0].exe, None);
     assert_eq!(p.queries(), 4);
 }
+
+#[test]
+fn fake_wine_processes() {
+    use linkstone_core::platform::processes::process_is_program;
+    let word = r"C:\Program Files (x86)\World of Warcraft\_retail_\Wow.exe";
+    let p = FakeProcesses::wine(
+        "/usr/bin/wine64-preloader",
+        Some(b"Wow.exe"),
+        Some(word.as_bytes()),
+    );
+    assert_eq!(p.name, "wine64-preloader");
+    assert_eq!(
+        p.exe.as_deref(),
+        Some(std::path::Path::new("/usr/bin/wine64-preloader"))
+    );
+    assert_eq!(p.short_name.as_deref(), Some(&b"Wow.exe"[..]));
+    assert_eq!(p.command_words, vec![word.as_bytes().to_vec()]);
+    assert!(p.thread_names.is_empty());
+    assert!(process_is_program(&p, &["Wow.exe"]));
+    assert!(!process_is_program(&p, &["WowClassic.exe"]));
+
+    // The short name is cut to 15 bytes, as the kernel cuts it.
+    let long = FakeProcesses::wine_program(r"C:\Games\WowClassicXY.exe");
+    assert_eq!(long.short_name.as_deref(), Some(&b"WowClassicXY.ex"[..]));
+    assert!(process_is_program(&long, &["WowClassicXY.exe"]));
+
+    let hidden = FakeProcesses::unreadable_wine(Some(b"Wow.exe"), None);
+    assert_eq!(hidden.exe, None);
+    assert_eq!(hidden.name, "Wow.exe");
+    assert!(process_is_program(&hidden, &["Wow.exe"]));
+
+    // L5-1: the loader as the first word, the program later.
+    let first = FakeProcesses::wine_loader_first(word);
+    assert_eq!(first.command_words[2], word.as_bytes());
+    assert_ne!(first.command_words[0], word.as_bytes());
+    assert!(process_is_program(&first, &["Wow.exe"]));
+    assert!(!process_is_program(&first, &["WowClassic.exe"]));
+    // L5-1: a renamed main thread, the program's name only on another thread.
+    let renamed = FakeProcesses::wine_renamed_main_thread(b"MainThrd", b"Wow.exe");
+    assert_eq!(renamed.short_name.as_deref(), Some(&b"MainThrd"[..]));
+    assert!(renamed.thread_names.iter().any(|t| t == b"Wow.exe"));
+    assert!(process_is_program(&renamed, &["Wow.exe"]));
+    assert!(!process_is_program(&renamed, &["WowClassic.exe"]));
+
+    // The old constructors carry none of the Linux fields.
+    let plain = FakeProcesses::process("/x/Wow.exe");
+    assert_eq!(
+        (plain.short_name, plain.thread_names, plain.command_words),
+        (None, vec![], vec![])
+    );
+    let unreadable = FakeProcesses::unreadable("Wow.exe");
+    assert_eq!(
+        (
+            unreadable.short_name,
+            unreadable.thread_names,
+            unreadable.command_words
+        ),
+        (None, vec![], vec![])
+    );
+}
+
+#[cfg(unix)]
+mod wine {
+    use std::path::{Path, PathBuf};
+
+    use linkstone_testkit::WinePrefix;
+
+    fn link_text(p: &Path) -> PathBuf {
+        std::fs::read_link(p).unwrap()
+    }
+
+    #[test]
+    fn a_default_prefix_has_wines_shape() {
+        let w = WinePrefix::new();
+        let prefix = w.prefix();
+        assert_eq!(prefix.file_name().unwrap(), "prefix");
+        assert!(prefix.starts_with(w.test_dir().path()));
+        for reg in ["system.reg", "user.reg", "userdef.reg"] {
+            assert!(prefix.join(reg).is_file(), "{reg}");
+        }
+        assert!(w.drive_c().join("windows").is_dir());
+        // c: is relative, as Wine makes it, and leads to drive_c.
+        let c = w.dosdevices().join("c:");
+        assert_eq!(link_text(&c), PathBuf::from("../drive_c"));
+        assert_eq!(
+            std::fs::canonicalize(&c).unwrap(),
+            std::fs::canonicalize(w.drive_c()).unwrap()
+        );
+        // z: is the root, as Wine makes it.
+        assert_eq!(link_text(&w.dosdevices().join("z:")), PathBuf::from("/"));
+        // Battle.net's folder, empty.
+        let agent = w.agent_dir();
+        assert_eq!(
+            agent,
+            w.drive_c()
+                .join("ProgramData")
+                .join("Battle.net")
+                .join("Agent")
+        );
+        assert_eq!(std::fs::read_dir(agent).unwrap().count(), 0);
+        // The install, built with the usual pieces.
+        assert_eq!(
+            w.install_root(),
+            w.drive_c()
+                .join("Program Files (x86)")
+                .join("World of Warcraft")
+        );
+        assert!(w.install_root().join(".build.info").is_file());
+        assert_eq!(
+            w.install_windows_path(),
+            "C:/Program Files (x86)/World of Warcraft"
+        );
+        let retail = w.install().version("_retail_", "wow", "Wow.exe");
+        let main = retail.add_account("1#1");
+        let alt = retail.shared_account("1#2", &main);
+        assert!(retail.path().join("Wow.exe").is_file());
+        assert!(
+            std::fs::symlink_metadata(alt.settings())
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(w.second_drive(), None);
+        let db = w.write_product_db(b"fake");
+        assert_eq!(std::fs::read(db).unwrap(), b"fake");
+    }
+
+    #[test]
+    fn odd_letter_case_and_a_second_drive() {
+        let w = WinePrefix::builder()
+            .program_files_name("Program files (x86)")
+            .game_folder_name("world of warcraft")
+            .second_drive('d')
+            .build();
+        assert_eq!(
+            w.install_root(),
+            w.drive_c()
+                .join("Program files (x86)")
+                .join("world of warcraft")
+        );
+        assert_eq!(
+            w.install_windows_path(),
+            "C:/Program files (x86)/world of warcraft"
+        );
+        let (letter, root) = w.second_drive().unwrap();
+        assert_eq!(letter, 'd');
+        assert!(root.starts_with(w.test_dir().path()));
+        let d = w.dosdevices().join("d:");
+        assert_eq!(link_text(&d), root);
+        assert!(root.is_dir());
+    }
+
+    #[test]
+    fn the_game_on_a_second_drive() {
+        let w = WinePrefix::builder()
+            .second_drive('e')
+            .install_on_second_drive()
+            .without_z_drive()
+            .build();
+        let (_, root) = w.second_drive().unwrap();
+        assert_eq!(
+            w.install_root(),
+            root.join("Games").join("World of Warcraft")
+        );
+        assert_eq!(w.install_windows_path(), "E:/Games/World of Warcraft");
+        assert!(std::fs::symlink_metadata(w.dosdevices().join("z:")).is_err());
+        assert!(!w.drive_c().join("Program Files (x86)").exists());
+    }
+
+    #[test]
+    #[should_panic(expected = "outside the test folder")]
+    fn nothing_can_be_built_through_the_z_drive() {
+        let w = WinePrefix::new();
+        let through = w.dosdevices().join("z:").join("tmp").join("x");
+        w.guard().check(&through);
+    }
+}

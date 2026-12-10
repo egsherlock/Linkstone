@@ -58,7 +58,7 @@ fn same_folder(a: &Path, b: &Path) -> bool {
 /// an absolute path to a plain folder now (inspected without following links: a link, a
 /// file, nothing there or a failed look all count as not), otherwise in the user folder
 /// `user`. `None` only when there is no user folder either. Reads only.
-pub(crate) fn default_folder_in(
+pub fn default_folder_in(
     links: &dyn LinkOps,
     documents: Option<&Path>,
     user: Option<&Path>,

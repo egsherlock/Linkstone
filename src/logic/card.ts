@@ -193,7 +193,7 @@ export function cardView(card: VersionCard, ctx: CardContext): CardView {
         case 'unpluggedDrive':
           return {
             tone: 'problem',
-            sentence: t.unpluggedDrive(name, card.drive ?? 'E:'),
+            sentence: t.unpluggedDrive(name, card.drive ?? ''),
             meta: t.stakeBroke(name),
             secondary: { label: t.notNow, action: 'notNow' },
             primary: { label: t.linkToMain, action: 'repair' },

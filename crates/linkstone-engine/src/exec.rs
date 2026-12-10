@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::attention::Attention;
+use crate::case_names;
 use crate::error::{EngineError, InUseCause};
 use crate::fence::Fence;
 use crate::game::GameCheck;
@@ -366,8 +367,11 @@ pub fn exec(
             continue;
         }
         // I-3, H-2: what the plan saw is still there, and the main's folder is still the
-        // one every link must reach.
-        if let Err(e) = check_expectations(&runner.ctx, spec) {
+        // one every link must reach. L5-6 (EX-26): on Linux, no name that differs only in
+        // case has appeared since the plan.
+        let checked = case_names_now(fs, version, &accounts)
+            .and_then(|()| check_expectations(&runner.ctx, spec));
+        if let Err(e) = checked {
             let main_gone = matches!(e, EngineError::MainFolderChanged { .. });
             report
                 .failed
@@ -499,6 +503,38 @@ pub fn exec(
 
 fn classify_failure(e: &EngineError) -> ErrorCode {
     e.code()
+}
+
+/// L5-6 (EX-26): where the game reads names without case (Linux), the plan's case rule
+/// again, right before a unit changes anything: the settings tree and the folders above it
+/// ([`case_names::settings_tree_clash`]) and each of the unit's accounts
+/// ([`case_names::account_clash`]). A twin made by another tool since the plan fails the
+/// unit with nothing changed. Elsewhere nothing to do.
+fn case_names_now(
+    fs: &dyn linkstone_core::platform::Fs,
+    version: &VersionInput,
+    accounts: &[AccountId],
+) -> Result<(), EngineError> {
+    if !case_names::CASE_BLIND_GAME {
+        return Ok(());
+    }
+    let changed = || {
+        Err(EngineError::Core(linkstone_core::CoreError::Unexpected {
+            what: "names that differ only in letter case appeared since the plan".into(),
+        }))
+    };
+    if case_names::settings_tree_clash(fs, &version.folder) {
+        return changed();
+    }
+    let accounts_dir = version.folder.join("WTF").join("Account");
+    for id in accounts {
+        if let Some(a) = version.accounts.iter().find(|a| &a.id == id)
+            && case_names::account_clash(fs, &accounts_dir, &a.folder)
+        {
+            return changed();
+        }
+    }
+    Ok(())
 }
 
 /// I-3: right before a unit, the items its first steps act on are still the ones the plan

@@ -23,7 +23,7 @@ use crate::wire::PartialCounts;
 use crate::wire::{
     AppInfo, ApplyResult, BackUpNowResult, BackupFolderChange, BackupResult, BackupSettingsChange,
     BackupsOverview, BuildPlanRequest, HistoryResult, PickFolderResult, PickOutcome, Plan,
-    ProgressEvent, RecoveryReport, Settings, SystemPage, UiError, UndoPreview,
+    PlatformName, ProgressEvent, RecoveryReport, Settings, SystemPage, UiError, UndoPreview,
 };
 
 type Res<T> = Result<T, UiError>;
@@ -247,18 +247,17 @@ pub async fn open_restore_point(app: AppHandle, core: Core<'_>, history_id: Stri
     .await
 }
 
-/// "Open Windows Security" at its ransomware protection page. A fixed address.
+/// "Open Windows Security" at its ransomware protection page (Windows), or "Open System
+/// Settings" at Privacy & Security, Files and Folders (macOS). A fixed address, given to
+/// the opener as one argument; a page on the wrong system is refused.
 #[tauri::command]
 pub async fn open_system_settings(app: AppHandle, page: SystemPage) -> Res<()> {
-    match page {
-        SystemPage::RansomwareProtection if cfg!(windows) => app
-            .opener()
-            .open_url("windowsdefender://ransomwareprotection", None::<&str>)
-            .map_err(|e| UiError::unknown(format!("could not open Windows Security: {e}"))),
-        SystemPage::RansomwareProtection => {
-            Err(UiError::unknown("Windows Security exists only on Windows"))
-        }
-    }
+    let url = page
+        .url_on(PlatformName::current())
+        .map_err(UiError::unknown)?;
+    app.opener()
+        .open_url(url, None::<&str>)
+        .map_err(|e| UiError::unknown(format!("could not open the system settings: {e}")))
 }
 
 // ---------------------------------------------------------------------------------------

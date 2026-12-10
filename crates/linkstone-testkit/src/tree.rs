@@ -39,6 +39,12 @@ impl FakeInstall {
     pub fn new() -> Self {
         let dir = TestDir::new();
         let root = dir.join("World of Warcraft");
+        Self::at(dir, root)
+    }
+
+    /// An install whose root folder is `root`, somewhere inside `dir` (its parent must
+    /// exist; the root itself must not). For layouts such as a Wine prefix.
+    pub(crate) fn at(dir: TestDir, root: PathBuf) -> Self {
         mkdir(dir.guard(), &root);
         write(
             dir.guard(),

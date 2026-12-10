@@ -176,6 +176,22 @@ impl std::error::Error for UiError {}
 pub enum PlatformName {
     Windows,
     Macos,
+    /// The game runs there only through Wine; Linkstone runs natively.
+    Linux,
+}
+
+impl PlatformName {
+    /// The system this build was made for. Every other system (none is built) is reported
+    /// as Windows, the one whose wording is the default.
+    pub const fn current() -> Self {
+        if cfg!(target_os = "macos") {
+            PlatformName::Macos
+        } else if cfg!(target_os = "linux") {
+            PlatformName::Linux
+        } else {
+            PlatformName::Windows
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
@@ -346,7 +362,37 @@ pub struct PickFolderResult {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub enum SystemPage {
+    /// Windows Security, ransomware protection. Windows only.
     RansomwareProtection,
+    /// System Settings, Privacy & Security, Files and Folders. macOS only.
+    FilesAndFolders,
+}
+
+/// Windows Security at its ransomware protection page (a fixed address).
+pub const RANSOMWARE_PROTECTION_URL: &str = "windowsdefender://ransomwareprotection";
+
+/// System Settings at Privacy & Security, Files and Folders (a fixed address). Not
+/// verified on a real Mac: `docs/MAC.md` 4 records the `x-apple.systempreferences:` scheme
+/// with its exact anchors UNVERIFIED per macOS release; this is the commonly given one. On
+/// a release that does not know the anchor, System Settings opens at its first page.
+pub const FILES_AND_FOLDERS_URL: &str =
+    "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders";
+
+impl SystemPage {
+    /// The address that opens `self` on `platform`, or why it cannot be opened there.
+    /// Each page exists on one system only; any other pairing is refused.
+    pub fn url_on(self, platform: PlatformName) -> Result<&'static str, &'static str> {
+        match (self, platform) {
+            (SystemPage::RansomwareProtection, PlatformName::Windows) => {
+                Ok(RANSOMWARE_PROTECTION_URL)
+            }
+            (SystemPage::RansomwareProtection, _) => Err("Windows Security exists only on Windows"),
+            (SystemPage::FilesAndFolders, PlatformName::Macos) => Ok(FILES_AND_FOLDERS_URL),
+            (SystemPage::FilesAndFolders, _) => {
+                Err("the Files and Folders settings exist only on macOS")
+            }
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------------------

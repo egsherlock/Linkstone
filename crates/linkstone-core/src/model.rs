@@ -134,6 +134,9 @@ fn is_account_file(name: &str) -> bool {
 /// [`HIDDEN_NAME`], worked out on the whole path before anything shortens it:
 /// - the user's own folder: the name directly after a `Users` component (Windows and
 ///   macOS, any case) or a `home` component (Linux), which is the user name (R6-1);
+/// - on an absolute path, the two names after a top-level `media` or `run/media`
+///   (`/media/<user>/<disk>`) and the one after a top-level `mnt`, also after a drive
+///   (`Z:\media\...`) (L5-2);
 /// - the account folder (the Battle.net account number): the name directly after an
 ///   `Account` component (any case) that directly follows a `WTF` component (any case),
 ///   or that starts a relative path (R6-13: a folder named `Account` anywhere else is
@@ -164,6 +167,9 @@ fn shown_names(p: &Path) -> Vec<String> {
     // first and makes it absolute.
     let starts_relative = starts_relative && !names.first().is_some_and(|n| n.ends_with(':'));
     let mut hide = vec![false; names.len()];
+    // The index of the first name below the path's top: past a drive (`Z:`) that a
+    // Windows path written by Battle.net inside a Wine prefix starts with.
+    let top = usize::from(names.first().is_some_and(|n| n.ends_with(':')));
     for (i, name) in names.iter().enumerate() {
         if i + 1 >= names.len() {
             continue;
@@ -172,6 +178,24 @@ fn shown_names(p: &Path) -> Vec<String> {
         if name.eq_ignore_ascii_case("users") || name.eq_ignore_ascii_case("home") {
             hide[i + 1] = true;
             continue;
+        }
+        // L5-2: removable disks and hand-made mounts at the top of an absolute path:
+        // `/media/<user>/<disk>`, `/run/media/<user>/<disk>` (a disk's label is often a
+        // person's name) and `/mnt/<name>`.
+        if !starts_relative {
+            let at_top = i == top;
+            let under_run = i == top + 1 && names[top].eq_ignore_ascii_case("run");
+            if name.eq_ignore_ascii_case("media") && (at_top || under_run) {
+                hide[i + 1] = true;
+                if i + 2 < names.len() {
+                    hide[i + 2] = true;
+                }
+                continue;
+            }
+            if name.eq_ignore_ascii_case("mnt") && at_top {
+                hide[i + 1] = true;
+                continue;
+            }
         }
         let account_root = name.eq_ignore_ascii_case("account")
             && if i == 0 {
@@ -407,6 +431,43 @@ mod tests {
             assert!(!s.contains(&full), "{s}");
             assert!(!s.contains("1#2"), "{s}");
             assert!(s.contains(hidden), "{s}");
+        }
+    }
+
+    /// L5-2: the user and disk names under `/media`, `/run/media` and `/mnt`, and the same
+    /// places written as `Z:` paths, never reach an error detail.
+    #[test]
+    fn media_and_mnt_names_are_hidden() {
+        let s = std::path::MAIN_SEPARATOR_STR;
+        let h = HIDDEN_NAME;
+        for (given, want) in [
+            ("/media/sam/Sams Disk", vec!["media", h, h]),
+            ("/media/sam", vec!["media", h]),
+            (
+                "/run/media/sam/Sams Disk/WoW",
+                vec!["run", "media", h, h, "WoW"],
+            ),
+            ("/mnt/sam/WoW", vec!["mnt", h, "WoW"]),
+            (
+                r"Z:\media\sam\Sams Disk\WoW",
+                vec!["Z:", "media", h, h, "WoW"],
+            ),
+            (r"Z:\mnt\sam\WoW", vec!["Z:", "mnt", h, "WoW"]),
+            // Lower down, or in a relative path: kept.
+            ("/opt/media/x", vec!["opt", "media", "x"]),
+            ("/srv/run/media/x", vec!["srv", "run", "media", "x"]),
+            ("media/x", vec!["media", "x"]),
+        ] {
+            let p = Path::new(given);
+            // On Windows a `Z:` path keeps its drive as a prefix, not a name.
+            let want: Vec<&str> = if cfg!(windows) && given.starts_with("Z:") {
+                want[1..].to_vec()
+            } else {
+                want
+            };
+            assert_eq!(shown_path(p), want.join(s), "for {given}");
+            assert!(!short_path(p).contains("sam"), "for {given}");
+            assert!(!short_path(p).contains("Sams"), "for {given}");
         }
     }
 

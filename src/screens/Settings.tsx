@@ -73,7 +73,7 @@ export function SettingsPage({ autoOpen }: { /** Dev only: open a dialog on arri
   return (
     <div className="fade-in">
       <h1 className="text-display leading-tight font-semibold tracking-[-0.012em] text-ink">{t.settings}</h1>
-      {info.platform === 'macos' && <InlineNote className="mt-3">{t.macPreview}</InlineNote>}
+      {info.platform !== 'windows' && t.previewNote && <InlineNote className="mt-3">{t.previewNote}</InlineNote>}
       {error && <ActionNotice plain className="mt-4" error={error} onDismiss={() => setError(null)} />}
 
       {/* One value for every version (Settings.link), so it never sits inside one version's card (IMPROVEMENTS 1.5). */}

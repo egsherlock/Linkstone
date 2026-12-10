@@ -18,6 +18,11 @@ export function readablePath(path: string): string {
   // C:\Users\<name>\… and /Users/<name>/… (macOS) and /home/<name>/…
   const users = parts.findIndex((p, i) => (i <= 1 && /^(users|home)$/i.test(p)));
   if (users >= 0 && parts.length > users + 2) return parts.slice(users + 2).join(' › ');
+  // A second disk by its name: /Volumes/<disk>/… (macOS), /media/<user>/<disk>/… and /run/media/<user>/<disk>/… (Linux).
+  if (path.startsWith('/')) {
+    const at = parts[0] === 'Volumes' ? 1 : parts[0] === 'media' ? 2 : parts[0] === 'run' && parts[1] === 'media' ? 3 : -1;
+    if (at > 0 && parts.length > at) return parts.slice(at).join(' › ');
+  }
   return parts.join(' › ') || path;
 }
 
@@ -126,7 +131,7 @@ export function outcomeOf(v: BackUpNowVersion, version: string): Outcome {
   if (v.error && !v.result) {
     const e = v.error;
     if (e.code === 'gameRunning') return { text: t.outcomeGameRunning, fine: false };
-    if (e.code === 'notEnoughSpace') return { text: t.outcomeNoSpace(e.drive ?? 'C:', formatBytes(e.neededBytes ?? 0), formatBytes(e.freeBytes ?? 0)), fine: false };
+    if (e.code === 'notEnoughSpace') return { text: t.outcomeNoSpace(e.drive ?? '', formatBytes(e.neededBytes ?? 0), formatBytes(e.freeBytes ?? 0)), fine: false };
     return { text: errorText(e, '', 'link', version), fine: false };
   }
   const r = v.result;

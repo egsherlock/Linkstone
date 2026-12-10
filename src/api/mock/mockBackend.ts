@@ -3,6 +3,7 @@
 // simulated and scaled by `speed` (0 in tests). Never part of a production
 // build (src/api/index.ts loads it only in development).
 import type { Backend, BuildPlanRequest, OnProgress } from '../backend';
+import { forPlatform, localDrive, localPath, platformFromUrl, sampleGameFolder, type MockPlatform } from './platform';
 import type {
   BackupResult,
   BackupSettings,
@@ -100,9 +101,11 @@ export class MockBackend implements Backend {
 
   readonly scenario: ScenarioName;
 
-  constructor(scenario: ScenarioName, opts: { speed?: number; fail?: MockFailure[]; lookOnly?: boolean } = {}) {
+  constructor(scenario: ScenarioName, opts: { speed?: number; fail?: MockFailure[]; lookOnly?: boolean; platform?: MockPlatform } = {}) {
     this.scenario = scenario;
     this.w = scenarios[scenario]();
+    // `?platform=macos` (or `linux`, `windows`) in the URL shows any scenario as that system, as its backend would send it.
+    this.w = forPlatform(this.w, opts.platform ?? platformFromUrl() ?? this.w.platform);
     // `?lookOnly=1` in the URL shows any scenario as the look-only build.
     const lookOnly = opts.lookOnly ?? (typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('lookOnly') === '1' ? true : undefined);
     if (lookOnly !== undefined) this.w.lookOnlyBuild = lookOnly;
@@ -130,7 +133,7 @@ export class MockBackend implements Backend {
         undoable: !!v && seed.kind !== 'backup' && seed.kind !== 'changeMain' && !this.w.lookOnlyBuild,
         backup: seed.backup ?? { kind: 'ok' },
         restorePointBytes: seed.bytes,
-        savedTo: seed.kind === 'backup' ? 'D:\\WoW backups' : undefined,
+        savedTo: seed.kind === 'backup' ? this.path('D:\\WoW backups') : undefined,
         adopted: seed.adopted,
         mainThenSeed: seed.mainThen,
         movedBack:
@@ -161,6 +164,11 @@ export class MockBackend implements Backend {
   }
 
   // ---- helpers
+
+  /** A Windows sample path in this system's form. */
+  private path(winPath: string) {
+    return localPath(this.w.platform, winPath);
+  }
 
   private nextId(prefix: string) {
     this.seq += 1;
@@ -1033,7 +1041,7 @@ export class MockBackend implements Backend {
     }
     const unfinished = files < filesTotal;
     const name = `WoW backup ${new Date().toISOString().slice(0, 10)}${unfinished ? ' (unfinished)' : ''}`;
-    const path = ['D:', 'WoW backups', name].join(String.fromCharCode(92));
+    const path = this.path(['D:', 'WoW backups', name].join(String.fromCharCode(92)));
     this.historyList.unshift({
       id: this.nextId('h'),
       versionId,
@@ -1097,7 +1105,7 @@ export class MockBackend implements Backend {
     if (!this.folderView) {
       this.folderView = {
         // The default: "Linkstone backups" in the person's Documents folder.
-        path: ['C:', 'Users', 'Player', 'Documents', 'Linkstone backups'].join(String.fromCharCode(92)),
+        path: this.path(['C:', 'Users', 'Player', 'Documents', 'Linkstone backups'].join(String.fromCharCode(92))),
         state: 'ok',
         isDefault: true,
         willBeMade: true,
@@ -1154,7 +1162,7 @@ export class MockBackend implements Backend {
         continue;
       }
       if (seed.noSpaceFor === versionId) {
-        out.push({ versionId, error: { code: 'notEnoughSpace', drive: 'C:', neededBytes: 1.3 * 1024 ** 3, freeBytes: 400 * 1024 ** 2 } });
+        out.push({ versionId, error: { code: 'notEnoughSpace', drive: localDrive(this.w.platform, 'C:'), neededBytes: 1.3 * 1024 ** 3, freeBytes: 400 * 1024 ** 2 } });
         continue;
       }
       if (seed.nothingFor === versionId) {
@@ -1200,7 +1208,7 @@ export class MockBackend implements Backend {
       out.push({
         versionId,
         result: {
-          path: [folder.path ?? '', `${versionId} ${when.slice(0, 10)}${unfinished ? ' (unfinished)' : ''}`].join(String.fromCharCode(92)),
+          path: [folder.path ?? '', `${versionId} ${when.slice(0, 10)}${unfinished ? ' (unfinished)' : ''}`].join(this.w.platform === 'windows' ? String.fromCharCode(92) : '/'),
           bytes,
           files,
           backupId,
@@ -1248,7 +1256,7 @@ export class MockBackend implements Backend {
     // The backups made in the folder before stay listed, under the earlier folder.
     this.backupElsewhere = [...st.sets, ...st.elsewhere].sort((a, b) => b.when.localeCompare(a.when));
     this.backupSets = [];
-    this.folderView = { path: ['D:', 'Backups', 'Linkstone'].join(String.fromCharCode(92)), state: 'ok', isDefault: false, freeBytes: 640 * 1024 ** 3, warnings: [] };
+    this.folderView = { path: this.path(['D:', 'Backups', 'Linkstone'].join(String.fromCharCode(92))), state: 'ok', isDefault: false, freeBytes: 640 * 1024 ** 3, warnings: [] };
     this.backupSettings = { ...this.backupSettings, folder: this.folderView.path };
     return { changed: true, folder: clone(this.folderView) };
   }
@@ -1362,7 +1370,7 @@ export class MockBackend implements Backend {
       this.w.notFound = false;
       this.w.versions = scenarios.firstRun().versions;
     }
-    return { result: 'root' as const };
+    return { result: 'root' as const, path: sampleGameFolder[this.w.platform] };
   }
 
   async openRestorePoint() {}

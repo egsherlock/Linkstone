@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use linkstone_core::platform::processes::process_is_program;
 use linkstone_core::platform::{Identity, ProcessProbe};
 
 pub trait GameCheck: Send + Sync {
@@ -23,12 +24,20 @@ pub trait GameCheck: Send + Sync {
 }
 
 /// A game check from the process list: a process counts as this version's game when its
-/// image is the version's exe by file identity (LK-01), or when it carries the exe's name
-/// and its path cannot be read (LK-03). A failed process query counts as running.
+/// image is the version's exe by file identity (LK-01), when it carries the exe's name
+/// and its path cannot be read (LK-03), or when its short name, a thread's short name or
+/// the last part of any of its command-line words is the exe's name, wherever it runs
+/// from (a game run through Wine on Linux, DECISIONS 2026-12-10 night 6, L5-1; only
+/// Linux's probe fills those fields). A
+/// failed process query counts as running. The app's own check is the scan crate's
+/// `checks::game_running`, which follows the same rule with every program name of the
+/// version's product.
 pub struct ProcessGameCheck {
     processes: Arc<dyn ProcessProbe>,
     identity: Arc<dyn Identity>,
     exe_names: Vec<OsString>,
+    /// `exe_names` as text, for the by-name match.
+    program_names: Vec<String>,
     exe: PathBuf,
 }
 
@@ -50,10 +59,15 @@ impl ProcessGameCheck {
                 exe_names.push(arm);
             }
         }
+        let program_names = exe_names
+            .iter()
+            .filter_map(|n| n.to_str().map(str::to_string))
+            .collect();
         Self {
             processes,
             identity,
             exe_names,
+            program_names,
             exe,
         }
     }
@@ -67,6 +81,9 @@ impl GameCheck for ProcessGameCheck {
         };
         let ours = self.identity.identity(&self.exe).ok();
         for p in list {
+            if process_is_program(&p, &self.program_names) {
+                return true;
+            }
             let name_matches = self.exe_names.iter().any(|n| {
                 n.to_string_lossy()
                     .eq_ignore_ascii_case(&p.name.to_string_lossy())
