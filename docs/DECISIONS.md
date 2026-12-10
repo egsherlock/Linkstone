@@ -46,6 +46,12 @@ back in Settings.
    workflow from a `v*` tag into a draft the owner publishes. No installer and no code
    signing yet. The README is written for after the first release, with one note at the
    top to delete then.
+3. **The page opens with a banner** (the owner's yes): the mark carved into a stone of
+   our own design, never Blizzard's hearthstone art, with the name and the tagline he
+   asked for in place of "One setup for every World of Warcraft account", which he found
+   cheap: "Set it up once. Play it on every account." and under it "Addons, keybinds,
+   macros and UI, linked across all your World of Warcraft accounts." The app's own icon
+   stays the plain mark.
 
 ## 2026-12-10: backups default to Documents; the rail's highlight stays in its group
 

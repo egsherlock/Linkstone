@@ -1,10 +1,9 @@
+<h1 align="center">
+  <img src="docs/images/banner.jpg" width="100%"
+       alt="Linkstone. Set it up once. Play it on every account. Addons, keybinds, macros and UI, linked across all your World of Warcraft accounts.">
+</h1>
+
 <div align="center">
-
-<img src="src/assets/linkstone-mark.svg" alt="Linkstone's mark: two linked stones" width="88">
-
-# Linkstone
-
-**One setup for every World of Warcraft licence on your Battle.net account.**
 
 [![Tests](https://github.com/egsherlock/Linkstone/actions/workflows/test.yml/badge.svg)](https://github.com/egsherlock/Linkstone/actions/workflows/test.yml)
 
@@ -25,9 +24,9 @@ Windows 10 and 11 · no installer · no administrator rights
 </p>
 
 If you have more than one WoW licence on one Battle.net account (WoW1, WoW2 and so on),
-each one keeps its own addon settings, keybinds, macros and HUD layout. Set something up
-on one and the others don't get it. Linkstone links your other accounts to your main, so
-you set things up once.
+each one keeps its own addon settings, keybinds, macros and HUD layout. Change an addon
+setting on one and you have to do it again on every other. Linkstone links your other
+accounts to your main, so you set things up once and play on any of them.
 
 ## What it does
 

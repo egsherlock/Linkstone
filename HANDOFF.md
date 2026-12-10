@@ -178,8 +178,14 @@ To build next (the owner has agreed the shape of 1; the rest are drawn or asked 
    owner: no LICENSE file; the repo is private, so nobody else can download until it is
    public; no code signing; the app identifier is still provisional and the README names
    its data folder; `package.json` says 0.0.0 and is not checked; there is no changelog
-   file. A banner (logo A on a stone) is drawn in
-   `.dev/screenshots/proposals/branding/` and waits for his word before it goes on the page.
+   file. **The banner is on the page** (his yes, 2026-12-10): `docs/images/banner.jpg`,
+   the logo carved into a stone with the tagline "Set it up once. Play it on every
+   account."; the stone picture was made for the project from the logo on the owner's fal
+   account (about 31 cents), and it is not Blizzard's art. Its sources and the script that
+   lays out the text are in `.dev/screenshots/proposals/branding/` (`stone-v2-*.png`,
+   `banner-v2.mjs`; not in git). `docs/images/social-preview.jpg` (1280x640) is for the
+   repo's social preview, which only the owner can set, in the repo's settings on GitHub.
+   The page has not been looked at on GitHub itself.
    **The rail's highlight stays in its group** (his word, 2026-12-10): it slides between
    versions and between Backups, History and Settings, and fades between the two groups.
    Checked frame by frame in the dev browser (`.dev/screenshots/94-rail-*.png`), not in
