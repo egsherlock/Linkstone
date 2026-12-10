@@ -151,7 +151,12 @@ To build next (the owner has agreed the shape of 1; the rest are drawn or asked 
    Put to the owner and not answered: the default folder (his picture said Documents),
    and what to call full backups on screen now that restore points are already called
    backups.
-   Drawn and waiting for his word: three step indicators (`options-steps.png`).
+   **The step indicator is built** (his choice, `docs/DECISIONS.md` top section): the
+   dots at the top are gone; the three stages are a progress bar in the footer, above the
+   buttons, in the first run and "Link all versions". Checked in the dev browser at
+   1000x640, the minimum size and a narrow window (`.dev/screenshots/96-steps-*.png`);
+   not seen in the real window; its colour change was not watched live. One new
+   screen-reader string, `stageDone`, is marked unreviewed.
    **Hiding versions is built and committed** (his design, `docs/DECISIONS.md` top
    section): an old install is shown greyed with "Old install" under it; "Hide" on a
    row; a "Hidden" line at the bottom of the versions that opens a drawer with "Show";

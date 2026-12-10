@@ -678,7 +678,7 @@ function LinkOne({
     );
 
   return (
-    <FocusedLayout step={step} dir={dir} above={stages}>
+    <FocusedLayout step={step} dir={dir} progress={stages}>
       {body}
     </FocusedLayout>
   );

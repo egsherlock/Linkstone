@@ -157,8 +157,9 @@ states are plain lines, not cards.
    button relabels itself ("Use WoW4 anyway"). "Do this later" bottom left on the first open; opened from Home, "Back" at the bottom
    right instead. "Is it safe?"
    one click away.
-   The link flow has one decision per page, with a quiet line of its three stages at the
-   top ("Main", "Accounts", "What to copy", the current one marked; never numbered).
+   The link flow has one decision per page, with its three stages as a progress bar in the
+   footer, above the buttons ("1 Main", "2 Accounts", "3 What to copy"; a finished stage
+   ticked, the current one marked; the numbers are the stage's, not the page's).
 3. **"Choose accounts to link."** One sentence ("3 accounts will be linked to WoW1."), then
    the accounts with their switches, and only what is about each account itself (the
    Linked tag, another login, an unexpected file, why it is left out). Accounts left out are

@@ -649,8 +649,9 @@ sees, per account, what will be replaced.
 *As built 2026-12-09 (the owner's picture): screen 3 is two pages, one decision on each.
 "Choose accounts to link" (the accounts and their switches, nothing about what is copied,
 main button "Continue"), then "Choose what to copy" (Settings' copy switches, which it
-saves, with what applies to each thing under it, main button "Link now"). A quiet line of
-three stages sits at the top of every page: Main, Accounts, What to copy. The flow opens at
+saves, with what applies to each thing under it, main button "Link now"). Its three stages
+(Main, Accounts, What to copy) show on every page as a progress bar in the footer, above the
+buttons (since 2026-12-10; at first a quiet line at the top). The flow opens at
 the accounts when the version already has a main. "Link all versions" runs the same flow
 for several versions: a main page for each without one, one accounts page with a card per
 version, one "Choose what to copy". `POLISH.md` 8.6. Section 6.5 below is the original

@@ -551,7 +551,7 @@ export function LinkAll({
   }
 
   return (
-    <FocusedLayout step={pageKey(page)} dir={dir} above={<FlowStages current={stage} />}>
+    <FocusedLayout step={pageKey(page)} dir={dir} progress={<FlowStages current={stage} />}>
       {body}
     </FocusedLayout>
   );

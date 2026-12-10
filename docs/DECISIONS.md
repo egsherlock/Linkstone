@@ -8,6 +8,22 @@ fills in the detail. Everything here stands until the owner overturns it. Entrie
 From 2026-12-09 evening the newest sections are placed first, newest at the top; the
 sections after them run oldest first, as they were written.
 
+## 2026-12-10: the steps show as a progress bar at the bottom
+
+The owner did not like the line of dots and names at the top of the link flow. Shown four
+options (`.dev/screenshots/proposals/options-steps.png`), he chose the progress bar, and
+then, shown it at the top and at the bottom
+(`.dev/screenshots/proposals/options-steps-top-bottom.png`), chose the bottom.
+
+1. **The three stages are a progress bar in the footer, above the buttons**, aligned to the
+   content column: Main, Accounts, What to copy. A finished stage has a tick, the current
+   one is marked, the later ones are quiet. It is not a control.
+2. **The stages are numbered** (1 Main, 2 Accounts, 3 What to copy), as in his picture. The
+   number is the stage's, not the page's: the Main stage can still be one page or several.
+   This replaces "never numbered" in the earlier polish notes.
+3. It stands still while the pages change, as the line at the top did, and it shows
+   wherever that line showed: the first run and "Link all versions".
+
 ## 2026-12-09, late: versions can be hidden, and an old install is shown
 
 The owner's design, from his own words and a picture he said yes to

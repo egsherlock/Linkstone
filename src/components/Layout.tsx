@@ -11,6 +11,8 @@ import { VersionIcon } from './VersionIcon';
 const COLUMN = 'mx-auto w-full max-w-[680px] px-6';
 
 const FooterSlot = createContext<HTMLElement | null>(null);
+/** True inside a layout whose still footer bar is drawn by the layout itself (it carries the progress bar). */
+const InFooterBar = createContext(false);
 
 /**
  * One-question screens: first run, linking, change main. The mark at the top
@@ -24,13 +26,16 @@ export function FocusedLayout({
   center,
   step,
   dir = 1,
-  above,
+  progress,
 }: {
   children: ReactNode;
   footer?: ReactNode;
   center?: boolean;
-  /** Above the steps, still while they change (the link flow's stages): on every step, so it never moves. */
-  above?: ReactNode;
+  /**
+   * The first row of the footer bar, above the buttons (the link flow's stages, POLISH 8.6). It belongs to
+   * the layout, not to a step: it shows on every step, footer or none, and stays still while they change.
+   */
+  progress?: ReactNode;
   /** The current step's name: a change slides the body forward (dir 1) or back (dir -1). */
   step?: string;
   dir?: number;
@@ -40,7 +45,12 @@ export function FocusedLayout({
   // One top-aligned layout for every screen, blocked and empty ones included (POLISH 5.12). `center` is kept
   // for callers but no longer centres: a calm screen starts where every other one does.
   void center;
-  const column = <div className={`${COLUMN} ${above ? 'pt-4' : 'pt-4 [@media(max-height:640px)]:pt-2'} pb-8`}>{children}</div>;
+  const column = (
+    <InFooterBar.Provider value={!!progress}>
+      <div className={`${COLUMN} pt-4 pb-8 [@media(max-height:640px)]:pt-2`}>{children}</div>
+    </InFooterBar.Provider>
+  );
+  const slotEl = <div ref={setSlot} className="contents" />;
   // A new step starts at its top, wherever the last one was scrolled to.
   useLayoutEffect(() => {
     if (step !== undefined && body.current) body.current.scrollTop = 0;
@@ -51,7 +61,6 @@ export function FocusedLayout({
         <AppMark />
       </header>
       <main ref={body} className="relative min-h-0 flex-1 overflow-x-hidden overflow-y-auto" data-scroll-body>
-        {above && <div className={`${COLUMN} pt-3 [@media(max-height:640px)]:pt-1`}>{above}</div>}
         {step === undefined ? (
           column
         ) : (
@@ -68,8 +77,20 @@ export function FocusedLayout({
           </div>
         )}
       </main>
-      {footer}
-      <div ref={setSlot} className="contents" />
+      {progress ? (
+        // The still footer bar: the progress row, then the step's own row of buttons (`Footer`, drawn without a
+        // bar of its own). With no buttons, the progress row keeps the bar's bottom padding.
+        <footer className="shrink-0 border-t border-line bg-canvas not-has-[[data-footer-row]]:pb-4">
+          <div className={`${COLUMN} pt-3.5 pb-0.5`}>{progress}</div>
+          <InFooterBar.Provider value>{footer}</InFooterBar.Provider>
+          {slotEl}
+        </footer>
+      ) : (
+        <>
+          {footer}
+          {slotEl}
+        </>
+      )}
     </div>
   );
 }
@@ -123,6 +144,7 @@ export function Footer({
   onEscape?: () => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
+  const inBar = useContext(InFooterBar);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       // A held key repeats: only a fresh press counts, so holding Enter never runs through a flow's pages.
@@ -144,16 +166,16 @@ export function Footer({
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [onEscape]);
-  return (
-    <footer className="shrink-0 border-t border-line bg-canvas">
-      {/* Grows with larger text rather than clipping it (POLISH 2.13). */}
-      <div ref={ref} className={`${COLUMN} flex min-h-[72px] items-center gap-2 py-4`}>
-        <div className="mr-auto flex min-w-0 items-center">{left}</div>
-        {companion}
-        {main}
-      </div>
-    </footer>
+  // Grows with larger text rather than clipping it (POLISH 2.13).
+  const row = (
+    <div ref={ref} data-footer-row className={`${COLUMN} flex min-h-[72px] items-center gap-2 py-4`}>
+      <div className="mr-auto flex min-w-0 items-center">{left}</div>
+      {companion}
+      {main}
+    </div>
   );
+  // Inside a layout that draws the bar itself (with the progress row above), only the row.
+  return inBar ? row : <footer className="shrink-0 border-t border-line bg-canvas">{row}</footer>;
 }
 
 const noteIcon = {

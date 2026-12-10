@@ -309,6 +309,8 @@ export const t = {
   stageMain: 'Main',
   stageAccounts: 'Accounts',
   stageCopy: 'What to copy',
+  /** Read out after a finished stage's name; never on screen. */
+  stageDone: ', done', // new wording, owner has not reviewed
   accountsTitle: 'Choose accounts to link',
   // The accounts page says nothing about what is copied: how many, and to which main.
   accountsSummary: (n: number, already: number, main: string, preview = false): string =>

@@ -1022,15 +1022,24 @@ below; the chips, the summary that named copied things, and the "already linked"
 
 Built from `.dev/screenshots/proposals/new-flow.png`. `src/screens/FirstRun.tsx` (one
 version), `src/screens/LinkAll.tsx` (every version), `src/screens/CopyPage.tsx` (the last
-page of both), `src/components/FlowStages.tsx`, `src/logic/copyNotes.ts`.
+page of both), `src/components/FlowStages.tsx` (the progress bar, drawn by
+`FocusedLayout`'s `progress` in `src/components/Layout.tsx`), `src/logic/copyNotes.ts`.
 
-- **Stages.** A quiet line above every page of the flow: "Main", "Accounts", "What to copy",
-  `caption` 12, joined by 16 px hairlines (`line-strong`). Each has a 6 px dot: the current
-  one `accent` with its name in `ink` 500; the ones before it `ink-3` with `ink-2` names;
-  the ones after a 1 px `line-strong` ring with `ink-3` names. Not a control. Never
-  numbered ("2 of 3"): the main stage can be several pages. It sits above the steps in
-  `FocusedLayout` (`above`), so it stays still while a page slides; only its colours change,
-  over `--dur-base`. A list with `aria-current="step"`.
+- **Stages** (changed 2026-12-10, the owner's picture
+  `.dev/screenshots/proposals/options-steps-top-bottom.png`, "Bottom"). A progress bar in the
+  footer bar, its first row, above the reassurance line and the buttons, aligned to the
+  content column: three equal segments, 6 px apart, "1 Main", "2 Accounts", "3 What to
+  copy". Each is a `caption` 12 label, then 7 px below it a 3 px bar with a 2 px radius. A
+  finished stage: an 11 px `accent` tick (stroke 3.2) and its name in `ink-2`, bar `accent`
+  at 55 %. The current one: its number in `ink-3`, its name in `ink` 600, bar `accent`. The
+  later ones: number and name in `ink-3`, bar `line-hover`. The numbers are the stage's,
+  not the page's: the main stage can be several pages and stays "1". 14 px above the labels,
+  2 px under the bars, then the footer's own row. Not a control. `FocusedLayout` draws it
+  (`progress`) in a still footer bar of its own, with the step's `Footer` row under it, so it
+  stays still while a page slides and shows on a page whose step has no buttons; only its
+  colours change, over `--dur-base` with `--ease-out`. An ordered list labelled "Steps",
+  `aria-current="step"` on the current stage; a finished one is read out as "Main, done";
+  the tick, the numbers and the bars are hidden from screen readers.
 - **Main.** The pick screen, unchanged. One version: as before. Every version: one page per
   version with no saved main, in the rail's order, each with its version eyebrow; a version
   with a saved main has none. Bottom left, quiet: "Skip Forever", which leaves that version

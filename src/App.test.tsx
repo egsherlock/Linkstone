@@ -15,8 +15,15 @@ const BANNED = /\b(share|shared|sharing|shares|junction|symlink|savedvariables|w
 
 const ACCOUNTS = 'Choose accounts to link';
 const COPY = 'Choose what to copy';
+/** The link flow's stages, in order. */
+const stageItems = () => within(screen.getByRole('list', { name: 'Steps' })).getAllByRole('listitem');
+/** A stage's name as on screen (its number or tick, and the words read out for a finished one, aside). */
+const stageName = (li: Element) => li.querySelector('[data-stage-name]')?.textContent;
 /** The link flow's stage marked as the current one. */
-const stage = () => screen.getByRole('list', { name: 'Steps' }).querySelector('[aria-current="step"]')?.textContent;
+const stage = () => {
+  const li = screen.getByRole('list', { name: 'Steps' }).querySelector('[aria-current="step"]');
+  return li ? stageName(li) : undefined;
+};
 /** From "Choose accounts to link" on to "Choose what to copy". */
 async function toCopy(user: ReturnType<typeof userEvent.setup>) {
   await screen.findByRole('heading', { name: ACCOUNTS });
@@ -51,7 +58,7 @@ describe('first run', () => {
     await screen.findByRole('heading', { name: 'Which account is your main?' });
     expect(screen.getByRole('radio', { name: /WoW1/ }).getAttribute('aria-checked')).toBe('true');
     // One decision per page: the stages in order, the current one marked.
-    expect(within(screen.getByRole('list', { name: 'Steps' })).getAllByRole('listitem').map((li) => li.textContent)).toEqual(['Main', 'Accounts', 'What to copy']);
+    expect(stageItems().map(stageName)).toEqual(['Main', 'Accounts', 'What to copy']);
     expect(stage()).toBe('Main');
     await user.click(screen.getByRole('button', { name: 'Continue' }));
     await screen.findByRole('heading', { name: ACCOUNTS });
@@ -74,6 +81,50 @@ describe('first run', () => {
     expect(screen.getByText('Log in on each account once, then log out normally, so the game keeps the new keybinds and macros.')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Next: Forever' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Undo' })).toBeTruthy();
+  });
+
+  it('shows the stages as a progress bar in the footer, above the buttons, still while the pages change', async () => {
+    const user = userEvent.setup();
+    await start('firstRun');
+    await screen.findByRole('heading', { name: 'Which account is your main?' });
+    const list = screen.getByRole('list', { name: 'Steps' });
+    const states = () => stageItems().map((li) => li.getAttribute('data-stage'));
+    // In the footer bar, before its buttons; not in the page that slides.
+    const bar = list.closest('footer') as HTMLElement;
+    expect(bar).toBeTruthy();
+    expect(list.closest('[data-scroll-body]')).toBeNull();
+    expect(list.compareDocumentPosition(within(bar).getByRole('button', { name: 'Continue' })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // Not a control: nothing in it can be pressed or focused.
+    expect(list.querySelectorAll('button, a, input, [tabindex]').length).toBe(0);
+    expect(states()).toEqual(['current', 'later', 'later']);
+    await user.click(screen.getByRole('button', { name: 'Continue' }));
+    await screen.findByRole('heading', { name: ACCOUNTS });
+    // The same list, not a new one: it stands still while the page changes.
+    expect(screen.getByRole('list', { name: 'Steps' })).toBe(list);
+    expect(states()).toEqual(['done', 'current', 'later']);
+    const [main, accounts, copy] = stageItems();
+    // A finished stage is read out as finished; its tick is only decoration.
+    expect(main.textContent).toContain(`Main${t.stageDone}`);
+    expect(main.getAttribute('aria-current')).toBeNull();
+    expect(main.querySelector('svg')?.getAttribute('aria-hidden')).toBe('true');
+    // The current stage is marked; its number (the stage's own) is seen, not read out.
+    expect(accounts.getAttribute('aria-current')).toBe('step');
+    expect(accounts.textContent).not.toContain(t.stageDone);
+    expect(accounts.querySelector('[aria-hidden="true"]')?.textContent).toBe('2');
+    expect(copy.getAttribute('aria-current')).toBeNull();
+    expect(copy.querySelector('[aria-hidden="true"]')?.textContent).toBe('3');
+    await toCopy(user);
+    expect(states()).toEqual(['done', 'done', 'current']);
+    // The working screen never had the stages.
+    await user.click(screen.getByRole('button', { name: 'Link now' }));
+    await screen.findByText("Linked. 3 accounts now use WoW1's setup.", undefined, { timeout: 10000 });
+    expect(screen.queryByRole('list', { name: 'Steps' })).toBeNull();
+  });
+
+  it('shows no stages on Home', async () => {
+    await start('linked');
+    await screen.findAllByRole('heading', { name: 'Retail' });
+    expect(screen.queryByRole('list', { name: 'Steps' })).toBeNull();
   });
 
   it('relabels the main button when the pick has no characters', async () => {
@@ -564,7 +615,8 @@ describe('one combined History', () => {
     await user.click(await screen.findByRole('button', { name: 'History' }));
     await screen.findByRole('radio', { name: 'All' });
     for (const v of ['Retail', 'Forever', 'Classic Era']) expect(screen.getByRole('radio', { name: v })).toBeTruthy();
-    expect(screen.getByRole('heading', { name: 'Today' })).toBeTruthy();
+    // The mock dates its newest entries three hours back, which is yesterday until 3 in the morning.
+    expect(screen.getByRole('heading', { name: new Date().getHours() < 3 ? 'Yesterday' : 'Today' })).toBeTruthy();
     expect(screen.getByText(/Healer and WoW3/)).toBeTruthy();
     expect(screen.getByText("This version isn't installed any more, so its backups went with its game folder.")).toBeTruthy();
     // Never a folder number, even for a version that is gone.
