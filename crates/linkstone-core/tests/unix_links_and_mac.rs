@@ -608,16 +608,19 @@ fn this_test_process_carries_its_short_names_and_command_words() {
                 .iter()
                 .all(|w| !w.is_empty() && w.len() <= COMMAND_LINE_CAP)
         );
+        // A program's short name is at most 15 bytes, but the kernel's own threads can
+        // carry longer ones (a worker named after its work queue, seen on GitHub's
+        // runner), so only the read's own cap of 64 bytes holds for every process.
         assert!(
             p.short_name
                 .as_ref()
-                .is_none_or(|s| !s.is_empty() && s.len() <= SHORT_NAME_MAX)
+                .is_none_or(|s| !s.is_empty() && s.len() <= 64)
         );
         assert!(p.thread_names.len() < THREADS_LOOKED_AT);
         assert!(
             p.thread_names
                 .iter()
-                .all(|t| !t.is_empty() && t.len() <= SHORT_NAME_MAX)
+                .all(|t| !t.is_empty() && t.len() <= 64)
         );
         assert!(
             p.thread_names
